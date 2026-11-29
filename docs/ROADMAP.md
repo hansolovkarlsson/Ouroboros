@@ -45,6 +45,15 @@ This document is the one to update first when direction changes.
 > without virtio-PCI, untried; and which mechanism finds Parallels' serial
 > console, not yet read.
 
+> **Released 2026-11-29: v0.26.0, the Pi 4 on the network** (#432 to
+> #506, recorded in [`CHANGELOG.md`](CHANGELOG.md)). Open from the arc:
+> step 10 of [`roadmap/roadmap-pi-net.md`](roadmap/roadmap-pi-net.md), two
+> boards on one switch, and step 11, the records (`testing-pi4.md`
+> section 2 still says there is no networking). Open next: netd's
+> `/net/tcp` slot rules as a pure, host-tested crate, with the three slot
+> defects it covers; the boot log, once Hans has decided D1 to D6; Pi item
+> 3, a stick with no card; and the frontier's items 4 and 5.
+
 > **Released 2026-11-09: v0.25.0, per-user keys for the cluster** (#416 to
 > #430, recorded in [`CHANGELOG.md`](CHANGELOG.md) and
 > [`roadmap-completed.md`](roadmap-completed.md)). Open from the arc, in
