@@ -7,7 +7,7 @@ what broke, how it was diagnosed), see the debugging postmortems under `docs/pos
 here actually works today, see [`architecture.md`](architecture.md) and
 [`processes.md`](processes.md).
 
-## v0.26.0: the Pi 4 on the network (2026-11-29)
+## v0.26.0: the Pi 4 on the network (2026-11-30)
 
 Seventy-five pull requests over two weeks, 2026-11-09 to 2026-11-23, #432
 to #506. Mostly the Pi network arc

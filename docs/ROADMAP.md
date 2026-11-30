@@ -45,7 +45,7 @@ This document is the one to update first when direction changes.
 > without virtio-PCI, untried; and which mechanism finds Parallels' serial
 > console, not yet read.
 
-> **Released 2026-11-29: v0.26.0, the Pi 4 on the network** (#432 to
+> **Released 2026-11-30: v0.26.0, the Pi 4 on the network** (#432 to
 > #506, recorded in [`CHANGELOG.md`](CHANGELOG.md)). Open from the arc:
 > step 10 of [`roadmap/roadmap-pi-net.md`](roadmap/roadmap-pi-net.md), two
 > boards on one switch, and step 11, the records (`testing-pi4.md`
