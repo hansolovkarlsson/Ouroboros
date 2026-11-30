@@ -1,0 +1,574 @@
+//! **When netd's TCP client slots are freed**, and what a closed slot does with
+//! a segment.
+//!
+//! `netd` runs one small TCP engine (`Wire`) in three tables: the `/net/tcp`
+//! connections a client holds by number (`dial`, `serve`, `dialprobe`), the
+//! remote-mount slots, and the held client sessions. Each pass of its event
+//! loop drives every slot (`pump_dials`) and then asks [`reap`] whether the
+//! slot stays, starts closing, or is freed. A segment for a slot `netd` has
+//! closed is asked of [`on_closed_segment`]. A client's `close` on its `ctl`
+//! is [`on_close`], and its `connect` or `announce` is allowed by
+//! [`may_open`].
+//!
+//! The rules, each one a line below:
+//!
+//! - **A slot with a request parked is never freed here.** It belongs to
+//!   `service_remotes`, which must answer the blocked caller before the slot
+//!   goes (the review of #149).
+//! - **A listener is never idle.** It has no traffic of its own and stays until
+//!   its client closes it.
+//! - **An idle open connection is closed, not dropped**: [`Verdict::Close`]
+//!   sets it `Closing` and released, the next pass sends its FIN, and the pass
+//!   after that frees it (the review of #152, the fifth review of #504).
+//! - **Any other idle slot is freed**: the backstop for a client that died.
+//! - **A `Closed` slot is freed when nothing is owed on it**, which depends on
+//!   the table ([`Reap`]). Where netd is the only user, once its receive buffer
+//!   is read. Where a client holds the number, once that client has written
+//!   `close`, or, for an accepted connection `listen` has not handed out yet,
+//!   once its buffer is read (the first and third reviews of #504).
+//! - **A `Closed` slot takes every segment on its 4-tuple** and changes nothing
+//!   for it, except a bare SYN past everything the closed connection received,
+//!   which is a new connection and is passed on (the fourth and fifth reviews
+//!   of #504).
+//! - **`close` on a connection with a FIN still to send lets it finish**; on
+//!   anything else it frees the slot at once (the second and fourth reviews of
+//!   #504).
+//!
+//! **A crate of its own since 2026-11-30**, moved out of `netd` with no change
+//! in behaviour. Reviews two to five of #504 each found a defect in the round
+//! before's repair, all in these lines, and `make test-net-dial` reaches only
+//! some of their states. The tests below walk every state with every flag.
+//!
+//! What is not here: who holds a slot. A `/net/tcp` slot has no owner, so its
+//! idle reap can hand a silent client's number to the next `clone`, and a
+//! `serve` that dies while listening holds its slot for the boot
+//! (`docs/ROADMAP.md`). An owner would be one more input to [`reap`].
+
+#![cfg_attr(not(test), no_std)]
+
+/// Where a slot's connection stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    /// Slot is unallocated.
+    Free,
+    /// Allocated by a `clone` read, not yet connected (no `connect` ctl yet).
+    Idle,
+    /// `connect` issued; the SYN is being (re)sent and the SYN-ACK awaited
+    /// (active open, dial-out).
+    Connecting,
+    /// `announce <port>` issued (dial-in): this slot is a passive listener,
+    /// accepting inbound connections on its port. It has no peer of its own;
+    /// each accepted connection is a separate slot.
+    Listening,
+    /// A passively accepted inbound connection: a SYN arrived on a listener's
+    /// port, the SYN-ACK went out, and the peer's final ACK is awaited.
+    Accepting,
+    /// Handshake complete; data flows.
+    Established,
+    /// `close` issued (or the peer FIN'd); our FIN is being sent, or we are
+    /// draining. Buffered receive data is still readable until drained.
+    Closing,
+    /// Fully closed (peer refused, reset, or clean teardown done). A final
+    /// `status` read reports this; when the slot is freed is [`reap`]'s.
+    Closed,
+}
+
+impl State {
+    /// Every state, in declaration order: what the tests walk.
+    pub const ALL: [State; 8] = [
+        State::Free,
+        State::Idle,
+        State::Connecting,
+        State::Listening,
+        State::Accepting,
+        State::Established,
+        State::Closing,
+        State::Closed,
+    ];
+
+    /// The line a `status` read answers, newline included.
+    pub fn status_line(self) -> &'static [u8] {
+        match self {
+            State::Free => b"Free\n",
+            State::Idle => b"Idle\n",
+            State::Connecting => b"Connecting\n",
+            State::Listening => b"Listening\n",
+            State::Accepting => b"Accepting\n",
+            State::Established => b"Established\n",
+            State::Closing => b"Closing\n",
+            State::Closed => b"Closed\n",
+        }
+    }
+
+    /// Whether a segment can belong to a slot in this state: one with a peer.
+    /// A `Free` or `Idle` slot has no 4-tuple yet.
+    pub fn has_peer(self) -> bool {
+        !matches!(self, State::Free | State::Idle)
+    }
+}
+
+/// When [`reap`] frees a `Closed` slot. A parameter of the pump, not a
+/// default, so each table states which it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reap {
+    /// Once its receive buffer is drained: the remote and session tables,
+    /// whose only user is netd itself.
+    WhenClosed,
+    /// Once its client has written `close` ([`Life::released`]), or, when no
+    /// client holds its number yet (an accepted connection `listen` has not
+    /// handed out, [`Life::pending`]), once its buffer is empty: the
+    /// `/net/tcp` table, whose slots a client holds by number. Freed on
+    /// `Closed` alone, a slot could be cloned by the next client before the
+    /// first wrote its `close`, which then shut the new connection (the
+    /// review of #504).
+    WhenReleased,
+}
+
+/// What [`reap`] reads of a slot, after the pump has driven it this pass.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Life {
+    pub state: State,
+    /// The client wrote `close` to this slot's `ctl`, or the idle reap
+    /// closed it. Never set on the remote and session tables.
+    pub released: bool,
+    /// An accepted connection `listen` has not handed out yet: no client
+    /// holds its number.
+    pub pending: bool,
+    /// Its receive buffer is empty.
+    pub drained: bool,
+    /// A remote slot's request is still parked, its caller still waiting.
+    pub parked: bool,
+    /// The tick of the slot's last activity.
+    pub last_activity: u64,
+}
+
+/// What [`reap`] decides for a slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    /// Leave it as it is.
+    Keep,
+    /// An idle open connection: set it `Closing` and released, and keep it,
+    /// so the next pass sends its FIN. Reaping on the pass that sets
+    /// `Closing` would free it before the FIN ever went.
+    Close,
+    /// Free the slot.
+    Free,
+}
+
+/// Whether a slot is idle: no activity for more than `idle_ticks`, and not a
+/// listener, which has no traffic of its own. A clock behind the slot's last
+/// activity is not idle.
+pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
+    life.state != State::Listening && now.saturating_sub(life.last_activity) > idle_ticks
+}
+
+/// Whether a slot stays, starts closing, or is freed, by the rules in the
+/// module doc. `idle_ticks` is the table's idle reap, `when` its rule for a
+/// `Closed` slot.
+pub fn reap(life: &Life, now: u64, idle_ticks: u64, when: Reap) -> Verdict {
+    if life.parked {
+        return Verdict::Keep;
+    }
+    let idle = idle(life, now, idle_ticks);
+    if idle && life.state == State::Established {
+        return Verdict::Close;
+    }
+    let done = match when {
+        Reap::WhenClosed => life.drained,
+        Reap::WhenReleased => life.released || (life.pending && life.drained),
+    };
+    if (life.state == State::Closed && done) || idle {
+        Verdict::Free
+    } else {
+        Verdict::Keep
+    }
+}
+
+/// What a `Closed` slot reads of a segment on its 4-tuple.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Segment {
+    pub syn: bool,
+    pub ack: bool,
+    pub seq: u32,
+}
+
+/// What a `Closed` slot does with a segment on its 4-tuple.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OnSegment {
+    /// The segment is used up here and changes nothing: the slot only waits,
+    /// for its client's `close` or the idle reap, and a peer resending its FIN
+    /// must not put the reap off by refreshing its clock.
+    Take,
+    /// A new connection from the same port: offered to a live slot on the
+    /// 4-tuple and then to `dial_accept`.
+    PassOn,
+}
+
+/// What a `Closed` slot that had received up to `rcv_nxt` does with `seg`.
+/// Only a bare SYN at or past `rcv_nxt` is a new connection, as in TCP's own
+/// rule for a SYN on a 4-tuple in TIME-WAIT: a late copy of the first
+/// connection's SYN, passed on, was accepted as a connection with no client
+/// behind it (the fifth review of #504).
+pub fn on_closed_segment(rcv_nxt: u32, seg: Segment) -> OnSegment {
+    if seg.syn && !seg.ack && !seq_gt(rcv_nxt, seg.seq) {
+        OnSegment::PassOn
+    } else {
+        OnSegment::Take
+    }
+}
+
+/// What a client's `close` on a slot's `ctl` does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OnClose {
+    /// Its FIN is still to send: set it `Closing` and released, and the pump
+    /// frees it once `Closed`. A `Closing` slot (the idle reap's, or a second
+    /// `close`) is left to finish, not freed with its FIN unsent (the fourth
+    /// review of #504).
+    Finish,
+    /// Nothing left to send: free it now, so the client's next `clone` can
+    /// have it whatever order the loop's steps run in (the second review of
+    /// #504). A listener's accepted connections that `listen` has not handed
+    /// out go with it, reset.
+    FreeNow,
+}
+
+/// What `close` does to a slot in `state`.
+pub fn on_close(state: State) -> OnClose {
+    match state {
+        State::Established | State::Closing => OnClose::Finish,
+        _ => OnClose::FreeNow,
+    }
+}
+
+/// Whether `connect` or `announce` may be written to a slot in `state`. A
+/// slot is connected or announced once, from `Idle`: a slot netd has closed
+/// stays allocated until its client writes `close`, and a second `connect` on
+/// it would reuse the failed attempt's ISN, buffers and flags (the second
+/// review of #504).
+pub fn may_open(state: State) -> bool {
+    state == State::Idle
+}
+
+/// Whether sequence number `a` is after `b`, modulo 2^32 (RFC 793's
+/// comparison): `netd`'s one copy.
+pub fn seq_gt(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDLE: u64 = 600;
+    /// A clock well past every slot's last activity.
+    const LATE: u64 = 10_000;
+    /// A clock inside the idle period.
+    const SOON: u64 = 100;
+
+    fn life(state: State) -> Life {
+        Life {
+            state,
+            released: false,
+            pending: false,
+            drained: true,
+            parked: false,
+            last_activity: 0,
+        }
+    }
+
+    /// Every combination of state and flag, at activity 0.
+    fn every_life() -> impl Iterator<Item = Life> {
+        State::ALL.into_iter().flat_map(|state| {
+            (0..16u8).map(move |bits| Life {
+                state,
+                released: bits & 1 != 0,
+                pending: bits & 2 != 0,
+                drained: bits & 4 != 0,
+                parked: bits & 8 != 0,
+                last_activity: 0,
+            })
+        })
+    }
+
+    const BOTH: [Reap; 2] = [Reap::WhenClosed, Reap::WhenReleased];
+
+    #[test]
+    fn a_parked_slot_is_never_freed_or_closed() {
+        for l in every_life().filter(|l| l.parked) {
+            for when in BOTH {
+                assert_eq!(reap(&l, SOON, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+                assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_listener_is_never_idle() {
+        for l in every_life().filter(|l| l.state == State::Listening && !l.parked) {
+            assert!(!idle(&l, LATE, IDLE));
+            for when in BOTH {
+                assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_idle_open_connection_is_closed_before_it_is_freed() {
+        for l in every_life().filter(|l| l.state == State::Established && !l.parked) {
+            for when in BOTH {
+                assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Close, "{l:?} {when:?}");
+                // What netd does with `Close`: the next pass's slot.
+                let next = Life {
+                    state: State::Closing,
+                    released: true,
+                    ..l
+                };
+                assert_eq!(
+                    reap(&next, LATE, IDLE, when),
+                    Verdict::Free,
+                    "{next:?} {when:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn any_other_idle_slot_is_freed() {
+        for l in every_life()
+            .filter(|l| !l.parked && !matches!(l.state, State::Listening | State::Established))
+        {
+            for when in BOTH {
+                assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Free, "{l:?} {when:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn idle_is_strictly_past_the_period() {
+        let l = Life {
+            last_activity: 50,
+            ..life(State::Connecting)
+        };
+        assert!(!idle(&l, 50 + IDLE, IDLE));
+        assert!(idle(&l, 50 + IDLE + 1, IDLE));
+        // A clock behind the slot's activity is not idle, and does not wrap.
+        let ahead = Life {
+            last_activity: LATE,
+            ..l
+        };
+        assert!(!idle(&ahead, 0, IDLE));
+    }
+
+    /// Inside the idle period only a `Closed` slot is ever freed, and nothing
+    /// is closed.
+    #[test]
+    fn inside_the_period_only_closed_slots_go() {
+        for l in every_life().filter(|l| !l.parked && l.state != State::Closed) {
+            for when in BOTH {
+                assert_eq!(reap(&l, SOON, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn when_closed_frees_a_closed_slot_once_its_buffer_is_read() {
+        for l in every_life().filter(|l| l.state == State::Closed && !l.parked) {
+            let want = if l.drained {
+                Verdict::Free
+            } else {
+                Verdict::Keep
+            };
+            assert_eq!(reap(&l, SOON, IDLE, Reap::WhenClosed), want, "{l:?}");
+        }
+    }
+
+    /// The first review of #504: freed on `Closed` alone, the slot was cloned
+    /// by the next client before the first one's `close`, which then shut the
+    /// new connection.
+    #[test]
+    fn when_released_keeps_a_closed_slot_its_client_still_holds() {
+        let l = Life {
+            drained: true,
+            ..life(State::Closed)
+        };
+        assert_eq!(reap(&l, SOON, IDLE, Reap::WhenReleased), Verdict::Keep);
+        // Until the idle reap, the backstop for a client that died.
+        assert_eq!(reap(&l, LATE, IDLE, Reap::WhenReleased), Verdict::Free);
+    }
+
+    /// The client's `close` frees it, read or not: it has said it wants
+    /// nothing more.
+    #[test]
+    fn when_released_frees_a_released_slot_read_or_not() {
+        for drained in [false, true] {
+            for pending in [false, true] {
+                let l = Life {
+                    released: true,
+                    drained,
+                    pending,
+                    ..life(State::Closed)
+                };
+                assert_eq!(
+                    reap(&l, SOON, IDLE, Reap::WhenReleased),
+                    Verdict::Free,
+                    "{l:?}"
+                );
+            }
+        }
+    }
+
+    /// The third review of #504: a connection `listen` has not handed out has
+    /// no client to close it, and freed on `Closed` alone, a client that sent
+    /// its request and FIN before the `listen` read was lost with the request.
+    #[test]
+    fn when_released_keeps_an_unhanded_connection_until_its_request_is_read() {
+        let full = Life {
+            pending: true,
+            drained: false,
+            ..life(State::Closed)
+        };
+        assert_eq!(reap(&full, SOON, IDLE, Reap::WhenReleased), Verdict::Keep);
+        let read = Life {
+            drained: true,
+            ..full
+        };
+        assert_eq!(reap(&read, SOON, IDLE, Reap::WhenReleased), Verdict::Free);
+    }
+
+    /// The whole decision for a slot inside the period, written out: freed
+    /// only when `Closed` and nothing is owed on it.
+    #[test]
+    fn the_table_inside_the_period() {
+        for l in every_life().filter(|l| !l.parked) {
+            for when in BOTH {
+                let owed_nothing = match when {
+                    Reap::WhenClosed => l.drained,
+                    Reap::WhenReleased => l.released || (l.pending && l.drained),
+                };
+                let want = if l.state == State::Closed && owed_nothing {
+                    Verdict::Free
+                } else {
+                    Verdict::Keep
+                };
+                assert_eq!(reap(&l, SOON, IDLE, when), want, "{l:?} {when:?}");
+            }
+        }
+    }
+
+    const SYN: Segment = Segment {
+        syn: true,
+        ack: false,
+        seq: 0,
+    };
+
+    #[test]
+    fn a_closed_slot_passes_on_only_a_fresh_syn() {
+        let rcv_nxt = 1000;
+        // At or past what the closed connection received: a new connection.
+        assert_eq!(
+            on_closed_segment(rcv_nxt, Segment { seq: 1000, ..SYN }),
+            OnSegment::PassOn
+        );
+        assert_eq!(
+            on_closed_segment(rcv_nxt, Segment { seq: 5000, ..SYN }),
+            OnSegment::PassOn
+        );
+        // Before it: a late copy of the first connection's SYN.
+        assert_eq!(
+            on_closed_segment(rcv_nxt, Segment { seq: 999, ..SYN }),
+            OnSegment::Take
+        );
+        assert_eq!(
+            on_closed_segment(rcv_nxt, Segment { seq: 0, ..SYN }),
+            OnSegment::Take
+        );
+        // Anything but a bare SYN is taken, wherever it is.
+        for seq in [0, 999, 1000, 5000] {
+            for (syn, ack) in [(true, true), (false, true), (false, false)] {
+                assert_eq!(
+                    on_closed_segment(rcv_nxt, Segment { syn, ack, seq }),
+                    OnSegment::Take,
+                    "{syn} {ack} {seq}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fresh_syn_is_read_across_the_wrap() {
+        let rcv_nxt = u32::MAX - 10;
+        assert_eq!(
+            on_closed_segment(rcv_nxt, Segment { seq: 5, ..SYN }),
+            OnSegment::PassOn
+        );
+        assert_eq!(
+            on_closed_segment(
+                rcv_nxt,
+                Segment {
+                    seq: u32::MAX - 20,
+                    ..SYN
+                }
+            ),
+            OnSegment::Take
+        );
+        let low = 5;
+        assert_eq!(
+            on_closed_segment(
+                low,
+                Segment {
+                    seq: u32::MAX - 5,
+                    ..SYN
+                }
+            ),
+            OnSegment::Take
+        );
+    }
+
+    #[test]
+    fn close_lets_a_fin_go_and_frees_anything_else() {
+        for s in State::ALL {
+            let want = if matches!(s, State::Established | State::Closing) {
+                OnClose::Finish
+            } else {
+                OnClose::FreeNow
+            };
+            assert_eq!(on_close(s), want, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_slot_is_opened_once_from_idle() {
+        for s in State::ALL {
+            assert_eq!(may_open(s), s == State::Idle, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_slot_with_a_peer_takes_segments() {
+        for s in State::ALL {
+            assert_eq!(
+                s.has_peer(),
+                !matches!(s, State::Free | State::Idle),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_status_line_names_its_state_and_ends_the_line() {
+        for s in State::ALL {
+            let line = s.status_line();
+            assert_eq!(line.last(), Some(&b'\n'));
+            assert_eq!(&line[..line.len() - 1], format!("{s:?}").as_bytes());
+        }
+    }
+
+    #[test]
+    fn seq_gt_is_modular() {
+        assert!(seq_gt(1, 0));
+        assert!(!seq_gt(0, 0));
+        assert!(!seq_gt(0, 1));
+        assert!(seq_gt(0, u32::MAX));
+        assert!(!seq_gt(u32::MAX, 0));
+    }
+}

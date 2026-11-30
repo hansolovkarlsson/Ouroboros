@@ -15,6 +15,9 @@ ed25519 = { path = "../../../ed25519" }
 clusterkeys = { path = "../../../clusterkeys" }
 # The held user keys' table and rules, host-tested; netd supplies liveness.
 heldkeys = { path = "../../../heldkeys" }
+# When a TCP client slot is freed, and what a closed one does with a segment,
+# host-tested.
+dialslots = { path = "../../../dialslots" }
 netconf = { path = "../../../netconf" }
 # The one dotted-address parser and formatter.
 netaddr = { path = "../../../netaddr" }
