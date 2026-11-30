@@ -7,9 +7,22 @@ what broke, how it was diagnosed), see the debugging postmortems under `docs/pos
 here actually works today, see [`architecture.md`](architecture.md) and
 [`processes.md`](processes.md).
 
-## Unreleased
+## v0.26.0: the Pi 4 on the network (2026-11-30)
 
-**Not yet released.** Changes since v0.25.0, drafted as they land.
+Seventy-five pull requests over two weeks, 2026-11-09 to 2026-11-23, #432
+to #506. Mostly the Pi network arc
+([`roadmap/roadmap-pi-net.md`](roadmap/roadmap-pi-net.md)), steps 1 to 9:
+the on-board GENET found from ACPI, a driver host-tested against a model,
+transmit, receive, the address from `/etc/net`, and the receive interrupt,
+with the board as the only foreign observer. Step 10, two boards on one
+switch, is open. Beside it, a `cpu` run that ends with its connection, its
+caller, its command and its user; every task's stack measured by the
+kernel; `fsd` restartable again; and `netd` answering while it waits and
+under a flood. **No wire flag day**: the request format is unchanged. A
+`cpu` run's caller is now probed by TCP keepalive, which a v0.25.0 `netd`
+does not answer, so a run from a v0.25.0 node to a v0.26.0 node is
+expected to end after thirty quiet seconds (by reading; no rig runs it).
+The days' records are in `docs/work-journal/`, one file a day.
 
 **A failed `dial` or `serve` no longer blocks the next one (2026-11-23,
 #504, #505).** `dial` and `serve` gave their `/net/tcp` connection back
