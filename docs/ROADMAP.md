@@ -5210,7 +5210,7 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   18 host tests walk every state with every flag under both reap rules;
   eleven mutations, one for each rule, each turned a named test red. Left in
   `netd`: `dial_accept`, and how a slot's fields become a `Life`, which
-  `test-net-dial` holds. The owner the next three items want would be one
+  `test-net-dial` holds. The owner the three items above want would be one
   more input to `reap`. Recorded 2026-11-23.
 - **Every read of `/net/tcp/clone` allocates a slot, and `cat` reads it
   until it fails.** `dial_file_op`'s clone arm ignores the read's offset, so

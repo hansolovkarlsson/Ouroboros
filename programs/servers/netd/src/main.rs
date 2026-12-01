@@ -4059,8 +4059,9 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize> {
     /// exception: it frees a slot its client still holds, a client silent for
     /// `DIAL_IDLE_TICKS` (12 s), and the slot's next owner can then meet that
     /// client's late `data` and `close`. Closing it needs an owner check on
-    /// every slot (docs/ROADMAP.md). Never set on the remote and session
-    /// tables, which reap under [`Reap::WhenClosed`].
+    /// every slot (docs/ROADMAP.md). On the remote and session tables it is
+    /// set only by the idle reap's `Close`, and read by nothing: they reap
+    /// under [`Reap::WhenClosed`], which ignores it.
     released: bool,
     /// A remote slot's parked request (`None` on every dial, and on a remote
     /// slot once its reply has gone out or its caller has been given up on).

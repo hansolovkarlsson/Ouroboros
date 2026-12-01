@@ -129,7 +129,8 @@ pub enum Reap {
 pub struct Life {
     pub state: State,
     /// The client wrote `close` to this slot's `ctl`, or the idle reap
-    /// closed it. Never set on the remote and session tables.
+    /// closed it ([`Verdict::Close`], on any table). Only
+    /// [`Reap::WhenReleased`] reads it; [`Reap::WhenClosed`] ignores it.
     pub released: bool,
     /// An accepted connection `listen` has not handed out yet: no client
     /// holds its number.
