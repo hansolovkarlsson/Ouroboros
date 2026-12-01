@@ -5182,8 +5182,9 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   only silent: `dial ... | more` waiting on a key past 12 s. The next clone
   takes the number, and the first client's later `data` reads and its
   `close` land on the new connection. Closing it needs an owner or a
-  generation on each slot that `ctl` and `data` check. Found by the second
-  review of #504, 2026-11-23.
+  generation on each slot that `ctl` and `data` check, and a test of it in
+  `dialslots` beside the rules it changes. Found by the second review of
+  #504, 2026-11-23.
 - **A `serve` that dies while it listens holds its slot for the boot.**
   `serve` closes its listener on every failure since #505, but a `serve`
   that never gets to (Ctrl-C, `kill`, a fault, a remote `serve /mnt/a/net`
@@ -5200,14 +5201,17 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   the bug the first review of #504 found. A slot owner (the owner item above), seen
   dead by netd, would free it at once. Found by the fifth review of #504,
   2026-11-23.
-- **netd's `/net/tcp` slot rules as a pure, host-tested function.** Reviews
-  two to five of #504 each found a bug in the previous round's fix, all in
-  when a slot is freed (`pump_dials`, `Reap`, the `close` arm) and which
-  segments reach it (`dial_on_segment`'s `Closed` arm, `dial_accept`). The
-  rules have no host tests, and `test-net-dial` reaches only some states.
-  Taken out into a crate like `heldkeys` (the state, `released`, `pending`,
-  `parked`, the clock and the segment in; free, keep or pass on out), every
-  change to them would be checked against every state. Recorded 2026-11-23.
+- ~~**netd's `/net/tcp` slot rules as a pure, host-tested function.**~~
+  **Done 2026-11-30: the `dialslots` crate**, with no change in behaviour.
+  Reviews two to five of #504 each found a bug in the previous round's fix,
+  all in when a slot is freed (`pump_dials`, `Reap`, the `close` arm) and
+  which segments reach it (`dial_on_segment`'s `Closed` arm). Those lines are
+  now `dialslots::reap`, `on_closed_segment`, `on_close` and `may_open`, and
+  18 host tests walk every state with every flag under both reap rules;
+  eleven mutations, one for each rule, each turned a named test red. Left in
+  `netd`: `dial_accept`, and how a slot's fields become a `Life`, which
+  `test-net-dial` holds. The owner the next three items want would be one
+  more input to `reap`. Recorded 2026-11-23.
 - **Every read of `/net/tcp/clone` allocates a slot, and `cat` reads it
   until it fails.** `dial_file_op`'s clone arm ignores the read's offset, so
   `cat /net/tcp/clone` printed `0`, `1` and `2` and then `cat: disk full`,
