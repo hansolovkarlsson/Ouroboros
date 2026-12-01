@@ -12,7 +12,7 @@ here actually works today, see [`architecture.md`](architecture.md) and
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
 **netd's TCP client slot rules are a crate of their own, tested on the host
-(2026-11-30).** When a slot of the `/net/tcp` table, the remote-mount table
+(2026-11-30, #508).** When a slot of the `/net/tcp` table, the remote-mount table
 or the held sessions is freed, what a closed slot does with a segment, what
 a client's `close` does, and when `connect` or `announce` may be written,
 are now the `dialslots` crate, moved out of `netd` with no change in
