@@ -46,7 +46,8 @@
 //! until then and closing them all after.
 //! It prints `dialprobe: other N status <s> ctl <s> data <s> listen <s> held
 //! <M> back <K> <ms>`, `<s>` each answer (`NOT_FOUND` by name), M the clone
-//! made while `hold` lived, K the last clone, and `<ms>` from the pipe's end
+//! made while `hold` lived, K the last clone (`busy` when its own share ran
+//! out first), and `<ms>` from the pipe's end
 //! to K. Before, any task could use and close any slot; a silent client's
 //! slot went to the next clone after 12 s; and a dead client's slot stayed
 //! until the idle reap, a dead listener's for the boot.
@@ -317,11 +318,21 @@ fn other() -> ! {
     let start = ulib::monotonic_us();
     // Every other slot it gets is kept until N comes back: closed at once,
     // a slot below N that freed during the wait was handed out again on
-    // every clone and N was never reached (the review of #509).
+    // every clone and N was never reached (the review of #509). Held to its
+    // own share of slots, it can be refused before N is reached, with every
+    // slot below N free: then it says `back busy` and the rig cannot tell
+    // (the second review of #509).
     let mut back = None;
+    let mut busy = false;
     let mut kept = [false; 10];
     while ulib::monotonic_us() - start < 5_000_000 {
-        back = clone();
+        let mut nbuf = [0u8; 16];
+        let r = fs_read_file("/net/tcp/clone", &mut nbuf);
+        if r == syscall_abi::FS_ERR_BUSY {
+            busy = true;
+            break;
+        }
+        back = if r >= syscall_abi::FS_ERR_MIN || r == 0 || !nbuf[0].is_ascii_digit() { None } else { Some(nbuf[0] - b'0') };
         match back {
             Some(k) if k == n => break,
             Some(k) => kept[k as usize % 10] = true,
@@ -358,7 +369,11 @@ fn other() -> ! {
     put(&mut out, &mut w, b" held ");
     put_slot(&mut out, &mut w, held);
     put(&mut out, &mut w, b" back ");
-    put_slot(&mut out, &mut w, back);
+    if busy {
+        put(&mut out, &mut w, b"busy");
+    } else {
+        put_slot(&mut out, &mut w, back);
+    }
     put(&mut out, &mut w, b" ");
     put_status(&mut out, &mut w, took);
     put(&mut out, &mut w, b"\r\n");
@@ -369,7 +384,7 @@ fn other() -> ! {
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port] | dialprobe other <ms>  (a probe for make test-net-dial)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port] | dialprobe other <ms> | dialprobe share  (a probe for make test-net-dial)\r\n");
     let mut mode = [0u8; 8];
     let ml = arg(1, &mut mode).unwrap_or(0);
     if argc() == 4 && &mode[..ml] == b"accept" {

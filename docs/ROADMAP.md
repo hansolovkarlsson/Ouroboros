@@ -5235,14 +5235,11 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   clone limit (`dialslots::CLONES_PER_TASK`, 2026-12-02) does not reach
   the export either: its callers are one owner, and their slots are still
   reaped idle, so they cannot hold one past 12 s of quiet.
-- **A listener's accepted connections count against nothing.** One task
-  clones at most two slots (2026-12-02), but a `serve`'s listener takes as
-  many accepted connections as the table has room for, and a pending one
-  whose peer sent data and went quiet is kept while its listener lives,
-  since a live owner's slots are not reaped idle. Peers connecting to a
-  quiet `serve` can so fill the table until it exits. A bound wants a
-  choice: a cap on pending accepts per listener, or an idle reap for a
-  pending accept alone. Raised by the review of #509, 2026-12-02.
+- ~~**A listener's accepted connections count against nothing.**~~ **Fixed
+  2026-12-02**: an accepted connection `listen` has not handed out is held
+  by no task (`dialslots::held`), so the idle reap frees it as it did before
+  the owner. Held, a peer that sent a few bytes and went quiet kept its slot
+  for as long as a slow `serve` lived. Raised by the review of #509.
 - **Every read of `/net/tcp/clone` allocates a slot, and `cat` reads it
   until it fails.** `dial_file_op`'s clone arm ignores the read's offset, so
   `cat /net/tcp/clone` printed `0`, `1` and `2` and then `cat: disk full`,

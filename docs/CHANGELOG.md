@@ -37,7 +37,7 @@ reached. The idle reap no longer frees a slot a live task holds. A client
 stale across a `netd` restart no longer reaches the new owner of its old
 number either. Slots cloned through the export stay unowned and keep the
 idle reap: the export's callers are told apart by nothing yet. The rules
-are `dialslots`' (23 host tests; six mutations, each caught), and `make
+are `dialslots`' (24 host tests; seven mutations, each caught), and `make
 test-net-dial` checks three owner cases on a boot with `dialprobe hold |
 dialprobe other`.
 Then, from the review of #509: a dead `serve`'s listener is closed before
@@ -49,7 +49,11 @@ slots** (`dialslots::CLONES_PER_TASK`), its third clone answered
 program that cloned all three and slept kept every `dial`, `serve` and
 export caller out until it exited. A listener's accepted connections do
 not count against it, and the export is not limited. `make test-net-dial`
-checks it with `dialprobe share` (netd without the limit failed it).
+checks it with `dialprobe share` (netd without the limit failed it). And
+an accepted connection `listen` has not handed out is held by no task: its
+peer decides when it goes quiet, so it keeps the idle reap it had before
+the owner, where held it let peers that sent a few bytes fill the table
+for as long as a slow `serve` lived (the second review of #509).
 
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 

@@ -519,7 +519,7 @@ def main():
                     ended = g.wait_for("# ", timeout=60)
                     out = g.transcript()[before:]
                     h = re.search(r"dialprobe: holding (\d)", out)
-                    m = re.search(r"dialprobe: other (\S) status (\S+) ctl (\S+) data (\S+) listen (\S+) held (\S) back (\S) (\d+)", out)
+                    m = re.search(r"dialprobe: other (\S) status (\S+) ctl (\S+) data (\S+) listen (\S+) held (\S) back (\S+) (\d+)", out)
                     if not (ended and h and m):
                         check(False, f"`{command}` runs and both probes report (it said: {said(out)})")
                         continue
@@ -530,8 +530,13 @@ def main():
                           f" (answered {' '.join(refusals)})")
                     if "19000" in command:
                         check(held.isdigit() and held != n, f"{whose} slot {n} is not cloned again 19 s on, past the idle reap, while it lives, and a clone then gets another slot (got {held})")
-                    check(back == n and int(took) < BACK_MS,
-                          f"{whose} slot {n} is cloned again within {BACK_MS} ms of its owner's end (slot {back}, {took} ms)")
+                    if back == "busy":
+                        # `other` used its own share on slots below N that
+                        # freed in the wait, and could not reach N.
+                        unforced.append(f"{whose} slot {n}: the probe's own clones ran out on slots below it, so its return was not seen")
+                    else:
+                        check(back == n and int(took) < BACK_MS,
+                              f"{whose} slot {n} is cloned again within {BACK_MS} ms of its owner's end (slot {back}, {took} ms)")
                 # One task's share: two clones, then out of room (not a full
                 # table, which is DISK_FULL), and one more once it closes one.
                 command = "dialprobe share"

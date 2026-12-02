@@ -191,10 +191,15 @@ pub fn may_clone(caller: Owner, holding: usize) -> bool {
     }
 }
 
-/// Whether a live task holds a slot: [`Life::held`].
-pub fn held(owner: Owner, tasks: &impl Tasks) -> bool {
+/// Whether a live task holds a slot: [`Life::held`]. An accepted connection
+/// `listen` has not handed out (`pending`) is held by no one yet: its peer,
+/// not its listener's task, decides when it goes quiet, and held, peers
+/// that sent a few bytes and went silent kept the table full for as long as
+/// a slow `serve` lived (the second review of #509). It keeps the idle reap
+/// it had before the owner.
+pub fn held(owner: Owner, pending: bool, tasks: &impl Tasks) -> bool {
     match owner {
-        Owner::Task(t) => tasks.alive(t),
+        Owner::Task(t) => !pending && tasks.alive(t),
         Owner::Export => false,
     }
 }
@@ -620,11 +625,14 @@ mod tests {
     #[test]
     fn held_is_a_live_owning_task() {
         let tasks = Live(&[OLD]);
-        assert!(held(Owner::Task(OLD), &tasks));
-        assert!(!held(Owner::Task(NEW), &tasks));
-        assert!(!held(Owner::Task(OTHER), &tasks));
-        assert!(!held(Owner::Export, &tasks));
-        assert!(!held(Owner::Export, &Live(&[])));
+        assert!(held(Owner::Task(OLD), false, &tasks));
+        assert!(!held(Owner::Task(NEW), false, &tasks));
+        assert!(!held(Owner::Task(OTHER), false, &tasks));
+        assert!(!held(Owner::Export, false, &tasks));
+        assert!(!held(Owner::Export, false, &Live(&[])));
+        // An accept not yet handed out is nobody's to hold, its listener's
+        // task alive or not: the idle reap may free it.
+        assert!(!held(Owner::Task(OLD), true, &tasks));
     }
 
     #[test]
@@ -677,7 +685,7 @@ mod tests {
                 let closed = Life {
                     released: true,
                     drained: false,
-                    held: held(Owner::Task(OLD), &tasks),
+                    held: held(Owner::Task(OLD), false, &tasks),
                     ..life(State::Closed)
                 };
                 assert_eq!(reap(&closed, SOON, IDLE, Reap::WhenReleased), Verdict::Free, "{state:?}");

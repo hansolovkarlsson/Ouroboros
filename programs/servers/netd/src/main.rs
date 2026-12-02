@@ -6998,7 +6998,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
                 drained: c.rlen == 0,
                 parked: c.parked.is_some(),
                 last_activity: c.last_activity,
-                held: dialslots::held(c.owner, tasks),
+                held: dialslots::held(c.owner, c.pending, tasks),
             };
             match dialslots::reap(&life, t, idle_ticks, when) {
                 dialslots::Verdict::Keep => false,
