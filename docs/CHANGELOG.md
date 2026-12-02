@@ -22,7 +22,7 @@ only some of their states. `make test` runs the crate's 18 tests, which
 walk every state with every flag; eleven mutations, one for each rule,
 each turned a named test red.
 
-**A `/net/tcp` slot is its owner's (2026-12-01).** A slot a local program
+**A `/net/tcp` slot is its owner's (2026-12-01, #509).** A slot a local program
 clones belongs to that task, by its packed identity (`SENDER_TASK`). netd
 answers any other task's `ctl`, `data`, `status` or `listen` on it as not
 found, and closes it, as the owner's own `close` would, whatever its
