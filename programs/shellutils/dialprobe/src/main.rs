@@ -32,8 +32,9 @@
 //! `<ms>` and exits without closing it. `other`, a second task, takes N from
 //! the pipe and names N's `status`, `ctl` (a `close`), `data` and `listen`,
 //! each of which must be refused as not found; sleeps its `<ms>`, past the
-//! idle reap when it is longer than 12 s, and clones, which must not get N
-//! while `hold` lives. Once the pipe ends (`hold` exiting) it clones every
+//! idle reap when it is longer than 12 s, wakes netd with one more refused
+//! read and lets its pass run, and clones, which must not get N while `hold`
+//! lives. Once the pipe ends (`hold` exiting) it clones every
 //! 50 ms for up to 5 s until it gets N back, closing each other slot it got.
 //! It prints `dialprobe: other N status <s> ctl <s> data <s> listen <s> held
 //! <M> back <K> <ms>`, `<s>` each answer (`NOT_FOUND` by name), M the clone
@@ -252,6 +253,11 @@ fn other() -> ! {
     let data = read_raw(n, b"data");
     let listen = read_raw(n, b"listen");
     sleep_ms(ms);
+    // netd reaps in a pass something wakes, after that pass's messages: a
+    // clone that woke it would be answered before the reap it is about. One
+    // refused read wakes it first, and the clone comes after that pass.
+    let _ = read_raw(n, b"status");
+    sleep_ms(200);
     let held = clone();
     if let Some(m) = held {
         ctl(m, b"close");

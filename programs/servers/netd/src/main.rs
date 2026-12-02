@@ -1057,6 +1057,13 @@ fn serve(packed_mac: u64) -> ! {
         let timeout = if unacked { RTO_POLL_MS } else { 0 };
         syscall(syscall_abi::NET_WAIT, timeout);
 
+        // 0. The `/net/tcp` slots of owners that are gone, closed before the
+        // pass takes its messages, so a clone in it is given a dead owner's
+        // slot. With nothing in flight `NET_WAIT` blocks without a timeout,
+        // so this runs when something wakes the loop: a message (a clone
+        // among them), a frame, or the supervisor's health ping.
+        close_orphans(&mut t.dials, &mac, &held::KernelTasks);
+
         // 1. Client requests (ping/resolve/fetch, and the /net/tcp file ops),
         // handled synchronously; the supervisor health-ping is acked here too
         // (any reply acks it). Also where a cpu child's output is captured
@@ -1108,7 +1115,6 @@ fn serve(packed_mac: u64) -> ! {
             // backstop for a client that crashed without clunking, Decision 4)
             // where a parked path verb or a dial idles for seconds.
             pump_dials(&mac, &mut t.sessions, CLIENT_SESSION_IDLE_TICKS, Reap::WhenClosed, &held::KernelTasks);
-            close_orphans(&mut t.dials, &mac, &held::KernelTasks);
             pump_dials(&mac, &mut t.dials, DIAL_IDLE_TICKS, Reap::WhenReleased, &held::KernelTasks);
             // 3. Per connection (by index, so the mailbox drain below can take
             // `&mut conns` without a borrow clash): service the retransmit timer,
@@ -6861,8 +6867,9 @@ fn close_dial(dials: &mut [Option<DialConn>; MAX_DIAL], n: usize, mac: &[u8; 6])
 /// Close every `/net/tcp` slot whose owner is gone (`dialslots::orphaned`),
 /// as its own `close` would have: a `serve` that died listening held its slot
 /// for the boot (the review of #505), and a client killed after its peer
-/// closed held its slot until the idle reap (the fifth review of #504). Each
-/// pass, before `pump_dials`, which sends the FIN of one left to finish.
+/// closed held its slot until the idle reap (the fifth review of #504). At
+/// the top of each pass, before its messages; `pump_dials` then sends the
+/// FIN of one left to finish.
 fn close_orphans(dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], tasks: &impl dialslots::Tasks) {
     for n in 0..dials.len() {
         if dials[n].as_ref().is_some_and(|c| dialslots::orphaned(c.owner, c.released, tasks)) {
