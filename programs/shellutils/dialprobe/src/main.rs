@@ -33,9 +33,9 @@
 //! after the close. Before, one task could clone every slot and, held by a
 //! live owner, keep them all.
 //!
-//! `dialprobe hold <ms> [port] | dialprobe other <ms>`: whose a slot is
+//! `dialprobe hold <ms> [port|ip!port] | dialprobe other <ms>`: whose a slot is
 //! (since 2026-12-01). `hold` clones slot N, announces `port` on it if one
-//! is given, prints `dialprobe: holding N`, sends N down the pipe, sleeps
+//! is given, or connects to it if it is an `ip!port`, prints `dialprobe: holding N`, sends N down the pipe, sleeps
 //! `<ms>` and exits without closing it. `other`, a second task, takes N from
 //! the pipe and names N's `status`, `ctl` (a `close`), `data` and `listen`,
 //! each of which must be refused as not found; sleeps its `<ms>`, past the
@@ -210,14 +210,15 @@ fn hold() -> ! {
         exit(1);
     };
     if argc() == 4 {
-        let mut port = [0u8; 8];
+        // A port is announced; an `ip!port` is connected to.
+        let mut port = [0u8; 24];
         let pl = arg(3, &mut port).unwrap_or(0);
-        let mut announce = [0u8; 24];
-        let head = b"announce ";
-        announce[..head.len()].copy_from_slice(head);
-        announce[head.len()..head.len() + pl].copy_from_slice(&port[..pl]);
-        if ctl(n, &announce[..head.len() + pl]) != 0 {
-            con_write(b"dialprobe: announce refused\r\n");
+        let head: &[u8] = if port[..pl].contains(&b'!') { b"connect " } else { b"announce " };
+        let mut words = [0u8; 40];
+        words[..head.len()].copy_from_slice(head);
+        words[head.len()..head.len() + pl].copy_from_slice(&port[..pl]);
+        if ctl(n, &words[..head.len() + pl]) != 0 {
+            con_write(b"dialprobe: announce or connect refused\r\n");
         }
     }
     con_write(b"dialprobe: holding ");
@@ -384,7 +385,7 @@ fn other() -> ! {
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port] | dialprobe other <ms> | dialprobe share  (a probe for make test-net-dial)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share  (a probe for make test-net-dial)\r\n");
     let mut mode = [0u8; 8];
     let ml = arg(1, &mut mode).unwrap_or(0);
     if argc() == 4 && &mode[..ml] == b"accept" {

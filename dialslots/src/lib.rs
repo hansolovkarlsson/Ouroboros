@@ -22,10 +22,13 @@
 //!   pass sends its FIN, and the pass after that frees it (the review of
 //!   #152, the fifth review of #504).
 //! - **Any other idle slot is freed**, unless a live task holds it
-//!   ([`Life::held`]): the backstop for a client that died, which a slot with
-//!   an owner does not need. Freed under a silent client, a slot's number
-//!   went to the next `clone` while the first client still held it (the
-//!   second review of #504).
+//!   ([`Life::held`]) and it is not [`empty`]: the backstop for a client that
+//!   died, which a slot with an owner does not need. Freed under a silent
+//!   client, a slot's number went to the next `clone` while the first client
+//!   still held it (the second review of #504). An empty one goes anyway:
+//!   kept, two sleeping programs held the whole table (the second review of
+//!   #509), and the owner keeps its old task from reaching the number's
+//!   next one.
 //! - **A `Closed` slot is freed when nothing is owed on it**, which depends on
 //!   the table ([`Reap`]). Where netd is the only user, once its receive buffer
 //!   is read. Where a client holds the number, once that client has written
@@ -234,8 +237,9 @@ pub struct Life {
     pub last_activity: u64,
     /// A live local task holds it ([`held`]). Its client will close it, or
     /// netd will once the task is gone ([`orphaned`]), so the idle reap
-    /// never frees it: only closes it, if it is an open connection, and
-    /// leaves it unreleased for the client.
+    /// frees it only when it is [`empty`]: an open connection it closes and
+    /// leaves unreleased for the client, and one closed with bytes unread
+    /// it keeps.
     pub held: bool,
 }
 
@@ -261,6 +265,17 @@ pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
     life.state != State::Listening && now.saturating_sub(life.last_activity) > idle_ticks
 }
 
+/// Whether a slot has nothing in it for its task: never connected or
+/// announced (`Idle`), or closed with nothing left to read. Held or not, the
+/// idle reap frees it: two sleeping programs that each cloned their share
+/// held the whole table until they exited (the second review of #509). Its
+/// task loses nothing, and since the owner its next `ctl`, `data` or
+/// `status` on the number is not found, so it cannot reach whoever clones
+/// the number next.
+pub fn empty(life: &Life) -> bool {
+    life.state == State::Idle || (life.state == State::Closed && life.drained)
+}
+
 /// Whether a slot stays, starts closing, or is freed, by the rules in the
 /// module doc. `idle_ticks` is the table's idle reap, `when` its rule for a
 /// `Closed` slot.
@@ -278,7 +293,7 @@ pub fn reap(life: &Life, now: u64, idle_ticks: u64, when: Reap) -> Verdict {
         Reap::WhenClosed => life.drained,
         Reap::WhenReleased => life.released || (life.pending && life.drained),
     };
-    if (life.state == State::Closed && done) || (idle && !life.held) {
+    if (life.state == State::Closed && done) || (idle && (!life.held || empty(life))) {
         Verdict::Free
     } else {
         Verdict::Keep
@@ -564,11 +579,13 @@ mod tests {
     /// The second review of #504: the idle reap freed a slot whose client was
     /// only silent (`dial ... | more` waiting on a key), and its number went to
     /// the next `clone` while the first client still held it. A slot a live
-    /// task holds is freed only as any slot is inside the period: `Closed`
-    /// with nothing owed. Its client, or netd for a client that is gone,
-    /// closes the rest.
+    /// task holds is freed inside the period only as any slot is (`Closed`
+    /// with nothing owed), and past it only when [`empty`]: nothing in it its
+    /// task could still read. The second review of #509: kept whatever it
+    /// held, two sleeping programs held the whole table. The owner check
+    /// keeps a freed number's old task from reaching its next owner.
     #[test]
-    fn the_idle_reap_never_frees_a_slot_a_live_task_holds() {
+    fn the_idle_reap_frees_a_held_slot_only_when_it_is_empty() {
         for l in every_life().filter(|l| l.held && !l.parked) {
             for when in BOTH {
                 let owed_nothing = match when {
@@ -577,23 +594,39 @@ mod tests {
                 };
                 let want = match l.state {
                     State::Established => Verdict::Close { release: false },
-                    State::Closed if owed_nothing => Verdict::Free,
+                    State::Closed if owed_nothing || l.drained => Verdict::Free,
+                    State::Idle => Verdict::Free,
                     _ => Verdict::Keep,
                 };
                 assert_eq!(reap(&l, LATE, IDLE, when), want, "{l:?} {when:?}");
+                // Inside the period, the old rule: only `Closed` with nothing owed.
+                let soon = match l.state {
+                    State::Closed if owed_nothing => Verdict::Free,
+                    _ => Verdict::Keep,
+                };
+                assert_eq!(reap(&l, SOON, IDLE, when), soon, "{l:?} {when:?} soon");
             }
         }
-        // The silent client's slots, by name.
+        // The silent client's slots, by name: one with bytes it has not read
+        // stays; a clone never connected, or a closed one read dry, goes.
+        let unread = Life {
+            held: true,
+            drained: false,
+            ..life(State::Closed)
+        };
+        assert_eq!(reap(&unread, LATE, IDLE, Reap::WhenReleased), Verdict::Keep);
+        let read = Life { drained: true, ..unread };
+        assert_eq!(reap(&read, LATE, IDLE, Reap::WhenReleased), Verdict::Free);
         let idle = Life {
             held: true,
             ..life(State::Idle)
         };
-        assert_eq!(reap(&idle, LATE, IDLE, Reap::WhenReleased), Verdict::Keep);
-        let closed = Life {
+        assert_eq!(reap(&idle, LATE, IDLE, Reap::WhenReleased), Verdict::Free);
+        let open = Life {
             held: true,
-            ..life(State::Closed)
+            ..life(State::Established)
         };
-        assert_eq!(reap(&closed, LATE, IDLE, Reap::WhenReleased), Verdict::Keep);
+        assert_eq!(reap(&open, LATE, IDLE, Reap::WhenReleased), Verdict::Close { release: false });
     }
 
     /// The tasks a test says are alive.

@@ -75,10 +75,15 @@ The checks:
    `dialprobe hold <ms> [port] | dialprobe other <ms>`, two tasks:
    `hold` clones slot N and exits after `<ms>` without closing it, and
    `other` is refused N's `status`, `ctl`, `data` and `listen` as not
-   found. (a) `hold 22000 | other 19000`: `other`'s clone 19 s on, past
-   the 12 s idle reap (netd's ticks, which run behind the wall clock), does not get N while `hold` lives, and gets it back
-   once `hold` is gone. Before, the idle reap handed a silent client's
-   number to the next clone. (b) `hold 1500 | other 0`: N is back within
+   found. (a) `hold 22000 10.0.2.2!8003 | other 19000`, this script the
+   peer, which sends bytes `hold` never reads and a FIN: `other`'s clone
+   19 s on, past the 12 s idle reap (netd's ticks, which run behind the
+   wall clock), does not get N while `hold` lives, and gets it back once
+   `hold` is gone. Before, the idle reap handed a silent client's number to
+   the next clone. (a') `hold 22000 | other 19000`, N never connected:
+   empty, it is freed by the idle reap while `hold` lives, and the clone
+   19 s on gets it (the second review of #509: kept, two sleeping programs
+   held the table). (b) `hold 1500 | other 0`: N is back within
    `BACK_MS` of `hold`'s end, where the idle reap took 12 s. (c) `hold 1500
    9300 | other 0`, N listening: N is back. A dead listener held its slot
    for the boot.
@@ -150,6 +155,8 @@ SERVE_TIMEOUT_S = 120
 # is what wakes it, and the orphan close runs at the top of that pass, before
 # the clone is answered. The idle reap, which freed it before, took 12 s.
 BACK_MS = 2000
+# The port this script answers the silent client's connect on.
+SILENT_PORT = 8003
 # The connects netd must refuse with nothing on the wire: more of them than
 # MAX_DIAL, so a leaking dial runs out of slots.
 REFUSALS = [
@@ -506,16 +513,35 @@ def main():
                       f"`{command}`, on the slot again, is handed no connection to the old port and times out"
                       + ("" if ended and "timed out" in out and "accepted;" not in out else f" (it said: {said(out)})"))
                 # Whose a slot is: only the task that cloned it uses it, a
-                # live one keeps it past the idle reap, and a dead one's is
-                # freed at once, a listener's too.
+                # live one keeps it past the idle reap while it has bytes to
+                # read, an empty one does not, and a dead one's is freed at
+                # once, a listener's too. The third element is the port this
+                # script answers `hold`'s connect on, sending bytes and a FIN.
                 owner_cases = (
-                    ("dialprobe hold 22000 | dialprobe other 19000", "a silent client's"),
-                    ("dialprobe hold 1500 | dialprobe other 0", "an exited client's"),
-                    ("dialprobe hold 1500 9300 | dialprobe other 0", "an exited listener's"),
+                    (f"dialprobe hold 22000 10.0.2.2!{SILENT_PORT} | dialprobe other 19000", "a silent client's", SILENT_PORT),
+                    ("dialprobe hold 22000 | dialprobe other 19000", "an empty held", None),
+                    ("dialprobe hold 1500 | dialprobe other 0", "an exited client's", None),
+                    ("dialprobe hold 1500 9300 | dialprobe other 0", "an exited listener's", None),
                 )
-                for command, whose in owner_cases:
+                for command, whose, peer in owner_cases:
+                    wire.drain()
                     before = len(g.transcript())
                     g.type_line(command)
+                    if peer is not None:
+                        # The peer answers, sends bytes `hold` never reads and
+                        # its FIN, and acknowledges netd's: the slot is Closed
+                        # with bytes unread, which its live owner keeps.
+                        syn = wire.wait(is_syn, 15)
+                        t = tcp_of(syn) if syn else None
+                        if t is not None and t[2] == peer:
+                            gport, their = t[1], t[3]
+                            wire.send(segment(guest_mac, guest_ip, peer, gport, PEER_ISN, their + 1, SYN | ACK))
+                            unread = b"unread-by-hold\n"
+                            wire.send(segment(guest_mac, guest_ip, peer, gport, PEER_ISN + 1, their + 1, PSH | ACK | FIN, unread))
+                            fin = wire.wait(lambda f: (x := tcp_of(f)) is not None and x[1] == gport and x[5] & FIN, 5.0)
+                            if fin:
+                                wire.send(segment(guest_mac, guest_ip, peer, gport, PEER_ISN + 2 + len(unread), tcp_of(fin)[3] + 1, ACK))
+                        check(t is not None and t[2] == peer, f"{whose} connect reaches the peer's port {peer}")
                     ended = g.wait_for("# ", timeout=60)
                     out = g.transcript()[before:]
                     h = re.search(r"dialprobe: holding (\d)", out)
@@ -528,8 +554,10 @@ def main():
                     check(n == h.group(1) and all(r == "NOT_FOUND" for r in refusals),
                           f"{whose} slot {n}: another task's `status`, `close`, `data` and `listen` on it are not found"
                           f" (answered {' '.join(refusals)})")
-                    if "19000" in command:
-                        check(held.isdigit() and held != n, f"{whose} slot {n} is not cloned again 19 s on, past the idle reap, while it lives, and a clone then gets another slot (got {held})")
+                    if "19000" in command and peer is not None:
+                        check(held.isdigit() and held != n, f"{whose} slot {n}, bytes unread, is not cloned again 19 s on, past the idle reap, while it lives, and a clone then gets another slot (got {held})")
+                    elif "19000" in command:
+                        check(held == n, f"{whose} slot {n}, never connected, is freed by the idle reap while its owner lives, and cloned again 19 s on (got {held})")
                     if back == "busy":
                         # `other` used its own share on slots below N that
                         # freed in the wait, and could not reach N.
