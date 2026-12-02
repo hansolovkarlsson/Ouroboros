@@ -71,7 +71,22 @@ The checks:
    the second, accepted and never handed out by `listen`, must be reset when
    `serve` closes its listener. The next `serve /net 9101`, on the same slot,
    must time out, not be handed that connection (the review of #505).
-10. No server called wedged or restarted, and no fault line in QEMU's
+10. **A slot is its owner's** (since 2026-12-01). Three pipelines of
+   `dialprobe hold <ms> [port] | dialprobe other <ms>`, two tasks:
+   `hold` clones slot N and exits after `<ms>` without closing it, and
+   `other` is refused N's `status`, `ctl`, `data` and `listen` as not
+   found. (a) `hold 15000 | other 13000`: `other`'s clone 13 s on, past
+   the 12 s idle reap, does not get N while `hold` lives, and gets it back
+   once `hold` is gone. Before, the idle reap handed a silent client's
+   number to the next clone. (b) `hold 1500 | other 0`: N is back within
+   `BACK_MS` of `hold`'s end, where the idle reap took 12 s. (c) `hold 1500
+   9300 | other 0`, N listening: N is back. A dead listener held its slot
+   for the boot.
+   Since the owner, a `dial` or `serve` that leaks its slot loses it when
+   it exits, so checks 5 and 8 hold by that too, and mutating `dial` or
+   `serve` to leak no longer turns them red. This check is the one that
+   fails when the owner's death stops freeing a slot.
+11. No server called wedged or restarted, and no fault line in QEMU's
    trace.
 
 Exit status: 0, 1 for a failed check, drive-qemu's INCONCLUSIVE for a boot
@@ -127,6 +142,10 @@ EARLY_WAIT_MS = 3000
 with open(os.path.join(HERE, "..", "programs", "servers", "netd", "src", "main.rs")) as fh:
     MAX_DIAL = int(re.search(r"^const MAX_DIAL: usize = (\d+);", fh.read(), re.M).group(1))
 SERVE_TIMEOUT_S = 120
+# How soon a slot whose owner exited must be clonable again: netd's event
+# loop passes every 20 ms at the slowest, and the probe clones every 50 ms.
+# The idle reap, which freed it before, took 12 s.
+BACK_MS = 2000
 # The connects netd must refuse with nothing on the wire: more of them than
 # MAX_DIAL, so a leaking dial runs out of slots.
 REFUSALS = [
@@ -482,6 +501,33 @@ def main():
                 check(ended and "timed out" in out and "accepted;" not in out,
                       f"`{command}`, on the slot again, is handed no connection to the old port and times out"
                       + ("" if ended and "timed out" in out and "accepted;" not in out else f" (it said: {said(out)})"))
+                # Whose a slot is: only the task that cloned it uses it, a
+                # live one keeps it past the idle reap, and a dead one's is
+                # freed at once, a listener's too.
+                owner_cases = (
+                    ("dialprobe hold 15000 | dialprobe other 13000", "a silent client's"),
+                    ("dialprobe hold 1500 | dialprobe other 0", "an exited client's"),
+                    ("dialprobe hold 1500 9300 | dialprobe other 0", "an exited listener's"),
+                )
+                for command, whose in owner_cases:
+                    before = len(g.transcript())
+                    g.type_line(command)
+                    ended = g.wait_for("# ", timeout=60)
+                    out = g.transcript()[before:]
+                    h = re.search(r"dialprobe: holding (\d)", out)
+                    m = re.search(r"dialprobe: other (\S) status (\S+) ctl (\S+) data (\S+) listen (\S+) held (\S) back (\S) (\d+)", out)
+                    if not (ended and h and m):
+                        check(False, f"`{command}` runs and both probes report (it said: {said(out)})")
+                        continue
+                    n, status, close, data, listen, held, back, took = m.groups()
+                    refusals = (status, close, data, listen)
+                    check(n == h.group(1) and all(r == "NOT_FOUND" for r in refusals),
+                          f"{whose} slot {n}: another task's `status`, `close`, `data` and `listen` on it are not found"
+                          f" (answered {' '.join(refusals)})")
+                    if "13000" in command:
+                        check(held != n, f"{whose} slot {n} is not cloned again 13 s on, past the idle reap, while it lives (got {held})")
+                    check(back == n and int(took) < BACK_MS,
+                          f"{whose} slot {n} is cloned again within {BACK_MS} ms of its owner's end (slot {back}, {took} ms)")
             during = g.transcript()[mark:]
             wedged, restarted = during.count("wedged"), during.count("restarted")
             check(wedged == 0 and restarted == 0, f"no server called wedged or restarted ({wedged} wedged, {restarted} restarted)")

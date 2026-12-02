@@ -35,7 +35,7 @@ use core::panic::PanicInfo;
 
 // A slot's state and the rules for when it is freed live in `dialslots`,
 // host-tested; `DialState` is the name this file has always used for it.
-use dialslots::{seq_gt, OnClose, OnSegment, Reap, State as DialState};
+use dialslots::{seq_gt, OnClose, OnSegment, Owner, Reap, State as DialState};
 
 /// The configuration with no `/etc/net`: QEMU user networking's, with our
 /// IPv4 derived from the NIC's MAC (cluster Phase 1d) so two guests on a
@@ -1103,12 +1103,13 @@ fn serve(packed_mac: u64) -> ! {
             // `client_exchange` used for the same event before step 2).
             service_remotes(&mut t.remotes, &t.auth, &t.held, syscall_abi::NO_FS, Some(&mut t.pending));
             service_remotes(&mut t.sessions, &t.auth, &t.held, syscall_abi::FS_ERROR, None);
-            pump_dials(&mac, &mut t.remotes, DIAL_IDLE_TICKS, Reap::WhenClosed);
+            pump_dials(&mac, &mut t.remotes, DIAL_IDLE_TICKS, Reap::WhenClosed, &held::KernelTasks);
             // A held session idles for the far side's reap plus a margin (the
             // backstop for a client that crashed without clunking, Decision 4)
             // where a parked path verb or a dial idles for seconds.
-            pump_dials(&mac, &mut t.sessions, CLIENT_SESSION_IDLE_TICKS, Reap::WhenClosed);
-            pump_dials(&mac, &mut t.dials, DIAL_IDLE_TICKS, Reap::WhenReleased);
+            pump_dials(&mac, &mut t.sessions, CLIENT_SESSION_IDLE_TICKS, Reap::WhenClosed, &held::KernelTasks);
+            close_orphans(&mut t.dials, &mac, &held::KernelTasks);
+            pump_dials(&mac, &mut t.dials, DIAL_IDLE_TICKS, Reap::WhenReleased, &held::KernelTasks);
             // 3. Per connection (by index, so the mailbox drain below can take
             // `&mut conns` without a borrow clash): service the retransmit timer,
             // then stream its response up to the window in bounded bursts,
@@ -1717,7 +1718,14 @@ fn handle_client(packed_mac: u64, buf: &[u8], len: usize, dials: &mut [Option<Di
             let clone_slot = if path == b"/tcp/clone" { alloc_dial_slot(dials) } else { None };
             // `offset` is a read's a1, or a listing's start index, its a2.
             let offset = if op == ninep_abi::NP_READDIR { a2 } else { a1 };
-            let (status, dlen) = net_op(op, path, offset, want.min(cap), data_in, &mut r[8..], dials, &mac, backlog);
+            // The `/net/tcp` slots this task clones are its own, by its packed
+            // identity. A message with none reaches no slot.
+            let who = syscall(syscall_abi::SENDER_TASK, 0);
+            let (status, dlen) = if who == syscall_abi::GET_ID_ERR && path.starts_with(b"/tcp") {
+                (syscall_abi::FS_ERR_PERM, 0)
+            } else {
+                net_op(op, path, offset, want.min(cap), data_in, &mut r[8..], dials, &mac, backlog, Owner::Task(who))
+            };
             r[0..8].copy_from_slice(&status.to_le_bytes());
             // A caller that left the call (REPLY_STALE: cut short by Ctrl+C,
             // or dead) never learned the connection a clone made, so nobody
@@ -4052,17 +4060,22 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize> {
     /// A freshly-accepted connection not yet handed to the client via a `listen`
     /// read. Cleared once `listen` returns its number.
     pending: bool,
-    /// The client wrote `close` to this slot's `ctl`. Under
-    /// [`Reap::WhenReleased`] (the `/net/tcp` table) a `Closed` slot is freed
-    /// only once this is set, or after the idle reap, so a client's late
-    /// `close` does not reach the slot's next owner. The idle reap is the
-    /// exception: it frees a slot its client still holds, a client silent for
-    /// `DIAL_IDLE_TICKS` (12 s), and the slot's next owner can then meet that
-    /// client's late `data` and `close`. Closing it needs an owner check on
-    /// every slot (docs/ROADMAP.md). On the remote and session tables it is
-    /// set only by the idle reap's `Close`, and read by nothing: they reap
-    /// under [`Reap::WhenClosed`], which ignores it.
+    /// The client wrote `close` to this slot's `ctl`, or netd closed it for
+    /// an owner that is gone (`close_orphans`). Under [`Reap::WhenReleased`]
+    /// (the `/net/tcp` table) a `Closed` slot is freed only once this is set,
+    /// so a client's late `close` does not reach the slot's next owner. The
+    /// idle reap sets it too, on a slot no live task holds: one cloned
+    /// through the export, whose callers are told apart by nothing
+    /// (docs/ROADMAP.md). On the remote and session tables it is set only by
+    /// that idle reap, and read by nothing: they reap under
+    /// [`Reap::WhenClosed`], which ignores it.
     released: bool,
+    /// Who holds the slot (`dialslots::Owner`): on a `/net/tcp` slot the
+    /// local task that cloned it (`SENDER_TASK`), the one task `dial_file_op`
+    /// lets use it, and the one whose death closes it (`close_orphans`); an
+    /// accepted connection is its listener's owner's. `Export` on a slot
+    /// cloned through the export, and on every remote and session slot.
+    owner: Owner,
     /// A remote slot's parked request (`None` on every dial, and on a remote
     /// slot once its reply has gone out or its caller has been given up on).
     parked: Option<Parked>,
@@ -4202,6 +4215,7 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize>(src_
         parent: DIAL_NO_PARENT,
         pending: false,
         released: false,
+        owner: Owner::Export,
         parked: None,
         uid: 0,
         fids: 0,
@@ -6643,7 +6657,9 @@ fn dial_path(sub: &[u8]) -> Option<(usize, &[u8])> {
 /// The `/net/tcp` file model (Plan 9 connection files, handle-in-path). `sub` is
 /// the path after `/tcp`. Pure state mutation - the event loop (`pump_dials` /
 /// `dial_on_segment`) does the actual TCP. `data_in` is a write's payload;
-/// `start` a listing's first entry (`NP_READDIR`'s a2).
+/// `start` a listing's first entry (`NP_READDIR`'s a2). `caller` is who asks:
+/// a clone's slot is its, and a slot anyone else names is not found
+/// (`dialslots::may_use`).
 // One over clippy's argument limit since `start` (2026-10-16): the state it
 // works on is the caller's, passed in rather than bundled, as net_op's is.
 #[allow(clippy::too_many_arguments)]
@@ -6657,6 +6673,7 @@ fn dial_file_op(
     dials: &mut [Option<DialConn>; MAX_DIAL],
     mac: &[u8; 6],
     backlog: &mut Backlog,
+    caller: Owner,
 ) -> (u64, usize) {
     let is_read = verb == ninep_abi::NP_READ
         || verb == ninep_abi::NP_READ_AT
@@ -6679,7 +6696,7 @@ fn dial_file_op(
         let Some(i) = alloc_dial_slot(dials) else {
             return (syscall_abi::FS_ERR_DISK_FULL, 0); // no free connection slot
         };
-        dials[i] = Some(new_dial(next_src_port()));
+        dials[i] = Some(DialConn { owner: caller, ..new_dial(next_src_port()) });
         let mut num = [0u8; 8];
         let nlen = u64_decimal(i as u64, &mut num);
         num[nlen] = b'\n';
@@ -6693,7 +6710,10 @@ fn dial_file_op(
     let Some((n, leaf)) = dial_path(sub) else {
         return (syscall_abi::FS_ERR_NOT_FOUND, 0);
     };
-    if n >= dials.len() || dials[n].is_none() {
+    // Another owner's slot is not found, as a free one is: a client stale
+    // across a netd restart, or one whose slot was freed under it, does not
+    // reach the connection its next owner made.
+    if n >= dials.len() || !dials[n].as_ref().is_some_and(|c| dialslots::may_use(c.owner, caller)) {
         return (syscall_abi::FS_ERR_NOT_FOUND, 0);
     }
 
@@ -6745,32 +6765,7 @@ fn dial_file_op(
             return (0, 0);
         }
         if data_in.starts_with(b"close") {
-            // A listener takes its accepted connections `listen` has not handed
-            // out with it, each reset, for no client holds their numbers. Left
-            // behind, each still named slot `n` its parent, and once `n` was
-            // cloned again its new owner's first `listen` was handed a
-            // connection to the old port (the review of #505).
-            if dials[n].as_ref().is_some_and(|c| c.state == DialState::Listening) {
-                for slot in dials.iter_mut() {
-                    let Some(d) = slot.as_ref().filter(|d| d.parent == n as u8 && d.pending) else {
-                        continue;
-                    };
-                    let mut frame = [0u8; 1600];
-                    if let Some(nn) = build_tcp(mac, &d.peer_mac, &d.peer_ip, d.src_port, d.peer_port, d.snd_nxt, d.rcv_nxt, TCP_RST | TCP_ACK, false, &[], &mut frame) {
-                        let _ = send(&frame[..nn]);
-                    }
-                    *slot = None;
-                }
-            }
-            let c = dials[n].as_mut().unwrap();
-            match dialslots::on_close(c.state) {
-                OnClose::Finish => {
-                    c.released = true;
-                    c.state = DialState::Closing;
-                    c.last_activity = now();
-                }
-                OnClose::FreeNow => dials[n] = None,
-            }
+            close_dial(dials, n, mac);
             return (0, 0);
         }
         return (syscall_abi::FS_ERR_INVALID_NAME, 0);
@@ -6830,6 +6825,52 @@ fn dial_file_op(
     (syscall_abi::FS_ERR_NOT_FOUND, 0)
 }
 
+/// Close `/net/tcp` slot `n`, which holds a connection: its client's `close`,
+/// and netd's for a client that is gone (`close_orphans`).
+fn close_dial(dials: &mut [Option<DialConn>; MAX_DIAL], n: usize, mac: &[u8; 6]) {
+    // A listener takes its accepted connections `listen` has not handed out
+    // with it, each reset, for no client holds their numbers. Left behind,
+    // each still named slot `n` its parent, and once `n` was cloned again its
+    // new owner's first `listen` was handed a connection to the old port (the
+    // review of #505).
+    if dials[n].as_ref().is_some_and(|c| c.state == DialState::Listening) {
+        for slot in dials.iter_mut() {
+            let Some(d) = slot.as_ref().filter(|d| d.parent == n as u8 && d.pending) else {
+                continue;
+            };
+            let mut frame = [0u8; 1600];
+            if let Some(nn) = build_tcp(mac, &d.peer_mac, &d.peer_ip, d.src_port, d.peer_port, d.snd_nxt, d.rcv_nxt, TCP_RST | TCP_ACK, false, &[], &mut frame) {
+                let _ = send(&frame[..nn]);
+            }
+            *slot = None;
+        }
+    }
+    let Some(c) = dials[n].as_mut() else {
+        return;
+    };
+    match dialslots::on_close(c.state) {
+        OnClose::Finish => {
+            c.released = true;
+            c.state = DialState::Closing;
+            c.last_activity = now();
+        }
+        OnClose::FreeNow => dials[n] = None,
+    }
+}
+
+/// Close every `/net/tcp` slot whose owner is gone (`dialslots::orphaned`),
+/// as its own `close` would have: a `serve` that died listening held its slot
+/// for the boot (the review of #505), and a client killed after its peer
+/// closed held its slot until the idle reap (the fifth review of #504). Each
+/// pass, before `pump_dials`, which sends the FIN of one left to finish.
+fn close_orphans(dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], tasks: &impl dialslots::Tasks) {
+    for n in 0..dials.len() {
+        if dials[n].as_ref().is_some_and(|c| dialslots::orphaned(c.owner, c.released, tasks)) {
+            close_dial(dials, n, mac);
+        }
+    }
+}
+
 /// Event-loop step: drive every active dial connection - (re)send its SYN while
 /// Connecting, stream queued send data (stop-and-wait) and retransmit it, send
 /// the FIN while Closing, and reap idle slots. Called each `serve` pass, once
@@ -6837,7 +6878,7 @@ fn dial_file_op(
 /// dial or a parked path verb, `CLIENT_SESSION_IDLE_TICKS` for a held session,
 /// which must outlive the far side's own reap (see there).
 #[allow(clippy::needless_range_loop)] // index needed for the reap re-borrow
-fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(mac: &[u8; 6], dials: &mut [Option<Wire<S, R, H, K>>], idle_ticks: u64, when: Reap) {
+fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(mac: &[u8; 6], dials: &mut [Option<Wire<S, R, H, K>>], idle_ticks: u64, when: Reap, tasks: &impl dialslots::Tasks) {
     let mut frame = [0u8; 1600];
     let t = now();
     for i in 0..dials.len() {
@@ -6936,12 +6977,13 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
                 drained: c.rlen == 0,
                 parked: c.parked.is_some(),
                 last_activity: c.last_activity,
+                held: dialslots::held(c.owner, tasks),
             };
             match dialslots::reap(&life, t, idle_ticks, when) {
                 dialslots::Verdict::Keep => false,
-                dialslots::Verdict::Close => {
+                dialslots::Verdict::Close { release } => {
                     c.state = DialState::Closing;
-                    c.released = true;
+                    c.released |= release;
                     false
                 }
                 dialslots::Verdict::Free => true,
@@ -7139,6 +7181,8 @@ fn dial_accept(mac: &[u8; 6], frame: &[u8], dials: &mut [Option<DialConn>; MAX_D
     c.rcv_nxt = their_seq.wrapping_add(1);
     c.state = DialState::Accepting;
     c.parent = li as u8;
+    // Its listener's owner's, the one task its `listen` hands it to.
+    c.owner = dials[li].as_ref().map_or(Owner::Export, |l| l.owner);
     c.pending = true;
     c.last_activity = now();
 
@@ -7182,10 +7226,10 @@ fn listing_page(listing: &[u8], start: u64, want: usize, out: &mut [u8]) -> (u64
 /// `offset` is a read's byte offset, or for `NP_READDIR` the index of the
 /// first entry of the page (the request's `a2`).
 #[allow(clippy::too_many_arguments)]
-fn net_op(verb: u64, fspath: &[u8], offset: u64, want: usize, data_in: &[u8], out: &mut [u8], dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], backlog: &mut Backlog) -> (u64, usize) {
+fn net_op(verb: u64, fspath: &[u8], offset: u64, want: usize, data_in: &[u8], out: &mut [u8], dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], backlog: &mut Backlog, caller: Owner) -> (u64, usize) {
     // The dial-out connection files (Plan 9 /net/tcp), a read-WRITE subtree.
     if fspath.starts_with(b"/tcp") {
-        return dial_file_op(verb, &fspath[4..], offset, want, data_in, out, dials, mac, backlog);
+        return dial_file_op(verb, &fspath[4..], offset, want, data_in, out, dials, mac, backlog, caller);
     }
     // The file contents (tiny), rebuilt each call from the live NIC state.
     let mut content = [0u8; 24];
@@ -7580,7 +7624,9 @@ fn build_9p_reply(
                 };
                 // `offset` is a read's p1, or a listing's start index, its p2.
                 let offset = if verb == ninep_abi::NP_READDIR { p2 } else { p1 };
-                let (status, dlen) = net_op(verb, &pbuf[..resolved.len], offset, want.min(ndata.len()), data_in, &mut ndata, dials, mac, backlog);
+                // No task here holds a slot cloned through the export: its
+                // callers are told apart by nothing (docs/ROADMAP.md).
+                let (status, dlen) = net_op(verb, &pbuf[..resolved.len], offset, want.min(ndata.len()), data_in, &mut ndata, dials, mac, backlog, Owner::Export);
                 return frame_reply(out, status, &ndata[..dlen]);
             }
             // A remote binding in the export namespace would be transitive mounting -

@@ -25,6 +25,22 @@
 //! `listen` once more: `dialprobe: again <M2> <request>`, or `again -`. Before
 //! the fourth review of #504, a bare SYN on a Closed slot's 4-tuple was used
 //! up by that slot and never accepted. Last it closes every slot it holds.
+//!
+//! `dialprobe hold <ms> [port] | dialprobe other <ms>`: whose a slot is
+//! (since 2026-12-01). `hold` clones slot N, announces `port` on it if one
+//! is given, prints `dialprobe: holding N`, sends N down the pipe, sleeps
+//! `<ms>` and exits without closing it. `other`, a second task, takes N from
+//! the pipe and names N's `status`, `ctl` (a `close`), `data` and `listen`,
+//! each of which must be refused as not found; sleeps its `<ms>`, past the
+//! idle reap when it is longer than 12 s, and clones, which must not get N
+//! while `hold` lives. Once the pipe ends (`hold` exiting) it clones every
+//! 50 ms for up to 5 s until it gets N back, closing each other slot it got.
+//! It prints `dialprobe: other N status <s> ctl <s> data <s> listen <s> held
+//! <M> back <K> <ms>`, `<s>` each answer (`NOT_FOUND` by name), M the clone
+//! made while `hold` lived, K the last clone, and `<ms>` from the pipe's end
+//! to K. Before, any task could use and close any slot; a silent client's
+//! slot went to the next clone after 12 s; and a dead client's slot stayed
+//! until the idle reap, a dead listener's for the boot.
 
 #![no_std]
 #![no_main]
@@ -53,6 +69,7 @@ fn put_status(out: &mut [u8], w: &mut usize, v: u64) {
     let name: &[u8] = match v {
         syscall_abi::FS_ERROR => b"FS_ERROR",
         syscall_abi::NO_FS => b"NO_FS",
+        syscall_abi::FS_ERR_NOT_FOUND => b"NOT_FOUND",
         _ => b"",
     };
     if !name.is_empty() {
@@ -160,13 +177,146 @@ fn accept() -> ! {
     exit(0);
 }
 
+/// A decimal argument, or 0.
+fn arg_num(i: u64) -> u64 {
+    let mut b = [0u8; 12];
+    let Some(l) = arg(i, &mut b) else {
+        return 0;
+    };
+    b[..l].iter().fold(0u64, |v, d| v * 10 + d.wrapping_sub(b'0') as u64)
+}
+
+fn sleep_ms(ms: u64) {
+    ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + ms * 1000);
+}
+
+/// `dialprobe hold <ms> [port]`; see the module doc.
+fn hold() -> ! {
+    let ms = arg_num(2);
+    let Some(n) = clone() else {
+        con_write(b"dialprobe: holding -\r\n");
+        exit(1);
+    };
+    if argc() == 4 {
+        let mut port = [0u8; 8];
+        let pl = arg(3, &mut port).unwrap_or(0);
+        let mut announce = [0u8; 24];
+        let head = b"announce ";
+        announce[..head.len()].copy_from_slice(head);
+        announce[head.len()..head.len() + pl].copy_from_slice(&port[..pl]);
+        if ctl(n, &announce[..head.len() + pl]) != 0 {
+            con_write(b"dialprobe: announce refused\r\n");
+        }
+    }
+    con_write(b"dialprobe: holding ");
+    con_write(&[b'0' + n, b'\r', b'\n']);
+    ulib::write_out(ulib::stdout_target(), &[b'0' + n]);
+    sleep_ms(ms);
+    // Gone without a `close`: the slot is netd's to close now.
+    exit(0);
+}
+
+/// One message off the pipe: its length, 0 at its end.
+fn recv(buf: &mut [u8]) -> usize {
+    let packed = ulib::syscall4(syscall_abi::MSG_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0);
+    if packed >= syscall_abi::FS_ERR_MIN {
+        return 0;
+    }
+    ((packed & 0xffff_ffff) as usize).min(buf.len())
+}
+
+/// Slot `n`'s `leaf` read raw: the read's answer.
+fn read_raw(n: u8, leaf: &[u8]) -> u64 {
+    let mut path = [0u8; 32];
+    let head = b"/net/tcp/0/";
+    path[..head.len()].copy_from_slice(head);
+    path[9] = b'0' + n;
+    path[head.len()..head.len() + leaf.len()].copy_from_slice(leaf);
+    let p = core::str::from_utf8(&path[..head.len() + leaf.len()]).unwrap_or("");
+    let mut buf = [0u8; 32];
+    fs_read_file(p, &mut buf)
+}
+
+/// `dialprobe other <ms>`; see the module doc.
+fn other() -> ! {
+    let ms = arg_num(2);
+    let mut buf = [0u8; syscall_abi::MSG_MAX_LEN as usize];
+    let got = recv(&mut buf);
+    if got == 0 || !buf[0].is_ascii_digit() {
+        con_write(b"dialprobe: other -\r\n");
+        exit(1);
+    }
+    let n = buf[0] - b'0';
+    let status = read_raw(n, b"status");
+    let close = ctl(n, b"close");
+    let data = read_raw(n, b"data");
+    let listen = read_raw(n, b"listen");
+    sleep_ms(ms);
+    let held = clone();
+    if let Some(m) = held {
+        ctl(m, b"close");
+    }
+    // The pipe's end: `hold` is exiting.
+    while recv(&mut buf) != 0 {}
+    let start = ulib::monotonic_us();
+    let mut back = None;
+    while ulib::monotonic_us() - start < 5_000_000 {
+        back = clone();
+        match back {
+            Some(k) if k == n => break,
+            Some(k) => {
+                ctl(k, b"close");
+            }
+            None => {}
+        }
+        sleep_ms(50);
+    }
+    let took = (ulib::monotonic_us() - start) / 1000;
+    if let Some(k) = back {
+        ctl(k, b"close");
+    }
+
+    let mut out = [0u8; 160];
+    let mut w = 0usize;
+    let put = |out: &mut [u8], w: &mut usize, bytes: &[u8]| {
+        out[*w..*w + bytes.len()].copy_from_slice(bytes);
+        *w += bytes.len();
+    };
+    put(&mut out, &mut w, b"dialprobe: other ");
+    put_slot(&mut out, &mut w, Some(n));
+    put(&mut out, &mut w, b" status ");
+    put_status(&mut out, &mut w, status);
+    put(&mut out, &mut w, b" ctl ");
+    put_status(&mut out, &mut w, close);
+    put(&mut out, &mut w, b" data ");
+    put_status(&mut out, &mut w, data);
+    put(&mut out, &mut w, b" listen ");
+    put_status(&mut out, &mut w, listen);
+    put(&mut out, &mut w, b" held ");
+    put_slot(&mut out, &mut w, held);
+    put(&mut out, &mut w, b" back ");
+    put_slot(&mut out, &mut w, back);
+    put(&mut out, &mut w, b" ");
+    put_status(&mut out, &mut w, took);
+    put(&mut out, &mut w, b"\r\n");
+    con_write(&out[..w]);
+    exit(0);
+}
+
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms>  (a probe for make test-net-dial)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port] | dialprobe other <ms>  (a probe for make test-net-dial)\r\n");
     let mut mode = [0u8; 8];
-    if argc() == 4 && arg(1, &mut mode) == Some(6) && &mode[..6] == b"accept" {
+    let ml = arg(1, &mut mode).unwrap_or(0);
+    if argc() == 4 && &mode[..ml] == b"accept" {
         accept();
+    }
+    if (argc() == 3 || argc() == 4) && &mode[..ml] == b"hold" {
+        hold();
+    }
+    if argc() == 3 && &mode[..ml] == b"other" {
+        other();
     }
     let mut target = [0u8; 32];
     let Some(tlen) = arg(1, &mut target) else {
