@@ -3900,8 +3900,12 @@ would otherwise silently shrink into looking like nothing was ever found.
     child's data messages dispatch as unknown ops and are answered and
     ignored. Demuxing the child by its stdout target instead of a remembered
     slot is the fuller shape, and belongs with the raw-slot item below.
-  - **A client alive across a `netd` restart keeps a bare `/net/tcp/N` index
-    the fresh `netd` may hand to someone else.** `DialConn` records no owner,
+  - ~~**A client alive across a `netd` restart keeps a bare `/net/tcp/N` index
+    the fresh `netd` may hand to someone else.**~~ **Done 2026-12-01, by the
+    slot owner**: the fresh netd's slot N is its new owner's, and the stale
+    client's `data`, `status` and `close` on it are not found; `dial`'s
+    loops are bounded, so it reads nothing and ends. Traced, not run: no rig
+    restarts netd under a live `dial`. `DialConn` records no owner,
     `dial_file_op` checks only `dials[n].is_some()`, and `alloc_dial_slot`
     reuses the lowest free index; `dial`'s polling loop treats the
     restart-window errors as "nothing buffered" and keeps reading, so it can
@@ -5175,8 +5179,12 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   connection's idle clock). So C's `stat` refuses every `/net` path with
   `ENOSYS` for now (#223), and `ls -l /net/tcp` would meet the same. Found by
   the third review of #223, 2026-10-06.
-- **A `/net/tcp` slot has no owner, so its idle reap can hand it to a new
-  client while the old one still holds its number.** Since #504 netd keeps
+- ~~**A `/net/tcp` slot has no owner, so its idle reap can hand it to a new
+  client while the old one still holds its number.**~~ **Done 2026-12-01: a
+  slot is its owner's**, the cloning task's packed identity; the idle reap
+  never frees a slot a live task holds, and any other task's `ctl`,
+  `data`, `status` and `listen` are not found (`dialslots::may_use`,
+  `Life::held`; `test-net-dial`'s owner check). Since #504 netd keeps
   a `Closed` slot until its client writes `close` (`Reap::WhenReleased`), but
   the 12 s idle reap (`DIAL_IDLE_TICKS`) still frees a slot whose client is
   only silent: `dial ... | more` waiting on a key past 12 s. The next clone
@@ -5185,7 +5193,9 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   generation on each slot that `ctl` and `data` check, and a test of it in
   `dialslots` beside the rules it changes. Found by the second review of
   #504, 2026-11-23.
-- **A `serve` that dies while it listens holds its slot for the boot.**
+- ~~**A `serve` that dies while it listens holds its slot for the boot.**~~
+  **Done 2026-12-01**: netd closes a dead owner's slot, a listener's too,
+  on its next pass (`close_orphans`, `dialslots::orphaned`).
   `serve` closes its listener on every failure since #505, but a `serve`
   that never gets to (Ctrl-C, `kill`, a fault, a remote `serve /mnt/a/net`
   whose session drops) leaves a `Listening` slot, and `pump_dials` leaves
@@ -5194,7 +5204,9 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   until reboot. Closing it wants the same owner as the item above: a slot
   whose owner is gone is freed whatever its state. Found by the review of
   #505, 2026-11-23.
-- **A `/net/tcp` client killed after its peer closed holds its slot 12 s.**
+- ~~**A `/net/tcp` client killed after its peer closed holds its slot 12 s.**~~
+  **Done 2026-12-01**, by the same close: the slot is free before netd
+  answers its next message.
   Since #504 a slot netd has set `Closed` waits for its client's `close`, so a
   `dial` killed in that window holds the slot until the idle reap, where
   before it was freed at once. Kept on purpose: freeing on `Closed` alone is
@@ -5210,13 +5222,22 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   18 host tests walk every state with every flag under both reap rules;
   eleven mutations, one for each rule, each turned a named test red. Left in
   `netd`: `dial_accept`, and how a slot's fields become a `Life`, which
-  `test-net-dial` holds. The owner the three items above want would be one
-  more input to `reap`. Recorded 2026-11-23.
+  `test-net-dial` holds. The owner the three items above wanted is now one
+  more input to `reap` (`Life::held`, 2026-12-01). Recorded 2026-11-23.
+- **A slot cloned through the export has no owner.** Owners are local
+  tasks (2026-12-01); the export serves every caller under one identity
+  (`Owner::Export`), so one remote client can use or close another's
+  `/net/tcp` slot, and a remote `serve` that dies listening (its session
+  dropped) holds its slot for the boot, as every local one did before.
+  Closing it wants an owner per export caller: the session, or the
+  verified user and the peer's address, and a way to see that caller gone.
+  Recorded 2026-12-01, when Hans chose local owners first.
 - **Every read of `/net/tcp/clone` allocates a slot, and `cat` reads it
   until it fails.** `dial_file_op`'s clone arm ignores the read's offset, so
   `cat /net/tcp/clone` printed `0`, `1` and `2` and then `cat: disk full`,
   holding all `MAX_DIAL` slots until the 12 s idle reap; no `dial` can run in
-  that time. Plan 9 allocates at the open and reads the number back; here
+  that time (since 2026-12-01, freed when `cat` exits, its owner gone, not
+  12 s later). Plan 9 allocates at the open and reads the number back; here
   there is no open, so the likely shape is a clone read at a nonzero offset
   answering end of file, which `cat` stops at. Found 2026-11-23 while writing
   `test-net-dial`'s slot check (#504), which uses `dialprobe` instead. A

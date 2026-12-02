@@ -22,6 +22,25 @@ only some of their states. `make test` runs the crate's 18 tests, which
 walk every state with every flag; eleven mutations, one for each rule,
 each turned a named test red.
 
+**A `/net/tcp` slot is its owner's (2026-12-01).** A slot a local program
+clones belongs to that task, by its packed identity (`SENDER_TASK`). netd
+answers any other task's `ctl`, `data`, `status` or `listen` on it as not
+found, and closes it, as the owner's own `close` would, whatever its
+state, once the owner is gone: at the top of netd's next pass, so before
+the next message netd answers (with nothing in flight netd sleeps until a
+message, a frame or the supervisor's health ping wakes it). Three defects close with it:
+a `serve` that died while listening held its slot for the boot; a client
+killed after its peer closed held its slot 12 s; and the idle reap handed a
+silent client's number (`dial ... | more` waiting on a key) to the next
+clone, whose connection the first client's late `data` and `close` then
+reached. The idle reap no longer frees a slot a live task holds. A client
+stale across a `netd` restart no longer reaches the new owner of its old
+number either. Slots cloned through the export stay unowned and keep the
+idle reap: the export's callers are told apart by nothing yet. The rules
+are `dialslots`' (23 host tests; six mutations, each caught), and `make
+test-net-dial` checks three owner cases on a boot with `dialprobe hold |
+dialprobe other`.
+
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 
 Seventy-five pull requests over two weeks, 2026-11-09 to 2026-11-23, #432

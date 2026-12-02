@@ -75,8 +75,8 @@ The checks:
    `dialprobe hold <ms> [port] | dialprobe other <ms>`, two tasks:
    `hold` clones slot N and exits after `<ms>` without closing it, and
    `other` is refused N's `status`, `ctl`, `data` and `listen` as not
-   found. (a) `hold 15000 | other 13000`: `other`'s clone 13 s on, past
-   the 12 s idle reap, does not get N while `hold` lives, and gets it back
+   found. (a) `hold 22000 | other 19000`: `other`'s clone 19 s on, past
+   the 12 s idle reap (netd's ticks, which run behind the wall clock), does not get N while `hold` lives, and gets it back
    once `hold` is gone. Before, the idle reap handed a silent client's
    number to the next clone. (b) `hold 1500 | other 0`: N is back within
    `BACK_MS` of `hold`'s end, where the idle reap took 12 s. (c) `hold 1500
@@ -505,7 +505,7 @@ def main():
                 # live one keeps it past the idle reap, and a dead one's is
                 # freed at once, a listener's too.
                 owner_cases = (
-                    ("dialprobe hold 15000 | dialprobe other 13000", "a silent client's"),
+                    ("dialprobe hold 22000 | dialprobe other 19000", "a silent client's"),
                     ("dialprobe hold 1500 | dialprobe other 0", "an exited client's"),
                     ("dialprobe hold 1500 9300 | dialprobe other 0", "an exited listener's"),
                 )
@@ -524,8 +524,8 @@ def main():
                     check(n == h.group(1) and all(r == "NOT_FOUND" for r in refusals),
                           f"{whose} slot {n}: another task's `status`, `close`, `data` and `listen` on it are not found"
                           f" (answered {' '.join(refusals)})")
-                    if "13000" in command:
-                        check(held != n, f"{whose} slot {n} is not cloned again 13 s on, past the idle reap, while it lives (got {held})")
+                    if "19000" in command:
+                        check(held != n, f"{whose} slot {n} is not cloned again 19 s on, past the idle reap, while it lives (got {held})")
                     check(back == n and int(took) < BACK_MS,
                           f"{whose} slot {n} is cloned again within {BACK_MS} ms of its owner's end (slot {back}, {took} ms)")
             during = g.transcript()[mark:]
