@@ -5182,7 +5182,8 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
 - ~~**A `/net/tcp` slot has no owner, so its idle reap can hand it to a new
   client while the old one still holds its number.**~~ **Done 2026-12-01: a
   slot is its owner's**, the cloning task's packed identity; the idle reap
-  never frees a slot a live task holds, and any other task's `ctl`,
+  frees a slot a live task holds only when it is empty (never connected,
+  or closed and read dry; since 2026-12-02), and any other task's `ctl`,
   `data`, `status` and `listen` are not found (`dialslots::may_use`,
   `Life::held`; `test-net-dial`'s owner check). Since #504 netd keeps
   a `Closed` slot until its client writes `close` (`Reap::WhenReleased`), but

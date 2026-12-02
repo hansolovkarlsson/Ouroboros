@@ -53,7 +53,13 @@ checks it with `dialprobe share` (netd without the limit failed it). And
 an accepted connection `listen` has not handed out is held by no task: its
 peer decides when it goes quiet, so it keeps the idle reap it had before
 the owner, where held it let peers that sent a few bytes fill the table
-for as long as a slow `serve` lived (the second review of #509).
+for as long as a slow `serve` lived (the second review of #509). Last, a
+held slot with nothing in it, never connected or closed and read dry, is
+freed by the idle reap after all: kept, two sleeping programs held the
+table. The owner keeps its old task from reaching the number's next one,
+and a slot with bytes unread stays its owner's. The rig's silent client is
+now a real connection with bytes unread, and a new case checks an empty
+one freed while its owner lives (each case failed by its own mutation).
 
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 
