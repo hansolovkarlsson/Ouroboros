@@ -40,6 +40,16 @@ idle reap: the export's callers are told apart by nothing yet. The rules
 are `dialslots`' (23 host tests; six mutations, each caught), and `make
 test-net-dial` checks three owner cases on a boot with `dialprobe hold |
 dialprobe other`.
+Then, from the review of #509: a dead `serve`'s listener is closed before
+its other slots, so an accepted connection `listen` never handed out is
+reset with it whatever its slot number (before, one below the listener's
+was sent a FIN or freed silently); and **one task clones at most two
+slots** (`dialslots::CLONES_PER_TASK`), its third clone answered
+`FS_ERR_BUSY`, since a live owner's slots are no longer reaped idle and a
+program that cloned all three and slept kept every `dial`, `serve` and
+export caller out until it exited. A listener's accepted connections do
+not count against it, and the export is not limited. `make test-net-dial`
+checks it with `dialprobe share` (netd without the limit failed it).
 
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 

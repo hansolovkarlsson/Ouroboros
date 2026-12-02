@@ -5231,7 +5231,18 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   dropped) holds its slot for the boot, as every local one did before.
   Closing it wants an owner per export caller: the session, or the
   verified user and the peer's address, and a way to see that caller gone.
-  Recorded 2026-12-01, when Hans chose local owners first.
+  Recorded 2026-12-01, when Hans chose local owners first. The per-task
+  clone limit (`dialslots::CLONES_PER_TASK`, 2026-12-02) does not reach
+  the export either: its callers are one owner, and their slots are still
+  reaped idle, so they cannot hold one past 12 s of quiet.
+- **A listener's accepted connections count against nothing.** One task
+  clones at most two slots (2026-12-02), but a `serve`'s listener takes as
+  many accepted connections as the table has room for, and a pending one
+  whose peer sent data and went quiet is kept while its listener lives,
+  since a live owner's slots are not reaped idle. Peers connecting to a
+  quiet `serve` can so fill the table until it exits. A bound wants a
+  choice: a cap on pending accepts per listener, or an idle reap for a
+  pending accept alone. Raised by the review of #509, 2026-12-02.
 - **Every read of `/net/tcp/clone` allocates a slot, and `cat` reads it
   until it fails.** `dial_file_op`'s clone arm ignores the read's offset, so
   `cat /net/tcp/clone` printed `0`, `1` and `2` and then `cat: disk full`,
