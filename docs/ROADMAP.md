@@ -3905,9 +3905,9 @@ would otherwise silently shrink into looking like nothing was ever found.
     slot owner**: the fresh netd's slot N is its new owner's, and the stale
     client's `data`, `status` and `close` on it are not found; `dial`'s
     loops are bounded, so it reads nothing and ends. Traced, not run: no rig
-    restarts netd under a live `dial`. `DialConn` records no owner,
-    `dial_file_op` checks only `dials[n].is_some()`, and `alloc_dial_slot`
-    reuses the lowest free index; `dial`'s polling loop treats the
+    restarts netd under a live `dial`. As it was before: `DialConn` recorded
+    no owner, `dial_file_op` checked only `dials[n].is_some()`, and
+    `alloc_dial_slot` reuses the lowest free index; `dial`'s polling loop treats the
     restart-window errors as "nothing buffered" and keeps reading, so it can
     drain bytes meant for a `serve` that got index 0 after the restart, and
     its `close` tears down that connection. The mechanism is pre-existing

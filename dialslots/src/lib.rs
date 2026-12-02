@@ -625,32 +625,39 @@ mod tests {
     #[test]
     fn a_dead_owners_slot_goes_whatever_its_state() {
         let tasks = Live(&[]);
+        // What netd's close does to each state: a slot with its FIN still to
+        // send finishes, every other one is freed at once. Named per state,
+        // so a change to any one arm is red here.
+        let expected = [
+            (State::Idle, OnClose::FreeNow),
+            (State::Connecting, OnClose::FreeNow),
+            (State::Established, OnClose::Finish),
+            (State::Closing, OnClose::Finish),
+            (State::Closed, OnClose::FreeNow),
+            (State::Listening, OnClose::FreeNow),
+            (State::Accepting, OnClose::FreeNow),
+        ];
         for state in State::ALL {
             if state == State::Free {
                 continue;
             }
+            let want = expected.iter().find(|(s, _)| *s == state).map(|(_, c)| *c);
+            assert_eq!(Some(on_close(state)), want, "{state:?}");
             assert!(orphaned(Owner::Task(OLD), false, &tasks), "{state:?}");
-            match on_close(state) {
-                OnClose::FreeNow => {}
-                OnClose::Finish => {
-                    // What netd does with `Finish`, then the FIN's end: freed
-                    // inside the period, with nothing read.
-                    let closed = Life {
-                        released: true,
-                        drained: false,
-                        held: held(Owner::Task(OLD), &tasks),
-                        ..life(State::Closed)
-                    };
-                    assert_eq!(
-                        reap(&closed, SOON, IDLE, Reap::WhenReleased),
-                        Verdict::Free,
-                        "{state:?}"
-                    );
-                }
+            if on_close(state) == OnClose::Finish {
+                // Released by the close, it is not closed a second time, and
+                // once its FIN is done it is freed inside the period, with
+                // nothing read.
+                assert!(!orphaned(Owner::Task(OLD), true, &tasks), "{state:?}");
+                let closed = Life {
+                    released: true,
+                    drained: false,
+                    held: held(Owner::Task(OLD), &tasks),
+                    ..life(State::Closed)
+                };
+                assert_eq!(reap(&closed, SOON, IDLE, Reap::WhenReleased), Verdict::Free, "{state:?}");
             }
         }
-        assert_eq!(on_close(State::Listening), OnClose::FreeNow);
-        assert_eq!(on_close(State::Closed), OnClose::FreeNow);
     }
 
     const SYN: Segment = Segment {

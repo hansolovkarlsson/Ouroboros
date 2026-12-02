@@ -6869,11 +6869,17 @@ fn close_dial(dials: &mut [Option<DialConn>; MAX_DIAL], n: usize, mac: &[u8; 6])
 /// for the boot (the review of #505), and a client killed after its peer
 /// closed held its slot until the idle reap (the fifth review of #504). At
 /// the top of each pass, before its messages; `pump_dials` then sends the
-/// FIN of one left to finish.
+/// FIN of one left to finish. Listeners go first: an accepted connection
+/// `listen` never handed out has its listener's dead owner too, and closed
+/// on its own it was sent a FIN or freed silently where its listener's close
+/// resets it, whenever its index was below the listener's (the review of
+/// #509).
 fn close_orphans(dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], tasks: &impl dialslots::Tasks) {
-    for n in 0..dials.len() {
-        if dials[n].as_ref().is_some_and(|c| dialslots::orphaned(c.owner, c.released, tasks)) {
-            close_dial(dials, n, mac);
+    for listeners in [true, false] {
+        for n in 0..dials.len() {
+            if dials[n].as_ref().is_some_and(|c| (c.state == DialState::Listening) == listeners && dialslots::orphaned(c.owner, c.released, tasks)) {
+                close_dial(dials, n, mac);
+            }
         }
     }
 }

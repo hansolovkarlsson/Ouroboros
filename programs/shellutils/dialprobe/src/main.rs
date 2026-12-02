@@ -35,7 +35,8 @@
 //! idle reap when it is longer than 12 s, wakes netd with one more refused
 //! read and lets its pass run, and clones, which must not get N while `hold`
 //! lives. Once the pipe ends (`hold` exiting) it clones every
-//! 50 ms for up to 5 s until it gets N back, closing each other slot it got.
+//! 50 ms for up to 5 s until it gets N back, keeping each other slot it got
+//! until then and closing them all after.
 //! It prints `dialprobe: other N status <s> ctl <s> data <s> listen <s> held
 //! <M> back <K> <ms>`, `<s>` each answer (`NOT_FOUND` by name), M the clone
 //! made while `hold` lived, K the last clone, and `<ms>` from the pipe's end
@@ -265,21 +266,28 @@ fn other() -> ! {
     // The pipe's end: `hold` is exiting.
     while recv(&mut buf) != 0 {}
     let start = ulib::monotonic_us();
+    // Every other slot it gets is kept until N comes back: closed at once,
+    // a slot below N that freed during the wait was handed out again on
+    // every clone and N was never reached (the review of #509).
     let mut back = None;
+    let mut kept = [false; 10];
     while ulib::monotonic_us() - start < 5_000_000 {
         back = clone();
         match back {
             Some(k) if k == n => break,
-            Some(k) => {
-                ctl(k, b"close");
-            }
+            Some(k) => kept[k as usize % 10] = true,
             None => {}
         }
         sleep_ms(50);
     }
     let took = (ulib::monotonic_us() - start) / 1000;
     if let Some(k) = back {
-        ctl(k, b"close");
+        kept[k as usize % 10] = true;
+    }
+    for (k, &mine) in kept.iter().enumerate() {
+        if mine {
+            ctl(k as u8, b"close");
+        }
     }
 
     let mut out = [0u8; 160];

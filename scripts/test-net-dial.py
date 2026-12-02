@@ -142,9 +142,10 @@ EARLY_WAIT_MS = 3000
 with open(os.path.join(HERE, "..", "programs", "servers", "netd", "src", "main.rs")) as fh:
     MAX_DIAL = int(re.search(r"^const MAX_DIAL: usize = (\d+);", fh.read(), re.M).group(1))
 SERVE_TIMEOUT_S = 120
-# How soon a slot whose owner exited must be clonable again: netd's event
-# loop passes every 20 ms at the slowest, and the probe clones every 50 ms.
-# The idle reap, which freed it before, took 12 s.
+# How soon a slot whose owner exited must be clonable again. netd blocks in
+# NET_WAIT with nothing in flight, so the probe's own clone, sent every 50 ms,
+# is what wakes it, and the orphan close runs at the top of that pass, before
+# the clone is answered. The idle reap, which freed it before, took 12 s.
 BACK_MS = 2000
 # The connects netd must refuse with nothing on the wire: more of them than
 # MAX_DIAL, so a leaking dial runs out of slots.
@@ -525,7 +526,7 @@ def main():
                           f"{whose} slot {n}: another task's `status`, `close`, `data` and `listen` on it are not found"
                           f" (answered {' '.join(refusals)})")
                     if "19000" in command:
-                        check(held != n, f"{whose} slot {n} is not cloned again 19 s on, past the idle reap, while it lives (got {held})")
+                        check(held.isdigit() and held != n, f"{whose} slot {n} is not cloned again 19 s on, past the idle reap, while it lives, and a clone then gets another slot (got {held})")
                     check(back == n and int(took) < BACK_MS,
                           f"{whose} slot {n} is cloned again within {BACK_MS} ms of its owner's end (slot {back}, {took} ms)")
             during = g.transcript()[mark:]
