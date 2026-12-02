@@ -26,6 +26,13 @@
 //! the fourth review of #504, a bare SYN on a Closed slot's 4-tuple was used
 //! up by that slot and never accepted. Last it closes every slot it holds.
 //!
+//! `dialprobe share`: how many slots one task may clone (since 2026-12-02).
+//! It clones until a clone fails, then closes one of its slots and clones
+//! once more, and prints `dialprobe: share <A> <B> <C> <s> then <D>`: the
+//! slots it got, the failed clone's answer (`BUSY` by name), and the clone
+//! after the close. Before, one task could clone every slot and, held by a
+//! live owner, keep them all.
+//!
 //! `dialprobe hold <ms> [port] | dialprobe other <ms>`: whose a slot is
 //! (since 2026-12-01). `hold` clones slot N, announces `port` on it if one
 //! is given, prints `dialprobe: holding N`, sends N down the pipe, sleeps
@@ -72,6 +79,8 @@ fn put_status(out: &mut [u8], w: &mut usize, v: u64) {
         syscall_abi::FS_ERROR => b"FS_ERROR",
         syscall_abi::NO_FS => b"NO_FS",
         syscall_abi::FS_ERR_NOT_FOUND => b"NOT_FOUND",
+        syscall_abi::FS_ERR_BUSY => b"BUSY",
+        syscall_abi::FS_ERR_DISK_FULL => b"DISK_FULL",
         _ => b"",
     };
     if !name.is_empty() {
@@ -239,6 +248,46 @@ fn read_raw(n: u8, leaf: &[u8]) -> u64 {
     fs_read_file(p, &mut buf)
 }
 
+/// `dialprobe share`; see the module doc.
+fn share() -> ! {
+    let mut got = [None::<u8>; 3];
+    let mut refused = 0u64;
+    for g in got.iter_mut() {
+        let mut nbuf = [0u8; 16];
+        let r = fs_read_file("/net/tcp/clone", &mut nbuf);
+        if r >= syscall_abi::FS_ERR_MIN || r == 0 || !nbuf[0].is_ascii_digit() {
+            refused = r;
+            break;
+        }
+        *g = Some(nbuf[0] - b'0');
+    }
+    if let Some(a) = got[0] {
+        ctl(a, b"close");
+    }
+    let then = clone();
+    for n in got[1..].iter().chain([&then]).flatten() {
+        ctl(*n, b"close");
+    }
+    let mut out = [0u8; 96];
+    let mut w = 0usize;
+    let put = |out: &mut [u8], w: &mut usize, bytes: &[u8]| {
+        out[*w..*w + bytes.len()].copy_from_slice(bytes);
+        *w += bytes.len();
+    };
+    put(&mut out, &mut w, b"dialprobe: share");
+    for g in got {
+        put(&mut out, &mut w, b" ");
+        put_slot(&mut out, &mut w, g);
+    }
+    put(&mut out, &mut w, b" ");
+    put_status(&mut out, &mut w, refused);
+    put(&mut out, &mut w, b" then ");
+    put_slot(&mut out, &mut w, then);
+    put(&mut out, &mut w, b"\r\n");
+    con_write(&out[..w]);
+    exit(0);
+}
+
 /// `dialprobe other <ms>`; see the module doc.
 fn other() -> ! {
     let ms = arg_num(2);
@@ -331,6 +380,9 @@ pub extern "C" fn _start() -> ! {
     }
     if argc() == 3 && &mode[..ml] == b"other" {
         other();
+    }
+    if argc() == 2 && &mode[..ml] == b"share" {
+        share();
     }
     let mut target = [0u8; 32];
     let Some(tlen) = arg(1, &mut target) else {

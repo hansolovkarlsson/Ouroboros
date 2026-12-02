@@ -166,6 +166,31 @@ pub fn may_use(owner: Owner, caller: Owner) -> bool {
     owner == caller
 }
 
+/// How many `/net/tcp` slots one local task may hold at once through `clone`,
+/// below the table's three so no one program can take them all. Since slots
+/// a live owner holds are no longer reaped idle, a program that cloned every
+/// slot and slept kept every other `dial`, `serve` and export caller out
+/// until it exited (the review of #509). A listener's accepted connections
+/// are not clones and are not counted here: they are bounded by the table.
+pub const CLONES_PER_TASK: usize = 2;
+
+/// Whether a slot counts against `caller`'s clones: its own, not yet
+/// released by a `close` (a released slot is only finishing its FIN), and
+/// not an accepted connection `listen` has yet to hand out.
+pub fn counts_against(owner: Owner, caller: Owner, released: bool, pending: bool) -> bool {
+    owner == caller && !released && !pending
+}
+
+/// Whether `caller`, holding `holding` slots that count against it, may
+/// clone another. The export is not one program and is not limited here; its
+/// slots are still reaped idle.
+pub fn may_clone(caller: Owner, holding: usize) -> bool {
+    match caller {
+        Owner::Task(_) => holding < CLONES_PER_TASK,
+        Owner::Export => true,
+    }
+}
+
 /// Whether a live task holds a slot: [`Life::held`].
 pub fn held(owner: Owner, tasks: &impl Tasks) -> bool {
     match owner {
@@ -658,6 +683,23 @@ mod tests {
                 assert_eq!(reap(&closed, SOON, IDLE, Reap::WhenReleased), Verdict::Free, "{state:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_task_clones_at_most_its_share() {
+        let me = Owner::Task(OLD);
+        assert!(may_clone(me, 0));
+        assert!(may_clone(me, CLONES_PER_TASK - 1));
+        assert!(!may_clone(me, CLONES_PER_TASK));
+        assert!(!may_clone(me, CLONES_PER_TASK + 1));
+        // The export is not limited by the count.
+        assert!(may_clone(Owner::Export, CLONES_PER_TASK));
+        // Only its own, live, handed-out slots count.
+        assert!(counts_against(me, me, false, false));
+        assert!(!counts_against(Owner::Task(OLD + 1), me, false, false));
+        assert!(!counts_against(Owner::Export, me, false, false));
+        assert!(!counts_against(me, me, true, false));
+        assert!(!counts_against(me, me, false, true));
     }
 
     const SYN: Segment = Segment {

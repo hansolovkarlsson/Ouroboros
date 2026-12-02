@@ -85,7 +85,10 @@ The checks:
    Since the owner, a `dial` or `serve` that leaks its slot loses it when
    it exits, so checks 5 and 8 hold by that too, and mutating `dial` or
    `serve` to leak no longer turns them red. This check is the one that
-   fails when the owner's death stops freeing a slot.
+   fails when the owner's death stops freeing a slot. (d) `dialprobe
+   share`: one task's third clone is refused `BUSY` and its clone after a
+   `close` is not. Held by a live owner, slots are no longer reaped idle,
+   and before this one program could clone all three and keep them.
 11. No server called wedged or restarted, and no fault line in QEMU's
    trace.
 
@@ -529,6 +532,18 @@ def main():
                         check(held.isdigit() and held != n, f"{whose} slot {n} is not cloned again 19 s on, past the idle reap, while it lives, and a clone then gets another slot (got {held})")
                     check(back == n and int(took) < BACK_MS,
                           f"{whose} slot {n} is cloned again within {BACK_MS} ms of its owner's end (slot {back}, {took} ms)")
+                # One task's share: two clones, then out of room (not a full
+                # table, which is DISK_FULL), and one more once it closes one.
+                command = "dialprobe share"
+                before = len(g.transcript())
+                g.type_line(command)
+                ended = g.wait_for("# ", timeout=30)
+                out = g.transcript()[before:]
+                m = re.search(r"dialprobe: share (\S) (\S) (\S) (\S+) then (\S)", out)
+                a, b, c, refused, then = m.groups() if m else ("?",) * 5
+                check(ended and m is not None and a.isdigit() and b.isdigit() and c == "-" and refused == "BUSY" and then.isdigit(),
+                      f"one task clones two slots, its third clone is refused as out of room, and it clones again after a close"
+                      + ("" if m else f" (it said: {said(out)})") + (f" (got {a} {b} {c} {refused} then {then})" if m else ""))
             during = g.transcript()[mark:]
             wedged, restarted = during.count("wedged"), during.count("restarted")
             check(wedged == 0 and restarted == 0, f"no server called wedged or restarted ({wedged} wedged, {restarted} restarted)")

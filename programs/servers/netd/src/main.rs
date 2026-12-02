@@ -3567,6 +3567,8 @@ fn wipe(b: &mut [u8]) {
 // array lived on serve()'s guard-paged stack, where 4 overflowed; it is in
 // the heap region now (`Tables`) and the cap is as it was.
 const MAX_DIAL: usize = 3;
+// One task's clones leave a slot for everyone else.
+const _: () = assert!(dialslots::CLONES_PER_TASK < MAX_DIAL);
 /// Per-connection send buffer: bytes the client has queued (via a /data write)
 /// that are not yet sent-and-acked. One small request's worth (stop-and-wait).
 const DIAL_SBUF: usize = 512;
@@ -6698,6 +6700,12 @@ fn dial_file_op(
     if sub == b"/clone" {
         if !is_read {
             return (syscall_abi::FS_ERROR, 0);
+        }
+        // A task holding its share is refused before the table is looked
+        // at, as out of room for now: so no one program takes every slot.
+        let holding = dials.iter().flatten().filter(|c| dialslots::counts_against(c.owner, caller, c.released, c.pending)).count();
+        if !dialslots::may_clone(caller, holding) {
+            return (syscall_abi::FS_ERR_BUSY, 0);
         }
         let Some(i) = alloc_dial_slot(dials) else {
             return (syscall_abi::FS_ERR_DISK_FULL, 0); // no free connection slot

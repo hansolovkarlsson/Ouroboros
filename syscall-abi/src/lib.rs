@@ -2120,6 +2120,10 @@ pub const FS_ERR_NO_SUCH_VERB: u64 = u64::MAX - 39;
 /// serviced from there. Measured across `cat`, `resolve` and `cbig`, see
 /// `drain_client_messages`.
 ///
+/// Since 2026-12-02 also `netd`'s answer to a `/net/tcp/clone` by a local
+/// task already holding `dialslots::CLONES_PER_TASK` slots: closing one lets
+/// it clone again.
+///
 /// Reserved 2026-09-07 for the session gate. Reserving it moved
 /// [`FS_ERR_MIN`] again (the band is contiguous), which is a cross-node
 /// agreement: a v0.19.0 node reads `MAX-40` as a success value. It never
