@@ -2565,6 +2565,8 @@ const MAX_CLIENT_SESSIONS: usize = 3;
 /// per table: the engine's own `DIAL_IDLE_TICKS` (12 s) would reap a held
 /// session between one C program's `open()` and its next `read()`.
 const CLIENT_SESSION_IDLE_TICKS: u64 = 2000;
+// Inside the held slot's backstop, which would otherwise cut this period short.
+const _: () = assert!(CLIENT_SESSION_IDLE_TICKS < dialslots::HELD_IDLE_TICKS);
 
 /// Strip a framed, sealed export reply (`[u32 len][sig:64][status:u64][data]`)
 /// and return the `(start, len)` of the NP reply body within `resp`, or `None`
@@ -3593,6 +3595,8 @@ const DIAL_RBUF: usize = 768;
 /// Ticks (`now()`) before an idle dial connection is reaped (bounded table, so
 /// an abandoned connection can't leak a slot forever).
 const DIAL_IDLE_TICKS: u64 = 600;
+// The held slot's backstop is the longer period.
+const _: () = assert!(DIAL_IDLE_TICKS < dialslots::HELD_IDLE_TICKS);
 
 /// The remote-mount client's own table of the same engine (Decision 2 of
 /// docs/roadmap/roadmap-async-rmount.md): one slot per parked `NETOP_RMOUNT`,

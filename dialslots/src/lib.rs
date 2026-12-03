@@ -267,6 +267,17 @@ pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
     life.state != State::Listening && now.saturating_sub(life.last_activity) > idle_ticks
 }
 
+/// How long a slot a live task holds may sit quiet with something still in
+/// it, bytes unread or a FIN unanswered, before the idle reap frees it
+/// anyway: 15,000 of the kernel's 20 ms ticks, five minutes. Without it a
+/// program could keep a slot as long as it lived by letting a peer it
+/// controls leave a byte unread, and with a `serve`'s accepts, which count
+/// against no clone limit, take the whole table alone (the fourth review of
+/// #509). The cost: a client stalled longer than this, a `dial ... | more`
+/// left on a key, loses the rest of its answer. Longer than any table's own
+/// idle period, which netd checks.
+pub const HELD_IDLE_TICKS: u64 = 15_000;
+
 /// Whether a slot has nothing in it for its task: never connected or
 /// announced (`Idle`), or closed with nothing left to read. Held or not, the
 /// idle reap frees it: two sleeping programs that each cloned their share
@@ -295,7 +306,10 @@ pub fn reap(life: &Life, now: u64, idle_ticks: u64, when: Reap) -> Verdict {
         Reap::WhenClosed => life.drained,
         Reap::WhenReleased => life.released || (life.pending && life.drained),
     };
-    if (life.state == State::Closed && done) || (idle && (!life.held || empty(life))) {
+    // The backstop under every held slot: past HELD_IDLE_TICKS of quiet, held
+    // or not, empty or not, it goes. A listener is never idle.
+    let long_idle = life.state != State::Listening && now.saturating_sub(life.last_activity) > HELD_IDLE_TICKS;
+    if (life.state == State::Closed && done) || (idle && (!life.held || empty(life))) || long_idle {
         Verdict::Free
     } else {
         Verdict::Keep
@@ -629,6 +643,37 @@ mod tests {
             ..life(State::Established)
         };
         assert_eq!(reap(&open, LATE, IDLE, Reap::WhenReleased), Verdict::Close { release: false });
+    }
+
+    /// The fourth review of #509: a held slot with bytes unread was kept for
+    /// as long as its task lived. Past HELD_IDLE_TICKS, whatever it holds,
+    /// it goes; a listener alone stays, and a parked slot is never touched.
+    #[test]
+    fn past_the_long_period_even_a_held_slot_goes() {
+        let past = HELD_IDLE_TICKS + 1;
+        assert!(LATE <= HELD_IDLE_TICKS, "the tests above run inside the long period");
+        for l in every_life().filter(|l| l.held && !l.parked) {
+            for when in BOTH {
+                let want = match l.state {
+                    State::Listening => Verdict::Keep,
+                    State::Established => Verdict::Close { release: false },
+                    _ => Verdict::Free,
+                };
+                assert_eq!(reap(&l, past, IDLE, when), want, "{l:?} {when:?}");
+                // Exactly at the period it is still inside it.
+                if !empty(&l) && l.state == State::Closed && !l.released && !(l.pending && l.drained) {
+                    assert_eq!(reap(&l, HELD_IDLE_TICKS, IDLE, when), Verdict::Keep, "{l:?} {when:?} at");
+                }
+            }
+        }
+        // The case by name: a serve's handed-out accept, Closed, a byte unread.
+        let unread = Life {
+            held: true,
+            drained: false,
+            ..life(State::Closed)
+        };
+        assert_eq!(reap(&unread, HELD_IDLE_TICKS, IDLE, Reap::WhenReleased), Verdict::Keep);
+        assert_eq!(reap(&unread, past, IDLE, Reap::WhenReleased), Verdict::Free);
     }
 
     /// The tasks a test says are alive.
