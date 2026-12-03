@@ -653,7 +653,7 @@ mod tests {
     #[test]
     fn past_the_long_period_even_a_held_slot_goes() {
         let past = HELD_IDLE_TICKS + 1;
-        assert!(LATE <= HELD_IDLE_TICKS, "the tests above run inside the long period");
+        const { assert!(LATE <= HELD_IDLE_TICKS, "the tests above run inside the long period") };
         for l in every_life().filter(|l| l.held && !l.parked) {
             for when in BOTH {
                 let want = match l.state {
