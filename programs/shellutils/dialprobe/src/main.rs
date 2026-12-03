@@ -29,10 +29,12 @@
 //! up by that slot and never accepted. Last it closes every slot it holds.
 //!
 //! `dialprobe share`: how many slots one task may clone (since 2026-12-02).
-//! It clones until a clone fails, then closes one of its slots and clones
-//! once more, and prints `dialprobe: share <A> <B> <C> <s> then <D>`: the
-//! slots it got, the failed clone's answer (`BUSY` by name), and the clone
-//! after the close. Before, one task could clone every slot and, held by a
+//! It first reads `clone` with no room for the number, then clones until a
+//! clone fails, closes one of its slots and clones once more, and prints
+//! `dialprobe: share empty <e> <A> <B> <C> <s> then <D>`: the empty read's
+//! answer (`FS_ERROR`: a slot it allocated would count against the share,
+//! the sixth review of #509), the slots it got, the failed clone's answer
+//! (`BUSY` by name), and the clone after the close. Before, one task could clone every slot and, held by a
 //! live owner, keep them all.
 //!
 //! `dialprobe hold <ms> [port|ip!port] | dialprobe other <ms>`: whose a slot is
@@ -291,6 +293,7 @@ fn read_raw(n: u8, leaf: &[u8]) -> u64 {
 
 /// `dialprobe share`; see the module doc.
 fn share() -> ! {
+    let empty = fs_read_file("/net/tcp/clone", &mut []);
     let mut got = [None::<u8>; 3];
     let mut refused = 0u64;
     for g in got.iter_mut() {
@@ -315,7 +318,8 @@ fn share() -> ! {
         out[*w..*w + bytes.len()].copy_from_slice(bytes);
         *w += bytes.len();
     };
-    put(&mut out, &mut w, b"dialprobe: share");
+    put(&mut out, &mut w, b"dialprobe: share empty ");
+    put_status(&mut out, &mut w, empty);
     for g in got {
         put(&mut out, &mut w, b" ");
         put_slot(&mut out, &mut w, g);

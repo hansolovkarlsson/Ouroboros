@@ -95,7 +95,10 @@ The checks:
    fails when the owner's death stops freeing a slot. (d) `dialprobe
    share`: one task's third clone is refused `BUSY` and its clone after a
    `close` is not. Held by a live owner, slots are no longer reaped idle,
-   and before this one program could clone all three and keep them.
+   and before this one program could clone all three and keep them. Its
+   first read of `clone` has no room for the number and is refused
+   `FS_ERROR`, taking no slot: allocated, it counted against the share and
+   the task cloned one slot, not two (the sixth review of #509).
 11. No server called wedged or restarted, and no fault line in QEMU's
    trace.
 
@@ -582,11 +585,16 @@ def main():
                 g.type_line(command)
                 ended = g.wait_for("# ", timeout=30)
                 out = g.transcript()[before:]
-                m = re.search(r"dialprobe: share (\S) (\S) (\S) (\S+) then (\S)", out)
-                a, b, c, refused, then = m.groups() if m else ("?",) * 5
+                m = re.search(r"dialprobe: share empty (\S+) (\S) (\S) (\S) (\S+) then (\S)", out)
+                empty, a, b, c, refused, then = m.groups() if m else ("?",) * 6
                 check(ended and m is not None and a.isdigit() and b.isdigit() and c == "-" and refused == "BUSY" and then.isdigit(),
                       f"one task clones two slots, its third clone is refused as out of room, and it clones again after a close"
                       + ("" if m else f" (it said: {said(out)})") + (f" (got {a} {b} {c} {refused} then {then})" if m else ""))
+                # A clone read with no room for the number allocates nothing:
+                # allocated, it counted against the share above, which got
+                # one slot, not two (the sixth review of #509).
+                check(m is not None and empty == "FS_ERROR",
+                      f"a clone read with no room for the number is refused and takes no slot (answered {empty})")
             during = g.transcript()[mark:]
             wedged, restarted = during.count("wedged"), during.count("restarted")
             check(wedged == 0 and restarted == 0, f"no server called wedged or restarted ({wedged} wedged, {restarted} restarted)")
