@@ -79,7 +79,13 @@ wall time: on a loaded host even 40 s of wall time came under netd's
 reap closed under a live client is refused too (`dialslots::may_write`:
 its bytes went out after the FIN), and the backstop is documented as
 counting quiet only, so a `serve` that keeps its accepts busy still holds
-the table (`docs/ROADMAP.md`).
+the table (`docs/ROADMAP.md`). The sixth review: a `clone` or `listen` read
+with no room for the number is refused before anything is allocated or
+handed out (answered, it held a slot its task could not name; checked by
+`dialprobe share`, which a netd without the refusal failed), `dial` and
+`serve` tell a clone refused for the task's share or a full table from a
+missing mount, and the tick's length is one constant,
+`syscall_abi::TICK_MS`, which the kernel's timer and `dialprobe` read.
 
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 
