@@ -6835,8 +6835,9 @@ fn dial_file_op(
         // A slot its client has closed takes no more to send: written to, it
         // was never idle and never sent its FIN, and uncounted against its
         // task's clones it kept a fourth connection open (the fourth review
-        // of #509).
-        if is_write && dials[n].as_ref().is_some_and(|c| c.released) {
+        // of #509). Nor does one the idle reap closed under a live client,
+        // whose bytes went out after the FIN (the fifth review).
+        if is_write && dials[n].as_ref().is_some_and(|c| !dialslots::may_write(c.state, c.released)) {
             return (syscall_abi::FS_ERROR, 0);
         }
         let c = dials[n].as_mut().unwrap();

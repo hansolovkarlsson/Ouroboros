@@ -188,6 +188,17 @@ pub fn counts_against(owner: Owner, caller: Owner, released: bool, accepted: boo
     owner == caller && !released && !accepted
 }
 
+/// Whether a client's `data` write to a slot is taken: not once the slot is
+/// released, nor once it is `Closing` or `Closed`. A `Closing` slot's FIN is
+/// sent or about to be, and bytes taken after it went out on the wire past
+/// the FIN; the idle reap leaves a held slot `Closing` and unreleased for its
+/// client to close, so `released` alone let them in (the fifth review of
+/// #509). A `Closed` slot sends nothing, so a write there was answered as
+/// taken and never sent. Refused, the client is told.
+pub fn may_write(state: State, released: bool) -> bool {
+    !released && !matches!(state, State::Closing | State::Closed)
+}
+
 /// Whether `caller`, holding `holding` slots that count against it, may
 /// clone another. The export is not one program and is not limited here; its
 /// slots are still reaped idle.
@@ -772,6 +783,15 @@ mod tests {
                 };
                 assert_eq!(reap(&closed, SOON, IDLE, Reap::WhenReleased), Verdict::Free, "{state:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_write_is_taken_only_before_the_close() {
+        for state in State::ALL {
+            let open = !matches!(state, State::Closing | State::Closed);
+            assert_eq!(may_write(state, false), open, "{state:?}");
+            assert!(!may_write(state, true), "{state:?} released");
         }
     }
 
