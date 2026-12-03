@@ -71,7 +71,7 @@ The checks:
    the second, accepted and never handed out by `listen`, must be reset when
    `serve` closes its listener. The next `serve /net 9101`, on the same slot,
    must time out, not be handed that connection (the review of #505).
-10. **A slot is its owner's** (since 2026-12-01). Three pipelines of
+10. **A slot is its owner's** (since 2026-12-01). Four pipelines of
    `dialprobe hold <ms> [port] | dialprobe other <ms>`, two tasks:
    `hold` clones slot N and exits after `<ms>` without closing it, and
    `other` is refused N's `status`, `ctl`, `data` and `listen` as not

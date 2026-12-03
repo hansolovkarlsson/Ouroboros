@@ -1745,9 +1745,12 @@ fn handle_client(packed_mac: u64, buf: &[u8], len: usize, dials: &mut [Option<Di
                 // takes it. Left handed out, its live owner held it unread
                 // and nobody would read or close it (the third review of
                 // #509).
-                if path.starts_with(b"/tcp/") && path.ends_with(b"/listen") && dlen > 0 && r[8].is_ascii_digit() {
+                // Only a child of the listener the read named, and the
+                // reader's own, is put back.
+                if path.len() > 5 && path.starts_with(b"/tcp/") && path.ends_with(b"/listen") && path[5].is_ascii_digit() && dlen > 0 && r[8].is_ascii_digit() {
+                    let listener = path[5] - b'0';
                     let m = (r[8] - b'0') as usize;
-                    if let Some(c) = dials.get_mut(m).and_then(|c| c.as_mut()).filter(|c| c.parent != DIAL_NO_PARENT) {
+                    if let Some(c) = dials.get_mut(m).and_then(|c| c.as_mut()).filter(|c| c.parent == listener && c.owner == Owner::Task(who)) {
                         c.pending = true;
                     }
                 }
@@ -4083,9 +4086,10 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize> {
     /// an owner that is gone (`close_orphans`). Under [`Reap::WhenReleased`]
     /// (the `/net/tcp` table) a `Closed` slot is freed only once this is set,
     /// so a client's late `close` does not reach the slot's next owner. The
-    /// idle reap sets it too, on a slot no live task holds: one cloned
-    /// through the export, whose callers are told apart by nothing
-    /// (docs/ROADMAP.md). On the remote and session tables it is set only by
+    /// idle reap sets it too, on any slot `Life::held` is false for: one
+    /// cloned through the export, whose callers are told apart by nothing
+    /// (docs/ROADMAP.md), an accept `listen` has not handed out, and one
+    /// whose owner died before `close_orphans` came to it. On the remote and session tables it is set only by
     /// that idle reap, and read by nothing: they reap under
     /// [`Reap::WhenClosed`], which ignores it.
     released: bool,
@@ -6824,6 +6828,13 @@ fn dial_file_op(
     }
 
     if leaf == b"data" {
+        // A slot its client has closed takes no more to send: written to, it
+        // was never idle and never sent its FIN, and uncounted against its
+        // task's clones it kept a fourth connection open (the fourth review
+        // of #509).
+        if is_write && dials[n].as_ref().is_some_and(|c| c.released) {
+            return (syscall_abi::FS_ERROR, 0);
+        }
         let c = dials[n].as_mut().unwrap();
         c.last_activity = now();
         if is_write {

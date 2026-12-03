@@ -38,7 +38,7 @@ stale across a `netd` restart no longer reaches the new owner of its old
 number either. Slots cloned through the export stay unowned and keep the
 idle reap: the export's callers are told apart by nothing yet. The rules
 are `dialslots`' (24 host tests; seven mutations, each caught), and `make
-test-net-dial` checks three owner cases on a boot with `dialprobe hold |
+test-net-dial` checks the owner cases on a boot with `dialprobe hold |
 dialprobe other`.
 Then, from the review of #509: a dead `serve`'s listener is closed before
 its other slots, so an accepted connection `listen` never handed out is
