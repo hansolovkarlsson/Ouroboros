@@ -174,7 +174,9 @@ pub fn may_use(owner: Owner, caller: Owner) -> bool {
 /// a live owner holds are no longer reaped idle, a program that cloned every
 /// slot and slept kept every other `dial`, `serve` and export caller out
 /// until it exited (the review of #509). A listener's accepted connections
-/// are not clones and are not counted here: they are bounded by the table.
+/// are not clones and are not counted here, so a `serve` can still fill the
+/// table with them; what bounds those is the reap, [`empty`] slots at the
+/// idle period and every other at [`HELD_IDLE_TICKS`].
 pub const CLONES_PER_TASK: usize = 2;
 
 /// Whether a slot counts against `caller`'s clones: its own, not yet

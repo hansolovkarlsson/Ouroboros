@@ -5236,7 +5236,13 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   clone limit (`dialslots::CLONES_PER_TASK`, 2026-12-02) does not reach
   the export either: its callers are one owner, and their slots are still
   reaped idle, so they cannot hold one past 12 s of quiet.
-- **A live program still holds a slot whose peer left bytes unread.** The
+- ~~**A live program still holds a slot whose peer left bytes unread.**~~
+  **Fixed 2026-12-02** by a backstop, `dialslots::HELD_IDLE_TICKS` (five
+  minutes): past it any held slot goes, whatever it holds, a listener
+  alone excepted. The fourth review of #509 found one program enough,
+  through a `serve`'s accepts; Hans chose the backstop over counting every
+  slot. A client stalled longer than five minutes loses the rest of its
+  answer. As recorded before: The
   idle reap frees a held slot only when it is empty (2026-12-02), so a slot
   `Closed` with bytes unread stays while its program lives: what keeps a
   waiting `dial ... | more`'s answer. A program that connects to peers it
