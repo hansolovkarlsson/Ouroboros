@@ -953,3 +953,42 @@ state, `released`, `pending`, `parked` and the clock against every segment.
 **When the rounds keep landing in the same few lines, the next round is not a
 review but a host test of those lines; and the fixes of the round that
 stopped are unreviewed, which is said, not implied.**
+
+## The instrument the last stop named, and six rounds after it (2026-12-02)
+
+The section above ended on a prediction: the next round of the `/net/tcp`
+slot rules would be a host test, not a review. It was built (`dialslots`,
+#508, 18 tests walking every state with every flag), and #509 put the
+slot's owner on top of it. Hans then reviewed #509 six times at high in a
+day.
+
+| round | what it found |
+| --- | --- |
+| 1 | a dead `serve`'s slots closed in slot order; one program able to clone the whole table and sleep |
+| 2 | an accept nobody had been handed held by its listener's task; two sleeping programs holding the table with empty slots |
+| 3 | round 1's clone limit counting a handed-out accept; a stale `listen` stranding its connection |
+| 4 | a write to a closed slot taken and never sent; one `serve` holding the table through accepts with a byte unread |
+| 5 | a write after the FIN, through round 4's guard, on a slot the owner's idle reap left `Closing` |
+| 6 | no blocker: a zero-room `clone` read, two messages, a copied constant, a probe line one byte short |
+
+The prediction was half right. No round found the crate applying a rule
+wrongly in some state; the host tests did what the stop asked of them. But
+the rounds did not stop. They moved to two places the tests could not
+reach. One is policy: whether a live owner's slot should be kept at all,
+and how many one program may take, which is a question about several
+programs together and not about one slot's state. Rounds 1, 2 and 4 each
+ended in a decision Hans took (a limit, empty slots freed, a five-minute
+backstop), and a test can only check a rule once the rule is chosen. The
+other is the edge: rounds 3 to 6 found `netd`'s own arms around the crate
+(the clone count, the `data` guard, the read length), and round 5's bug
+was round 4's guard meeting a state the owner had created two rounds
+before. Round 3's important finding was round 1's repair, as in every
+section of this file.
+
+What differed from 2026-11-23 is that the rounds converged. Round 5 found
+one bug and round 6 none that blocked, and both merged at Hans's word on
+12-03. **A host test of the rules takes the rules off the review's table;
+it does not take the decisions or the code around them, and a change that
+adds a new party (here, an owner) adds both.** The rounds that found
+policy were not wasted ones: each ended in a choice only Hans could make,
+and it was asked rather than made for him.

@@ -49,10 +49,12 @@ This document is the one to update first when direction changes.
 > #506, recorded in [`CHANGELOG.md`](CHANGELOG.md)). Open from the arc:
 > step 10 of [`roadmap/roadmap-pi-net.md`](roadmap/roadmap-pi-net.md), two
 > boards on one switch, and step 11, the records (`testing-pi4.md`
-> section 2 still says there is no networking). Open next: netd's
-> `/net/tcp` slot rules as a pure, host-tested crate, with the three slot
-> defects it covers; the boot log, once Hans has decided D1 to D6; Pi item
-> 3, a stick with no card; and the frontier's items 4 and 5.
+> section 2 still says there is no networking). Done since: netd's
+> `/net/tcp` slot rules as the pure, host-tested `dialslots` crate (#508),
+> and a slot's owner, which closed the three slot defects (#509, both
+> merged 2026-12-03; what they left open is under "Open gaps",
+> the `/net/tcp` items). Open next: the boot log, once Hans has decided D1
+> to D6; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
 
 > **Released 2026-11-09: v0.25.0, per-user keys for the cluster** (#416 to
 > #430, recorded in [`CHANGELOG.md`](CHANGELOG.md) and
