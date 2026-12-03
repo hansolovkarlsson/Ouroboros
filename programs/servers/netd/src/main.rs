@@ -3597,6 +3597,8 @@ const DIAL_RBUF: usize = 768;
 const DIAL_IDLE_TICKS: u64 = 600;
 // The held slot's backstop is the longer period.
 const _: () = assert!(DIAL_IDLE_TICKS < dialslots::HELD_IDLE_TICKS);
+// HELD_IDLE_TICKS's doc says five minutes, at the kernel's tick.
+const _: () = assert!(dialslots::HELD_IDLE_TICKS * syscall_abi::TICK_MS == 5 * 60 * 1000);
 
 /// The remote-mount client's own table of the same engine (Decision 2 of
 /// docs/roadmap/roadmap-async-rmount.md): one slot per parked `NETOP_RMOUNT`,
@@ -6717,7 +6719,10 @@ fn dial_file_op(
 
     // /tcp/clone: allocate a connection, return its number.
     if sub == b"/clone" {
-        if !is_read {
+        // A read with no room for the number is refused before anything is
+        // allocated: answered, it held a slot its task could not name,
+        // counted against its share (the sixth review of #509).
+        if !is_read || want.min(out.len()) == 0 {
             return (syscall_abi::FS_ERROR, 0);
         }
         // A task holding its share is refused before the table is looked
@@ -6808,6 +6813,12 @@ fn dial_file_op(
     // listener (its number), or nothing if none is pending yet. Non-blocking -
     // the client polls, like /data.
     if leaf == b"listen" && is_read {
+        // No room for the number, nothing is handed out: the connection
+        // stays pending for a read that can take it (the sixth review of
+        // #509; as `clone`).
+        if want.min(out.len()) == 0 {
+            return (syscall_abi::FS_ERROR, 0);
+        }
         let found = dials
             .iter()
             .position(|c| matches!(c, Some(d) if d.parent == n as u8 && d.pending));

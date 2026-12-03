@@ -188,7 +188,9 @@ fn accept() -> ! {
     // third review of #509: counted, it was refused BUSY).
     let mut nbuf = [0u8; 16];
     let r = fs_read_file("/net/tcp/clone", &mut nbuf);
-    let mut line = [0u8; 48];
+    // Room for the prefix, an unnamed status's 20 digits and the line end
+    // (48 was one short, the sixth review of #509).
+    let mut line = [0u8; 64];
     let mut w = 0usize;
     for &b in b"dialprobe: clone beside it " {
         line[w] = b;
@@ -226,7 +228,7 @@ fn sleep_ms(ms: u64) {
     ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + ms * 1000);
 }
 
-/// Sleep `ms` of wall time and as many of the kernel's 20 ms ticks, netd's
+/// Sleep `ms` of wall time and as many of the kernel's ticks (`TICK_MS`), netd's
 /// clock for its idle reap. On a loaded host the ticks fall far behind the
 /// wall clock: 19 s, and once 40 s, of wall time came under netd's 600-tick
 /// idle period (the fourth review's rig runs of #509). Counted in ticks too,
@@ -234,7 +236,7 @@ fn sleep_ms(ms: u64) {
 fn sleep_in_ticks(ms: u64) {
     let t0 = ulib::syscall(syscall_abi::GET_TICKS, 0);
     sleep_ms(ms);
-    while ulib::syscall(syscall_abi::GET_TICKS, 0).saturating_sub(t0) < ms / 20 {
+    while ulib::syscall(syscall_abi::GET_TICKS, 0).saturating_sub(t0) < ms / syscall_abi::TICK_MS {
         sleep_ms(100);
     }
 }

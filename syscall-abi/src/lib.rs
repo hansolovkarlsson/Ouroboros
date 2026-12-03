@@ -52,8 +52,14 @@ pub const PUTC: u64 = 4;
 
 /// Preemption tick count since boot - the first syscall added
 /// specifically so a loaded program could read real kernel state, not
-/// just do I/O.
+/// just do I/O. One tick is [`TICK_MS`].
 pub const GET_TICKS: u64 = 6;
+
+/// A [`GET_TICKS`] tick's length in milliseconds: the kernel's timer period
+/// (`kernel/src/timer.rs` takes its `TICK_INTERVAL_MS` from here), so a
+/// program converting ticks to time reads it rather than copying 20 (the
+/// sixth review of #509).
+pub const TICK_MS: u64 = 20;
 
 // 7 through 14 are deliberate gaps now, like 5 - the eight fs_*
 // syscalls (list_dir/read_file/mkdir/rmdir/touch/rm/write_file/mv)

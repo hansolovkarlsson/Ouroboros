@@ -30,8 +30,10 @@
 //!   #509), and the owner keeps another task from reaching the number's
 //!   next one.
 //! - **Past [`HELD_IDLE_TICKS`] of quiet any slot goes**, held or not, empty
-//!   or not, a listener alone excepted: the backstop under a held slot with
-//!   bytes unread, five minutes (the fourth review of #509). Quiet means no
+//!   or not, by the rules above: a parked slot is kept, a listener is never
+//!   idle, and an open connection is closed first and freed on a later
+//!   pass. It is the backstop under a held slot with bytes unread, five
+//!   minutes (the fourth review of #509). Quiet means no
 //!   `data` read or write by the client and no segment from the peer, so a
 //!   slot either keeps busy is not bounded by it (`docs/ROADMAP.md`).
 //! - **A `Closed` slot is freed when nothing is owed on it**, which depends on
@@ -288,7 +290,8 @@ pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
 
 /// How long a slot a live task holds may sit quiet with something still in
 /// it, bytes unread or a FIN unanswered, before the idle reap frees it
-/// anyway: 15,000 of the kernel's 20 ms ticks, five minutes. Without it a
+/// anyway: 15,000 of the kernel's 20 ms ticks, five minutes (netd checks
+/// the product against `syscall_abi::TICK_MS`). Without it a
 /// program could keep a slot as long as it lived by letting a peer it
 /// controls leave a byte unread, and with a `serve`'s accepts, which count
 /// against no clone limit, take the whole table alone (the fourth review of
