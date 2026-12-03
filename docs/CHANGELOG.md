@@ -22,6 +22,71 @@ only some of their states. `make test` runs the crate's 18 tests, which
 walk every state with every flag; eleven mutations, one for each rule,
 each turned a named test red.
 
+**A `/net/tcp` slot is its owner's (2026-12-01, #509).** A slot a local program
+clones belongs to that task, by its packed identity (`SENDER_TASK`). netd
+answers any other task's `ctl`, `data`, `status` or `listen` on it as not
+found, and closes it, as the owner's own `close` would, whatever its
+state, once the owner is gone: at the top of netd's next pass, so before
+the next message netd answers (with nothing in flight netd sleeps until a
+message, a frame or the supervisor's health ping wakes it). Three defects close with it:
+a `serve` that died while listening held its slot for the boot; a client
+killed after its peer closed held its slot 12 s; and the idle reap handed a
+silent client's number (`dial ... | more` waiting on a key) to the next
+clone, whose connection the first client's late `data` and `close` then
+reached. The idle reap no longer frees a slot a live task holds. A client
+stale across a `netd` restart no longer reaches the new owner of its old
+number either. Slots cloned through the export stay unowned and keep the
+idle reap: the export's callers are told apart by nothing yet. The rules
+are `dialslots`' (26 host tests; ten mutations, each caught), and `make
+test-net-dial` checks the owner cases on a boot with `dialprobe hold |
+dialprobe other`.
+Then, from the review of #509: a dead `serve`'s listener is closed before
+its other slots, so an accepted connection `listen` never handed out is
+reset with it whatever its slot number (before, one below the listener's
+was sent a FIN or freed silently); and **one task clones at most two
+slots** (`dialslots::CLONES_PER_TASK`), its third clone answered
+`FS_ERR_BUSY`, since a live owner's slots are no longer reaped idle and a
+program that cloned all three and slept kept every `dial`, `serve` and
+export caller out until it exited. A listener's accepted connections do
+not count against it, and the export is not limited. `make test-net-dial`
+checks it with `dialprobe share` (netd without the limit failed it). And
+an accepted connection `listen` has not handed out is held by no task: its
+peer decides when it goes quiet, so it keeps the idle reap it had before
+the owner, where held it let peers that sent a few bytes fill the table
+for as long as a slow `serve` lived (the second review of #509). Last, a
+held slot with nothing in it, never connected or closed and read dry, is
+freed by the idle reap after all: kept, two sleeping programs held the
+table. The owner keeps its old task from reaching the number's next one,
+and a slot with bytes unread stays its owner's. The rig's silent client is
+now a real connection with bytes unread, and a new case checks an empty
+one freed while its owner lives (each case failed by its own mutation).
+The third review: an accept is not a clone, handed out or not (counted, a
+`serve` that took one connection was refused a clone to dial out; checked
+by `dialprobe accept`, which a netd counting it failed), and a `listen`
+read whose reply went stale puts the connection it handed out back as
+pending (traced, not run). Not closed: a sleeping program can still hold
+a slot whose peer left bytes unread, and a program's own late `close` can
+reach its next clone of a number the idle reap freed (`docs/ROADMAP.md`).
+The fourth review: a `data` write to a slot its client has closed is
+refused (written to, it never sent its FIN and held a slot past the clone
+limit), and every held slot has a backstop, `dialslots::HELD_IDLE_TICKS`,
+five minutes: past it the idle reap frees it whatever it holds, so a slot
+with a byte unread, a `serve`'s accepts included, no longer stays for its
+program's life. A client stalled longer loses the rest of its answer, the
+cost Hans chose. The rig's probes sleep in the kernel's ticks as well as
+wall time: on a loaded host even 40 s of wall time came under netd's
+600-tick idle period. The fifth review: a `data` write to a slot the idle
+reap closed under a live client is refused too (`dialslots::may_write`:
+its bytes went out after the FIN), and the backstop is documented as
+counting quiet only, so a `serve` that keeps its accepts busy still holds
+the table (`docs/ROADMAP.md`). The sixth review: a `clone` or `listen` read
+with no room for the number is refused before anything is allocated or
+handed out (answered, it held a slot its task could not name; checked by
+`dialprobe share`, which a netd without the refusal failed), `dial` and
+`serve` tell a clone refused for the task's share or a full table from a
+missing mount, and the tick's length is one constant,
+`syscall_abi::TICK_MS`, which the kernel's timer and `dialprobe` read.
+
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 
 Seventy-five pull requests over two weeks, 2026-11-09 to 2026-11-23, #432

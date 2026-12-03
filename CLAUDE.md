@@ -239,7 +239,7 @@ make test-no-identity         # an export with no /etc/cluster/id runs nothing, 
 make test-net-config          # netd's address from /etc/net: a good file, a refused one, none, and one on a root `mount -a` brings in later, each reached where it should be and not elsewhere
 make test-net-flood           # netd lives through a 15 s flood of frames (no server called wedged, HTTP after), netd spun on NET_WAIT is a wedge, and NET_RECV never answers a length past the buffer
 make test-echo-reply          # netd answers an ICMP echo request whole, and none that is damaged, not its own, a fragment or from a source a reply cannot go to; ARP and echo answered inside every op's wait too
-make test-net-dial            # a /net/tcp connect on the wire, seven that netd refuses with nothing sent, an unreachable one, the slots back after them, a slot netd closed kept until its client closes it, and an accepted connection handed out after its client closed, and again when it reconnects from that port, but not for a late copy of its first SYN (dialprobe), and serves that time out giving their listeners back
+make test-net-dial            # a /net/tcp connect on the wire, seven that netd refuses with nothing sent, an unreachable one, the slots back after them, a slot netd closed kept until its client closes it, and an accepted connection handed out after its client closed, and again when it reconnects from that port, but not for a late copy of its first SYN (dialprobe), and serves that time out giving their listeners back, and a slot its owner's alone, freed when that owner exits (dialprobe hold | dialprobe other), and one task's third clone refused, a clone read with no room taking none (dialprobe share)
 make test-heap                # the user heap on a booted image
 make test-malloc              # picolibc's malloc on a booted image
 make test-fpsimd              # a task's FP/SIMD registers across the kernel
@@ -517,7 +517,8 @@ netaddr/             an IPv4 address as text: THE ONE dotted-address parser (par
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one
-                     does with a segment, and what a client's close does: every state walked on the host. netd is the one caller
+                     does with a segment, what a client's close does, and whose a /net/tcp slot is (its cloning task's: used by it
+                     alone, closed when it dies; liveness passed in): every state walked on the host. netd is the one caller
 keyseq/              tells a key's escape sequence (ESC [ A) from ordinary input: the ONE filter every keyboard reader uses
                      (the shell's line editor, login, ulib::read_line and read_key), so two readers never disagree on what was typed;
                      the kernel uses it too, to keep keys whole in its keyboard queue

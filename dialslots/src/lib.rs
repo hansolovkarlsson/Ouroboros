@@ -18,9 +18,24 @@
 //! - **A listener is never idle.** It has no traffic of its own and stays until
 //!   its client closes it.
 //! - **An idle open connection is closed, not dropped**: [`Verdict::Close`]
-//!   sets it `Closing` and released, the next pass sends its FIN, and the pass
-//!   after that frees it (the review of #152, the fifth review of #504).
-//! - **Any other idle slot is freed**: the backstop for a client that died.
+//!   sets it `Closing`, and released unless a live task holds it, the next
+//!   pass sends its FIN, and the pass after that frees it (the review of
+//!   #152, the fifth review of #504).
+//! - **Any other idle slot is freed**, unless a live task holds it
+//!   ([`Life::held`]) and it is not [`empty`]: the backstop for a client that
+//!   died, which a slot with an owner does not need. Freed under a silent
+//!   client, a slot's number went to the next `clone` while the first client
+//!   still held it (the second review of #504). An empty one goes anyway:
+//!   kept, two sleeping programs held the whole table (the second review of
+//!   #509), and the owner keeps another task from reaching the number's
+//!   next one.
+//! - **Past [`HELD_IDLE_TICKS`] of quiet any slot goes**, held or not, empty
+//!   or not, by the rules above: a parked slot is kept, a listener is never
+//!   idle, and an open connection is closed first and freed on a later
+//!   pass. It is the backstop under a held slot with bytes unread, five
+//!   minutes (the fourth review of #509). Quiet means no
+//!   `data` read or write by the client and no segment from the peer, so a
+//!   slot either keeps busy is not bounded by it (`docs/ROADMAP.md`).
 //! - **A `Closed` slot is freed when nothing is owed on it**, which depends on
 //!   the table ([`Reap`]). Where netd is the only user, once its receive buffer
 //!   is read. Where a client holds the number, once that client has written
@@ -39,10 +54,17 @@
 //! before's repair, all in these lines, and `make test-net-dial` reaches only
 //! some of their states. The tests below walk every state with every flag.
 //!
-//! What is not here: who holds a slot. A `/net/tcp` slot has no owner, so its
-//! idle reap can hand a silent client's number to the next `clone`, and a
-//! `serve` that dies while listening holds its slot for the boot
-//! (`docs/ROADMAP.md`). An owner would be one more input to [`reap`].
+//! **Who holds a slot** ([`Owner`], since 2026-12-01). A `/net/tcp` slot a
+//! local program clones is that task's, by its packed identity
+//! (`SENDER_TASK`): only it may use the slot ([`may_use`]), and once it is
+//! gone the slot is closed as its own `close` would have closed it
+//! ([`orphaned`]), whatever its state. Before, a `serve` that died while
+//! listening held its slot for the boot (the review of #505), and a client
+//! killed after its peer closed held its slot until the idle reap (the fifth
+//! review of #504). A slot cloned through the export has no task here to
+//! hold it ([`Owner::Export`]): the export's callers are told apart by
+//! nothing, so those slots keep the idle reap as their only backstop
+//! (`docs/ROADMAP.md`).
 
 #![cfg_attr(not(test), no_std)]
 
@@ -124,12 +146,107 @@ pub enum Reap {
     WhenReleased,
 }
 
+/// Who holds a `/net/tcp` slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Owner {
+    /// The local task that cloned it, by its packed identity (slot and
+    /// generation, `SENDER_TASK`), never by its bare slot, which is reused.
+    /// An accepted connection is its listener's owner's.
+    Task(u64),
+    /// Cloned through the export, by a caller on another machine, or a slot
+    /// of the remote and session tables, which netd alone uses. No task here
+    /// holds it.
+    Export,
+}
+
+/// The kernel's word on who is alive, passed in so the rules run on the host,
+/// as in `heldkeys`.
+pub trait Tasks {
+    /// Whether `task`, a packed task identity, is still that task and still
+    /// running (not exited, not replaced in its slot).
+    fn alive(&self, task: u64) -> bool;
+}
+
+/// Whether `caller` may use a slot `owner` holds: the same owner and nobody
+/// else. A local task cannot reach a slot cloned through the export, nor the
+/// export one a local task cloned. Refused, a client stale across a `netd`
+/// restart, or one whose slot was freed under it, no longer reaches the
+/// connection the slot's next owner made (`docs/ROADMAP.md`).
+pub fn may_use(owner: Owner, caller: Owner) -> bool {
+    owner == caller
+}
+
+/// How many `/net/tcp` slots one local task may hold at once through `clone`,
+/// below the table's three so no one program can take them all. Since slots
+/// a live owner holds are no longer reaped idle, a program that cloned every
+/// slot and slept kept every other `dial`, `serve` and export caller out
+/// until it exited (the review of #509). A listener's accepted connections
+/// are not clones and are not counted here, so a `serve` can still fill the
+/// table with them; what bounds those is the reap, [`empty`] slots at the
+/// idle period and every other at [`HELD_IDLE_TICKS`] of quiet, which a
+/// `serve` that keeps them busy never reaches.
+pub const CLONES_PER_TASK: usize = 2;
+
+/// Whether a slot counts against `caller`'s clones: its own, not yet
+/// released by a `close` (a released slot is only finishing its FIN), and
+/// cloned, not `accepted` on a listener, handed out by `listen` or not. A
+/// handed-out accept counted, so a `serve` that took one connection could
+/// not clone to dial out (the third review of #509).
+pub fn counts_against(owner: Owner, caller: Owner, released: bool, accepted: bool) -> bool {
+    owner == caller && !released && !accepted
+}
+
+/// Whether a client's `data` write to a slot is taken: not once the slot is
+/// released, nor once it is `Closing` or `Closed`. A `Closing` slot's FIN is
+/// sent or about to be, and bytes taken after it went out on the wire past
+/// the FIN; the idle reap leaves a held slot `Closing` and unreleased for its
+/// client to close, so `released` alone let them in (the fifth review of
+/// #509). A `Closed` slot sends nothing, so a write there was answered as
+/// taken and never sent. Refused, the client is told.
+pub fn may_write(state: State, released: bool) -> bool {
+    !released && !matches!(state, State::Closing | State::Closed)
+}
+
+/// Whether `caller`, holding `holding` slots that count against it, may
+/// clone another. The export is not one program and is not limited here; its
+/// slots are still reaped idle.
+pub fn may_clone(caller: Owner, holding: usize) -> bool {
+    match caller {
+        Owner::Task(_) => holding < CLONES_PER_TASK,
+        Owner::Export => true,
+    }
+}
+
+/// Whether a live task holds a slot: [`Life::held`]. An accepted connection
+/// `listen` has not handed out (`pending`) is held by no one yet: its peer,
+/// not its listener's task, decides when it goes quiet, and held, peers
+/// that sent a few bytes and went silent kept the table full for as long as
+/// a slow `serve` lived (the second review of #509). It keeps the idle reap
+/// it had before the owner.
+pub fn held(owner: Owner, pending: bool, tasks: &impl Tasks) -> bool {
+    match owner {
+        Owner::Task(t) => !pending && tasks.alive(t),
+        Owner::Export => false,
+    }
+}
+
+/// Whether netd should close a slot for its owner, as the owner's own `close`
+/// would ([`on_close`]): the task that held it is gone and the slot is not
+/// already released. A slot the export holds is never orphaned.
+pub fn orphaned(owner: Owner, released: bool, tasks: &impl Tasks) -> bool {
+    match owner {
+        Owner::Task(t) => !released && !tasks.alive(t),
+        Owner::Export => false,
+    }
+}
+
 /// What [`reap`] reads of a slot, after the pump has driven it this pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Life {
     pub state: State,
-    /// The client wrote `close` to this slot's `ctl`, or the idle reap
-    /// closed it ([`Verdict::Close`], on any table). Only
+    /// The client wrote `close` to this slot's `ctl`, netd closed it for an
+    /// owner that is gone ([`orphaned`]), or the idle reap closed it and no
+    /// live task holds it ([`Verdict::Close`], on any table). Only
     /// [`Reap::WhenReleased`] reads it; [`Reap::WhenClosed`] ignores it.
     pub released: bool,
     /// An accepted connection `listen` has not handed out yet: no client
@@ -141,6 +258,12 @@ pub struct Life {
     pub parked: bool,
     /// The tick of the slot's last activity.
     pub last_activity: u64,
+    /// A live local task holds it ([`held`]). Its client will close it, or
+    /// netd will once the task is gone ([`orphaned`]), so the idle reap
+    /// frees it only when it is [`empty`]: an open connection it closes and
+    /// leaves unreleased for the client, and one closed with bytes unread
+    /// it keeps.
+    pub held: bool,
 }
 
 /// What [`reap`] decides for a slot.
@@ -148,10 +271,12 @@ pub struct Life {
 pub enum Verdict {
     /// Leave it as it is.
     Keep,
-    /// An idle open connection: set it `Closing` and released, and keep it,
-    /// so the next pass sends its FIN. Reaping on the pass that sets
-    /// `Closing` would free it before the FIN ever went.
-    Close,
+    /// An idle open connection: set it `Closing`, and keep it, so the next
+    /// pass sends its FIN. Reaping on the pass that sets `Closing` would free
+    /// it before the FIN ever went. `release` says whether to set it released
+    /// too: not when a live task holds it ([`Life::held`]), whose number it
+    /// stays until that task's `close` or death.
+    Close { release: bool },
     /// Free the slot.
     Free,
 }
@@ -163,6 +288,34 @@ pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
     life.state != State::Listening && now.saturating_sub(life.last_activity) > idle_ticks
 }
 
+/// How long a slot a live task holds may sit quiet with something still in
+/// it, bytes unread or a FIN unanswered, before the idle reap frees it
+/// anyway: 15,000 of the kernel's 20 ms ticks, five minutes (netd checks
+/// the product against `syscall_abi::TICK_MS`). Without it a
+/// program could keep a slot as long as it lived by letting a peer it
+/// controls leave a byte unread, and with a `serve`'s accepts, which count
+/// against no clone limit, take the whole table alone (the fourth review of
+/// #509). It counts quiet only: a client's `data` read, even one that gets
+/// nothing, and a peer's segment each reset the clock, so a program that
+/// polls its slots, or whose peers send keepalives, still keeps them while
+/// it lives (the fifth review, `docs/ROADMAP.md`). The cost: a client stalled longer than this, a `dial ... | more`
+/// left on a key, loses the rest of its answer. Longer than any table's own
+/// idle period, which netd checks.
+pub const HELD_IDLE_TICKS: u64 = 15_000;
+
+/// Whether a slot has nothing in it for its task: never connected or
+/// announced (`Idle`), or closed with nothing left to read. Held or not, the
+/// idle reap frees it: two sleeping programs that each cloned their share
+/// held the whole table until they exited (the second review of #509). Its
+/// task loses nothing, and since the owner its next `ctl`, `data` or
+/// `status` on the number is not found when another task clones the number
+/// next. When its own task clones again and is given the same number, the
+/// old handle reaches the new connection (`docs/ROADMAP.md`, a program's
+/// late `close`).
+pub fn empty(life: &Life) -> bool {
+    life.state == State::Idle || (life.state == State::Closed && life.drained)
+}
+
 /// Whether a slot stays, starts closing, or is freed, by the rules in the
 /// module doc. `idle_ticks` is the table's idle reap, `when` its rule for a
 /// `Closed` slot.
@@ -172,13 +325,18 @@ pub fn reap(life: &Life, now: u64, idle_ticks: u64, when: Reap) -> Verdict {
     }
     let idle = idle(life, now, idle_ticks);
     if idle && life.state == State::Established {
-        return Verdict::Close;
+        return Verdict::Close {
+            release: !life.held,
+        };
     }
     let done = match when {
         Reap::WhenClosed => life.drained,
         Reap::WhenReleased => life.released || (life.pending && life.drained),
     };
-    if (life.state == State::Closed && done) || idle {
+    // The backstop under every held slot: past HELD_IDLE_TICKS of quiet, held
+    // or not, empty or not, it goes. A listener is never idle.
+    let long_idle = life.state != State::Listening && now.saturating_sub(life.last_activity) > HELD_IDLE_TICKS;
+    if (life.state == State::Closed && done) || (idle && (!life.held || empty(life))) || long_idle {
         Verdict::Free
     } else {
         Verdict::Keep
@@ -274,19 +432,21 @@ mod tests {
             drained: true,
             parked: false,
             last_activity: 0,
+            held: false,
         }
     }
 
     /// Every combination of state and flag, at activity 0.
     fn every_life() -> impl Iterator<Item = Life> {
         State::ALL.into_iter().flat_map(|state| {
-            (0..16u8).map(move |bits| Life {
+            (0..32u8).map(move |bits| Life {
                 state,
                 released: bits & 1 != 0,
                 pending: bits & 2 != 0,
                 drained: bits & 4 != 0,
                 parked: bits & 8 != 0,
                 last_activity: 0,
+                held: bits & 16 != 0,
             })
         })
     }
@@ -317,27 +477,30 @@ mod tests {
     fn an_idle_open_connection_is_closed_before_it_is_freed() {
         for l in every_life().filter(|l| l.state == State::Established && !l.parked) {
             for when in BOTH {
-                assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Close, "{l:?} {when:?}");
-                // What netd does with `Close`: the next pass's slot.
+                let release = !l.held;
+                assert_eq!(
+                    reap(&l, LATE, IDLE, when),
+                    Verdict::Close { release },
+                    "{l:?} {when:?}"
+                );
+                // What netd does with `Close`: the next pass's slot. Freed,
+                // unless a live task holds it, which keeps it for its `close`.
                 let next = Life {
                     state: State::Closing,
-                    released: true,
+                    released: l.released || release,
                     ..l
                 };
-                assert_eq!(
-                    reap(&next, LATE, IDLE, when),
-                    Verdict::Free,
-                    "{next:?} {when:?}"
-                );
+                let want = if l.held { Verdict::Keep } else { Verdict::Free };
+                assert_eq!(reap(&next, LATE, IDLE, when), want, "{next:?} {when:?}");
             }
         }
     }
 
     #[test]
-    fn any_other_idle_slot_is_freed() {
-        for l in every_life()
-            .filter(|l| !l.parked && !matches!(l.state, State::Listening | State::Established))
-        {
+    fn any_other_idle_slot_no_task_holds_is_freed() {
+        for l in every_life().filter(|l| {
+            !l.parked && !l.held && !matches!(l.state, State::Listening | State::Established)
+        }) {
             for when in BOTH {
                 assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Free, "{l:?} {when:?}");
             }
@@ -454,6 +617,214 @@ mod tests {
                 assert_eq!(reap(&l, SOON, IDLE, when), want, "{l:?} {when:?}");
             }
         }
+    }
+
+    /// The second review of #504: the idle reap freed a slot whose client was
+    /// only silent (`dial ... | more` waiting on a key), and its number went to
+    /// the next `clone` while the first client still held it. A slot a live
+    /// task holds is freed inside the period only as any slot is (`Closed`
+    /// with nothing owed), and past it only when [`empty`]: nothing in it its
+    /// task could still read. The second review of #509: kept whatever it
+    /// held, two sleeping programs held the whole table. The owner check
+    /// keeps a freed number's old task from reaching its next owner.
+    #[test]
+    fn the_idle_reap_frees_a_held_slot_only_when_it_is_empty() {
+        for l in every_life().filter(|l| l.held && !l.parked) {
+            for when in BOTH {
+                let owed_nothing = match when {
+                    Reap::WhenClosed => l.drained,
+                    Reap::WhenReleased => l.released || (l.pending && l.drained),
+                };
+                let want = match l.state {
+                    State::Established => Verdict::Close { release: false },
+                    State::Closed if owed_nothing || l.drained => Verdict::Free,
+                    State::Idle => Verdict::Free,
+                    _ => Verdict::Keep,
+                };
+                assert_eq!(reap(&l, LATE, IDLE, when), want, "{l:?} {when:?}");
+                // Inside the period, the old rule: only `Closed` with nothing owed.
+                let soon = match l.state {
+                    State::Closed if owed_nothing => Verdict::Free,
+                    _ => Verdict::Keep,
+                };
+                assert_eq!(reap(&l, SOON, IDLE, when), soon, "{l:?} {when:?} soon");
+            }
+        }
+        // The silent client's slots, by name: one with bytes it has not read
+        // stays; a clone never connected, or a closed one read dry, goes.
+        let unread = Life {
+            held: true,
+            drained: false,
+            ..life(State::Closed)
+        };
+        assert_eq!(reap(&unread, LATE, IDLE, Reap::WhenReleased), Verdict::Keep);
+        let read = Life { drained: true, ..unread };
+        assert_eq!(reap(&read, LATE, IDLE, Reap::WhenReleased), Verdict::Free);
+        let idle = Life {
+            held: true,
+            ..life(State::Idle)
+        };
+        assert_eq!(reap(&idle, LATE, IDLE, Reap::WhenReleased), Verdict::Free);
+        let open = Life {
+            held: true,
+            ..life(State::Established)
+        };
+        assert_eq!(reap(&open, LATE, IDLE, Reap::WhenReleased), Verdict::Close { release: false });
+    }
+
+    /// The fourth review of #509: a held slot with bytes unread was kept for
+    /// as long as its task lived. Past HELD_IDLE_TICKS, whatever it holds,
+    /// it goes; a listener alone stays, and a parked slot is never touched.
+    #[test]
+    fn past_the_long_period_even_a_held_slot_goes() {
+        let past = HELD_IDLE_TICKS + 1;
+        const { assert!(LATE <= HELD_IDLE_TICKS, "the tests above run inside the long period") };
+        for l in every_life().filter(|l| l.held && !l.parked) {
+            for when in BOTH {
+                let want = match l.state {
+                    State::Listening => Verdict::Keep,
+                    State::Established => Verdict::Close { release: false },
+                    _ => Verdict::Free,
+                };
+                assert_eq!(reap(&l, past, IDLE, when), want, "{l:?} {when:?}");
+                // Exactly at the period it is still inside it.
+                if !empty(&l) && l.state == State::Closed && !l.released && !(l.pending && l.drained) {
+                    assert_eq!(reap(&l, HELD_IDLE_TICKS, IDLE, when), Verdict::Keep, "{l:?} {when:?} at");
+                }
+            }
+        }
+        // The case by name: a serve's handed-out accept, Closed, a byte unread.
+        let unread = Life {
+            held: true,
+            drained: false,
+            ..life(State::Closed)
+        };
+        assert_eq!(reap(&unread, HELD_IDLE_TICKS, IDLE, Reap::WhenReleased), Verdict::Keep);
+        assert_eq!(reap(&unread, past, IDLE, Reap::WhenReleased), Verdict::Free);
+    }
+
+    /// The tasks a test says are alive.
+    struct Live(&'static [u64]);
+    impl Tasks for Live {
+        fn alive(&self, task: u64) -> bool {
+            self.0.contains(&task)
+        }
+    }
+
+    /// Two packed identities in one task slot, the second a later
+    /// generation: the slot reused by a new task.
+    const OLD: u64 = 0x0001_0005;
+    const NEW: u64 = 0x0002_0005;
+    const OTHER: u64 = 0x0001_0006;
+
+    #[test]
+    fn only_the_owner_may_use_a_slot() {
+        assert!(may_use(Owner::Task(OLD), Owner::Task(OLD)));
+        assert!(may_use(Owner::Export, Owner::Export));
+        // Another task, and the same task slot's next occupant.
+        assert!(!may_use(Owner::Task(OLD), Owner::Task(OTHER)));
+        assert!(!may_use(Owner::Task(OLD), Owner::Task(NEW)));
+        // Neither side reaches the other's slots.
+        assert!(!may_use(Owner::Task(OLD), Owner::Export));
+        assert!(!may_use(Owner::Export, Owner::Task(OLD)));
+    }
+
+    #[test]
+    fn held_is_a_live_owning_task() {
+        let tasks = Live(&[OLD]);
+        assert!(held(Owner::Task(OLD), false, &tasks));
+        assert!(!held(Owner::Task(NEW), false, &tasks));
+        assert!(!held(Owner::Task(OTHER), false, &tasks));
+        assert!(!held(Owner::Export, false, &tasks));
+        assert!(!held(Owner::Export, false, &Live(&[])));
+        // An accept not yet handed out is nobody's to hold, its listener's
+        // task alive or not: the idle reap may free it.
+        assert!(!held(Owner::Task(OLD), true, &tasks));
+    }
+
+    #[test]
+    fn a_slot_is_orphaned_once_its_owner_is_gone_and_until_it_is_released() {
+        let tasks = Live(&[NEW]);
+        // OLD is gone, its task slot taken by NEW: the slot is OLD's still.
+        assert!(orphaned(Owner::Task(OLD), false, &tasks));
+        // Closed for it once already: not again, so the FIN goes once and
+        // the clock is not put off on every pass.
+        assert!(!orphaned(Owner::Task(OLD), true, &tasks));
+        assert!(!orphaned(Owner::Task(NEW), false, &tasks));
+        // The export's slots have no task to die.
+        assert!(!orphaned(Owner::Export, false, &tasks));
+        assert!(!orphaned(Owner::Export, false, &Live(&[])));
+    }
+
+    /// The review of #505: a `serve` that died while listening held its slot
+    /// for the boot, a listener never being idle. The fifth review of #504: a
+    /// client killed after its peer closed held its `Closed` slot until the
+    /// idle reap. Closed for the dead owner as its own `close` would, both
+    /// are freed at once, and an open connection is let finish its FIN and
+    /// then freed, the idle clock no longer needed for any of them.
+    #[test]
+    fn a_dead_owners_slot_goes_whatever_its_state() {
+        let tasks = Live(&[]);
+        // What netd's close does to each state: a slot with its FIN still to
+        // send finishes, every other one is freed at once. Named per state,
+        // so a change to any one arm is red here.
+        let expected = [
+            (State::Idle, OnClose::FreeNow),
+            (State::Connecting, OnClose::FreeNow),
+            (State::Established, OnClose::Finish),
+            (State::Closing, OnClose::Finish),
+            (State::Closed, OnClose::FreeNow),
+            (State::Listening, OnClose::FreeNow),
+            (State::Accepting, OnClose::FreeNow),
+        ];
+        for state in State::ALL {
+            if state == State::Free {
+                continue;
+            }
+            let want = expected.iter().find(|(s, _)| *s == state).map(|(_, c)| *c);
+            assert_eq!(Some(on_close(state)), want, "{state:?}");
+            assert!(orphaned(Owner::Task(OLD), false, &tasks), "{state:?}");
+            if on_close(state) == OnClose::Finish {
+                // Released by the close, it is not closed a second time, and
+                // once its FIN is done it is freed inside the period, with
+                // nothing read.
+                assert!(!orphaned(Owner::Task(OLD), true, &tasks), "{state:?}");
+                let closed = Life {
+                    released: true,
+                    drained: false,
+                    held: held(Owner::Task(OLD), false, &tasks),
+                    ..life(State::Closed)
+                };
+                assert_eq!(reap(&closed, SOON, IDLE, Reap::WhenReleased), Verdict::Free, "{state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_is_taken_only_before_the_close() {
+        for state in State::ALL {
+            let open = !matches!(state, State::Closing | State::Closed);
+            assert_eq!(may_write(state, false), open, "{state:?}");
+            assert!(!may_write(state, true), "{state:?} released");
+        }
+    }
+
+    #[test]
+    fn a_task_clones_at_most_its_share() {
+        let me = Owner::Task(OLD);
+        assert!(may_clone(me, 0));
+        assert!(may_clone(me, CLONES_PER_TASK - 1));
+        assert!(!may_clone(me, CLONES_PER_TASK));
+        assert!(!may_clone(me, CLONES_PER_TASK + 1));
+        // The export is not limited by the count.
+        assert!(may_clone(Owner::Export, CLONES_PER_TASK));
+        // Only its own unreleased clones count; an accept, handed out by
+        // `listen` or not, does not.
+        assert!(counts_against(me, me, false, false));
+        assert!(!counts_against(Owner::Task(OLD + 1), me, false, false));
+        assert!(!counts_against(Owner::Export, me, false, false));
+        assert!(!counts_against(me, me, true, false));
+        assert!(!counts_against(me, me, false, true));
     }
 
     const SYN: Segment = Segment {

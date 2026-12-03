@@ -52,8 +52,14 @@ pub const PUTC: u64 = 4;
 
 /// Preemption tick count since boot - the first syscall added
 /// specifically so a loaded program could read real kernel state, not
-/// just do I/O.
+/// just do I/O. One tick is [`TICK_MS`].
 pub const GET_TICKS: u64 = 6;
+
+/// A [`GET_TICKS`] tick's length in milliseconds: the kernel's timer period
+/// (`kernel/src/timer.rs` takes its `TICK_INTERVAL_MS` from here), so a
+/// program converting ticks to time reads it rather than copying 20 (the
+/// sixth review of #509).
+pub const TICK_MS: u64 = 20;
 
 // 7 through 14 are deliberate gaps now, like 5 - the eight fs_*
 // syscalls (list_dir/read_file/mkdir/rmdir/touch/rm/write_file/mv)
@@ -2119,6 +2125,10 @@ pub const FS_ERR_NO_SUCH_VERB: u64 = u64::MAX - 39;
 /// the guard page. Only the supervisor's identity-less health ping is
 /// serviced from there. Measured across `cat`, `resolve` and `cbig`, see
 /// `drain_client_messages`.
+///
+/// Since 2026-12-02 also `netd`'s answer to a `/net/tcp/clone` by a local
+/// task already holding `dialslots::CLONES_PER_TASK` slots: closing one lets
+/// it clone again.
 ///
 /// Reserved 2026-09-07 for the session gate. Reserving it moved
 /// [`FS_ERR_MIN`] again (the band is contiguous), which is a cross-node

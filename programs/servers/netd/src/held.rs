@@ -31,3 +31,10 @@ impl heldkeys::Tasks for KernelTasks {
         now == owner && (state == syscall_abi::TASK_STATE_RUNNABLE || state == syscall_abi::TASK_STATE_BLOCKED)
     }
 }
+
+impl dialslots::Tasks for KernelTasks {
+    /// The same word, for whose `/net/tcp` slots are still held.
+    fn alive(&self, task: u64) -> bool {
+        heldkeys::Tasks::alive(self, task)
+    }
+}

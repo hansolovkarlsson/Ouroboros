@@ -18,13 +18,44 @@
 //! `dialprobe: listening <N>`, sleep `<ms>`, and only then read `listen`, so
 //! a client can connect, send its request and close before the read. It
 //! prints `dialprobe: accepted <M> <request>`, or `dialprobe: accepted -`
-//! when `listen` hands out nothing. Before the third review of #504, netd
+//! when `listen` hands out nothing, then clones once more and prints
+//! `dialprobe: clone beside it <K>` (a slot, or the answer by name: an
+//! accept is not a clone, so this one is within its share). Before the third review of #504, netd
 //! freed such a connection on `Closed` with its request unread, and the read
 //! found nothing. Then it sleeps `<ms>` again holding M, which its client has
 //! closed, so a client can reconnect from M's port in that time, and reads
 //! `listen` once more: `dialprobe: again <M2> <request>`, or `again -`. Before
 //! the fourth review of #504, a bare SYN on a Closed slot's 4-tuple was used
 //! up by that slot and never accepted. Last it closes every slot it holds.
+//!
+//! `dialprobe share`: how many slots one task may clone (since 2026-12-02).
+//! It first reads `clone` with no room for the number, then clones until a
+//! clone fails, closes one of its slots and clones once more, and prints
+//! `dialprobe: share empty <e> <A> <B> <C> <s> then <D>`: the empty read's
+//! answer (`FS_ERROR`: a slot it allocated would count against the share,
+//! the sixth review of #509), the slots it got, the failed clone's answer
+//! (`BUSY` by name), and the clone after the close. Before, one task could clone every slot and, held by a
+//! live owner, keep them all.
+//!
+//! `dialprobe hold <ms> [port|ip!port] | dialprobe other <ms>`: whose a slot is
+//! (since 2026-12-01). `hold` clones slot N, announces `port` on it if one
+//! is given, or connects to it if it is an `ip!port`, prints `dialprobe: holding N`, sends N down the pipe, sleeps
+//! `<ms>` and exits without closing it. `other`, a second task, takes N from
+//! the pipe and names N's `status`, `ctl` (a `close`), `data` and `listen`,
+//! each of which must be refused as not found; sleeps its `<ms>`, past the
+//! idle reap when it is longer than 12 s, wakes netd with one more refused
+//! read and lets its pass run, and clones, which must not get N while `hold`
+//! lives. Once the pipe ends (`hold` exiting) it clones every
+//! 50 ms for up to 5 s until it gets N back, keeping each other slot it got
+//! until then and closing them all after.
+//! It prints `dialprobe: other N status <s> ctl <s> data <s> listen <s> held
+//! <M> back <K> <ms>`, `<s>` each answer (`NOT_FOUND` by name), M the
+//! clones made while `hold` lived (up to its share, stopping at N: N when
+//! met, `low` when all were below N, else the last), K the last clone (`busy` when its own share ran
+//! out first), and `<ms>` from the pipe's end
+//! to K. Before, any task could use and close any slot; a silent client's
+//! slot went to the next clone after 12 s; and a dead client's slot stayed
+//! until the idle reap, a dead listener's for the boot.
 
 #![no_std]
 #![no_main]
@@ -53,6 +84,9 @@ fn put_status(out: &mut [u8], w: &mut usize, v: u64) {
     let name: &[u8] = match v {
         syscall_abi::FS_ERROR => b"FS_ERROR",
         syscall_abi::NO_FS => b"NO_FS",
+        syscall_abi::FS_ERR_NOT_FOUND => b"NOT_FOUND",
+        syscall_abi::FS_ERR_BUSY => b"BUSY",
+        syscall_abi::FS_ERR_DISK_FULL => b"DISK_FULL",
         _ => b"",
     };
     if !name.is_empty() {
@@ -151,6 +185,29 @@ fn accept() -> ! {
     con_write(b"\r\n");
     ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + wait_ms * 1000);
     let m = handed(n, b"dialprobe: accepted ");
+    // Holding a listener and a connection `listen` handed out, it has cloned
+    // once: an accept is not a clone, so a second clone is its own (the
+    // third review of #509: counted, it was refused BUSY).
+    let mut nbuf = [0u8; 16];
+    let r = fs_read_file("/net/tcp/clone", &mut nbuf);
+    // Room for the prefix, an unnamed status's 20 digits and the line end
+    // (48 was one short, the sixth review of #509).
+    let mut line = [0u8; 64];
+    let mut w = 0usize;
+    for &b in b"dialprobe: clone beside it " {
+        line[w] = b;
+        w += 1;
+    }
+    if r < syscall_abi::FS_ERR_MIN && r > 0 && nbuf[0].is_ascii_digit() {
+        ctl(nbuf[0] - b'0', b"close");
+        line[w] = nbuf[0];
+        w += 1;
+    } else {
+        put_status(&mut line, &mut w, r);
+    }
+    line[w] = b'\r';
+    line[w + 1] = b'\n';
+    con_write(&line[..w + 2]);
     ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + wait_ms * 1000);
     let m2 = handed(n, b"dialprobe: again ");
     for k in [m, m2].into_iter().flatten() {
@@ -160,13 +217,259 @@ fn accept() -> ! {
     exit(0);
 }
 
+/// A decimal argument, or 0.
+fn arg_num(i: u64) -> u64 {
+    let mut b = [0u8; 12];
+    let Some(l) = arg(i, &mut b) else {
+        return 0;
+    };
+    b[..l].iter().fold(0u64, |v, d| v * 10 + d.wrapping_sub(b'0') as u64)
+}
+
+fn sleep_ms(ms: u64) {
+    ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + ms * 1000);
+}
+
+/// Sleep `ms` of wall time and as many of the kernel's ticks (`TICK_MS`), netd's
+/// clock for its idle reap. On a loaded host the ticks fall far behind the
+/// wall clock: 19 s, and once 40 s, of wall time came under netd's 600-tick
+/// idle period (the fourth review's rig runs of #509). Counted in ticks too,
+/// `hold`'s sleep and `other`'s keep their order on netd's clock.
+fn sleep_in_ticks(ms: u64) {
+    let t0 = ulib::syscall(syscall_abi::GET_TICKS, 0);
+    sleep_ms(ms);
+    while ulib::syscall(syscall_abi::GET_TICKS, 0).saturating_sub(t0) < ms / syscall_abi::TICK_MS {
+        sleep_ms(100);
+    }
+}
+
+/// `dialprobe hold <ms> [port]`; see the module doc.
+fn hold() -> ! {
+    let ms = arg_num(2);
+    let Some(n) = clone() else {
+        con_write(b"dialprobe: holding -\r\n");
+        exit(1);
+    };
+    if argc() == 4 {
+        // A port is announced; an `ip!port` is connected to.
+        let mut port = [0u8; 24];
+        let pl = arg(3, &mut port).unwrap_or(0);
+        let head: &[u8] = if port[..pl].contains(&b'!') { b"connect " } else { b"announce " };
+        let mut words = [0u8; 40];
+        words[..head.len()].copy_from_slice(head);
+        words[head.len()..head.len() + pl].copy_from_slice(&port[..pl]);
+        if ctl(n, &words[..head.len() + pl]) != 0 {
+            con_write(b"dialprobe: announce or connect refused\r\n");
+        }
+    }
+    con_write(b"dialprobe: holding ");
+    con_write(&[b'0' + n, b'\r', b'\n']);
+    ulib::write_out(ulib::stdout_target(), &[b'0' + n]);
+    sleep_in_ticks(ms);
+    // Gone without a `close`: the slot is netd's to close now.
+    exit(0);
+}
+
+/// One message off the pipe: its length, 0 at its end.
+fn recv(buf: &mut [u8]) -> usize {
+    let packed = ulib::syscall4(syscall_abi::MSG_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0);
+    if packed >= syscall_abi::FS_ERR_MIN {
+        return 0;
+    }
+    ((packed & 0xffff_ffff) as usize).min(buf.len())
+}
+
+/// Slot `n`'s `leaf` read raw: the read's answer.
+fn read_raw(n: u8, leaf: &[u8]) -> u64 {
+    let mut path = [0u8; 32];
+    let head = b"/net/tcp/0/";
+    path[..head.len()].copy_from_slice(head);
+    path[9] = b'0' + n;
+    path[head.len()..head.len() + leaf.len()].copy_from_slice(leaf);
+    let p = core::str::from_utf8(&path[..head.len() + leaf.len()]).unwrap_or("");
+    let mut buf = [0u8; 32];
+    fs_read_file(p, &mut buf)
+}
+
+/// `dialprobe share`; see the module doc.
+fn share() -> ! {
+    let empty = fs_read_file("/net/tcp/clone", &mut []);
+    let mut got = [None::<u8>; 3];
+    let mut refused = 0u64;
+    for g in got.iter_mut() {
+        let mut nbuf = [0u8; 16];
+        let r = fs_read_file("/net/tcp/clone", &mut nbuf);
+        if r >= syscall_abi::FS_ERR_MIN || r == 0 || !nbuf[0].is_ascii_digit() {
+            refused = r;
+            break;
+        }
+        *g = Some(nbuf[0] - b'0');
+    }
+    if let Some(a) = got[0] {
+        ctl(a, b"close");
+    }
+    let then = clone();
+    for n in got[1..].iter().chain([&then]).flatten() {
+        ctl(*n, b"close");
+    }
+    let mut out = [0u8; 96];
+    let mut w = 0usize;
+    let put = |out: &mut [u8], w: &mut usize, bytes: &[u8]| {
+        out[*w..*w + bytes.len()].copy_from_slice(bytes);
+        *w += bytes.len();
+    };
+    put(&mut out, &mut w, b"dialprobe: share empty ");
+    put_status(&mut out, &mut w, empty);
+    for g in got {
+        put(&mut out, &mut w, b" ");
+        put_slot(&mut out, &mut w, g);
+    }
+    put(&mut out, &mut w, b" ");
+    put_status(&mut out, &mut w, refused);
+    put(&mut out, &mut w, b" then ");
+    put_slot(&mut out, &mut w, then);
+    put(&mut out, &mut w, b"\r\n");
+    con_write(&out[..w]);
+    exit(0);
+}
+
+/// One look at whether slot `n` is free: wake netd with a refused read, let
+/// its pass run, then clone. A clone takes the lowest free slot, so one below
+/// N freed in the wait would hide N's own state: up to its share it clones on
+/// until it meets N, and says `low` when every slot it got was below N (the
+/// third review of #509). netd reaps in a pass something wakes, after that
+/// pass's messages, so a clone that woke it would be answered before the
+/// reap it is about. Every slot it got is closed.
+fn look(n: u8) -> (Option<u8>, bool) {
+    let _ = read_raw(n, b"status");
+    sleep_ms(200);
+    let mut held = None;
+    let mut low = true;
+    let mut got = [None::<u8>; 4];
+    for g in got.iter_mut().take(dialslots::CLONES_PER_TASK) {
+        *g = clone();
+        let Some(k) = *g else {
+            break;
+        };
+        held = Some(k);
+        low &= k < n;
+        if k == n {
+            break;
+        }
+    }
+    let low = low && held.is_some() && held != Some(n);
+    for k in got.iter().flatten() {
+        ctl(*k, b"close");
+    }
+    (held, low)
+}
+
+/// `dialprobe other <ms>`; see the module doc.
+fn other() -> ! {
+    let ms = arg_num(2);
+    let mut buf = [0u8; syscall_abi::MSG_MAX_LEN as usize];
+    let got = recv(&mut buf);
+    if got == 0 || !buf[0].is_ascii_digit() {
+        con_write(b"dialprobe: other -\r\n");
+        exit(1);
+    }
+    let n = buf[0] - b'0';
+    let status = read_raw(n, b"status");
+    let close = ctl(n, b"close");
+    let data = read_raw(n, b"data");
+    let listen = read_raw(n, b"listen");
+    sleep_in_ticks(ms);
+    let (held, low) = look(n);
+
+    // The pipe's end: `hold` is exiting.
+    while recv(&mut buf) != 0 {}
+    let start = ulib::monotonic_us();
+    // Every other slot it gets is kept until N comes back: closed at once,
+    // a slot below N that freed during the wait was handed out again on
+    // every clone and N was never reached (the review of #509). Held to its
+    // own share of slots, it can be refused before N is reached, with every
+    // slot below N free: then it says `back busy` and the rig cannot tell
+    // (the second review of #509).
+    let mut back = None;
+    let mut busy = false;
+    let mut kept = [false; 10];
+    while ulib::monotonic_us() - start < 5_000_000 {
+        let mut nbuf = [0u8; 16];
+        let r = fs_read_file("/net/tcp/clone", &mut nbuf);
+        if r == syscall_abi::FS_ERR_BUSY {
+            busy = true;
+            break;
+        }
+        back = if r >= syscall_abi::FS_ERR_MIN || r == 0 || !nbuf[0].is_ascii_digit() { None } else { Some(nbuf[0] - b'0') };
+        match back {
+            Some(k) if k == n => break,
+            Some(k) => kept[k as usize % 10] = true,
+            None => {}
+        }
+        sleep_ms(50);
+    }
+    let took = (ulib::monotonic_us() - start) / 1000;
+    if let Some(k) = back {
+        kept[k as usize % 10] = true;
+    }
+    for (k, &mine) in kept.iter().enumerate() {
+        if mine {
+            ctl(k as u8, b"close");
+        }
+    }
+
+    let mut out = [0u8; 160];
+    let mut w = 0usize;
+    let put = |out: &mut [u8], w: &mut usize, bytes: &[u8]| {
+        out[*w..*w + bytes.len()].copy_from_slice(bytes);
+        *w += bytes.len();
+    };
+    put(&mut out, &mut w, b"dialprobe: other ");
+    put_slot(&mut out, &mut w, Some(n));
+    put(&mut out, &mut w, b" status ");
+    put_status(&mut out, &mut w, status);
+    put(&mut out, &mut w, b" ctl ");
+    put_status(&mut out, &mut w, close);
+    put(&mut out, &mut w, b" data ");
+    put_status(&mut out, &mut w, data);
+    put(&mut out, &mut w, b" listen ");
+    put_status(&mut out, &mut w, listen);
+    put(&mut out, &mut w, b" held ");
+    if low {
+        put(&mut out, &mut w, b"low");
+    } else {
+        put_slot(&mut out, &mut w, held);
+    }
+    put(&mut out, &mut w, b" back ");
+    if busy {
+        put(&mut out, &mut w, b"busy");
+    } else {
+        put_slot(&mut out, &mut w, back);
+    }
+    put(&mut out, &mut w, b" ");
+    put_status(&mut out, &mut w, took);
+    put(&mut out, &mut w, b"\r\n");
+    con_write(&out[..w]);
+    exit(0);
+}
+
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms>  (a probe for make test-net-dial)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share  (a probe for make test-net-dial)\r\n");
     let mut mode = [0u8; 8];
-    if argc() == 4 && arg(1, &mut mode) == Some(6) && &mode[..6] == b"accept" {
+    let ml = arg(1, &mut mode).unwrap_or(0);
+    if argc() == 4 && &mode[..ml] == b"accept" {
         accept();
+    }
+    if (argc() == 3 || argc() == 4) && &mode[..ml] == b"hold" {
+        hold();
+    }
+    if argc() == 3 && &mode[..ml] == b"other" {
+        other();
+    }
+    if argc() == 2 && &mode[..ml] == b"share" {
+        share();
     }
     let mut target = [0u8; 32];
     let Some(tlen) = arg(1, &mut target) else {

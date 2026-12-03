@@ -26,7 +26,7 @@ pub const INTID: u32 = 30;
 /// full tick period before the shell task gets a turn again - one second,
 /// worst case, easily perceived as input lag. 20ms keeps that worst case
 /// low enough to feel instant without materially increasing tick overhead.
-pub const TICK_INTERVAL_MS: u64 = 20;
+pub const TICK_INTERVAL_MS: u64 = syscall_abi::TICK_MS;
 
 // Enabled (bit0=1), not masked (bit1=0 - IMASK omitted, not written).
 const CTL_ENABLE: u64 = 1 << 0;

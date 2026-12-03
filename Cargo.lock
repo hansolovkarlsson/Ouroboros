@@ -156,6 +156,7 @@ dependencies = [
 name = "dialprobe"
 version = "0.1.0"
 dependencies = [
+ "dialslots",
  "syscall-abi",
  "ulib",
 ]
