@@ -314,30 +314,16 @@ fn share() -> ! {
     exit(0);
 }
 
-/// `dialprobe other <ms>`; see the module doc.
-fn other() -> ! {
-    let ms = arg_num(2);
-    let mut buf = [0u8; syscall_abi::MSG_MAX_LEN as usize];
-    let got = recv(&mut buf);
-    if got == 0 || !buf[0].is_ascii_digit() {
-        con_write(b"dialprobe: other -\r\n");
-        exit(1);
-    }
-    let n = buf[0] - b'0';
-    let status = read_raw(n, b"status");
-    let close = ctl(n, b"close");
-    let data = read_raw(n, b"data");
-    let listen = read_raw(n, b"listen");
-    sleep_ms(ms);
-    // netd reaps in a pass something wakes, after that pass's messages: a
-    // clone that woke it would be answered before the reap it is about. One
-    // refused read wakes it first, and the clone comes after that pass.
+/// One look at whether slot `n` is free: wake netd with a refused read, let
+/// its pass run, then clone. A clone takes the lowest free slot, so one below
+/// N freed in the wait would hide N's own state: up to its share it clones on
+/// until it meets N, and says `low` when every slot it got was below N (the
+/// third review of #509). netd reaps in a pass something wakes, after that
+/// pass's messages, so a clone that woke it would be answered before the
+/// reap it is about. Every slot it got is closed.
+fn look(n: u8) -> (Option<u8>, bool) {
     let _ = read_raw(n, b"status");
     sleep_ms(200);
-    // A clone takes the lowest free slot, so one below N freed in the wait
-    // would hide N's own state: up to its share it clones on until it meets
-    // N, and says `low` when every slot it got was below N (the third
-    // review of #509).
     let mut held = None;
     let mut low = true;
     let mut got = [None::<u8>; 4];
@@ -356,6 +342,38 @@ fn other() -> ! {
     for k in got.iter().flatten() {
         ctl(*k, b"close");
     }
+    (held, low)
+}
+
+/// `dialprobe other <ms>`; see the module doc.
+fn other() -> ! {
+    let ms = arg_num(2);
+    // With `until`, it looks again every 500 ms until it meets N or `until`
+    // ms from its start: netd's ticks fall further behind the wall clock on
+    // a loaded host, and one look at `ms` cannot tell a slot not freed from
+    // one not freed yet (the fourth review's rig run of #509).
+    let until = if argc() == 4 { arg_num(3) } else { 0 };
+    let began = ulib::monotonic_us();
+    let mut buf = [0u8; syscall_abi::MSG_MAX_LEN as usize];
+    let got = recv(&mut buf);
+    if got == 0 || !buf[0].is_ascii_digit() {
+        con_write(b"dialprobe: other -\r\n");
+        exit(1);
+    }
+    let n = buf[0] - b'0';
+    let status = read_raw(n, b"status");
+    let close = ctl(n, b"close");
+    let data = read_raw(n, b"data");
+    let listen = read_raw(n, b"listen");
+    sleep_ms(ms);
+    let (held, low) = loop {
+        let (held, low) = look(n);
+        if held == Some(n) || ulib::monotonic_us() - began >= until * 1000 {
+            break (held, low);
+        }
+        sleep_ms(500);
+    };
+
     // The pipe's end: `hold` is exiting.
     while recv(&mut buf) != 0 {}
     let start = ulib::monotonic_us();
@@ -431,7 +449,7 @@ fn other() -> ! {
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share  (a probe for make test-net-dial)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> [until] | dialprobe share  (a probe for make test-net-dial)\r\n");
     let mut mode = [0u8; 8];
     let ml = arg(1, &mut mode).unwrap_or(0);
     if argc() == 4 && &mode[..ml] == b"accept" {
@@ -440,7 +458,7 @@ pub extern "C" fn _start() -> ! {
     if (argc() == 3 || argc() == 4) && &mode[..ml] == b"hold" {
         hold();
     }
-    if argc() == 3 && &mode[..ml] == b"other" {
+    if (argc() == 3 || argc() == 4) && &mode[..ml] == b"other" {
         other();
     }
     if argc() == 2 && &mode[..ml] == b"share" {
