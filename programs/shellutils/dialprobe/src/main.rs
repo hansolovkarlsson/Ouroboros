@@ -226,6 +226,19 @@ fn sleep_ms(ms: u64) {
     ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + ms * 1000);
 }
 
+/// Sleep `ms` of wall time and as many of the kernel's 20 ms ticks, netd's
+/// clock for its idle reap. On a loaded host the ticks fall far behind the
+/// wall clock: 19 s, and once 40 s, of wall time came under netd's 600-tick
+/// idle period (the fourth review's rig runs of #509). Counted in ticks too,
+/// `hold`'s sleep and `other`'s keep their order on netd's clock.
+fn sleep_in_ticks(ms: u64) {
+    let t0 = ulib::syscall(syscall_abi::GET_TICKS, 0);
+    sleep_ms(ms);
+    while ulib::syscall(syscall_abi::GET_TICKS, 0).saturating_sub(t0) < ms / 20 {
+        sleep_ms(100);
+    }
+}
+
 /// `dialprobe hold <ms> [port]`; see the module doc.
 fn hold() -> ! {
     let ms = arg_num(2);
@@ -248,7 +261,7 @@ fn hold() -> ! {
     con_write(b"dialprobe: holding ");
     con_write(&[b'0' + n, b'\r', b'\n']);
     ulib::write_out(ulib::stdout_target(), &[b'0' + n]);
-    sleep_ms(ms);
+    sleep_in_ticks(ms);
     // Gone without a `close`: the slot is netd's to close now.
     exit(0);
 }
@@ -348,12 +361,6 @@ fn look(n: u8) -> (Option<u8>, bool) {
 /// `dialprobe other <ms>`; see the module doc.
 fn other() -> ! {
     let ms = arg_num(2);
-    // With `until`, it looks again every 500 ms until it meets N or `until`
-    // ms from its start: netd's ticks fall further behind the wall clock on
-    // a loaded host, and one look at `ms` cannot tell a slot not freed from
-    // one not freed yet (the fourth review's rig run of #509).
-    let until = if argc() == 4 { arg_num(3) } else { 0 };
-    let began = ulib::monotonic_us();
     let mut buf = [0u8; syscall_abi::MSG_MAX_LEN as usize];
     let got = recv(&mut buf);
     if got == 0 || !buf[0].is_ascii_digit() {
@@ -365,14 +372,8 @@ fn other() -> ! {
     let close = ctl(n, b"close");
     let data = read_raw(n, b"data");
     let listen = read_raw(n, b"listen");
-    sleep_ms(ms);
-    let (held, low) = loop {
-        let (held, low) = look(n);
-        if held == Some(n) || ulib::monotonic_us() - began >= until * 1000 {
-            break (held, low);
-        }
-        sleep_ms(500);
-    };
+    sleep_in_ticks(ms);
+    let (held, low) = look(n);
 
     // The pipe's end: `hold` is exiting.
     while recv(&mut buf) != 0 {}
@@ -449,7 +450,7 @@ fn other() -> ! {
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> [until] | dialprobe share  (a probe for make test-net-dial)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share  (a probe for make test-net-dial)\r\n");
     let mut mode = [0u8; 8];
     let ml = arg(1, &mut mode).unwrap_or(0);
     if argc() == 4 && &mode[..ml] == b"accept" {
@@ -458,7 +459,7 @@ pub extern "C" fn _start() -> ! {
     if (argc() == 3 || argc() == 4) && &mode[..ml] == b"hold" {
         hold();
     }
-    if (argc() == 3 || argc() == 4) && &mode[..ml] == b"other" {
+    if argc() == 3 && &mode[..ml] == b"other" {
         other();
     }
     if argc() == 2 && &mode[..ml] == b"share" {

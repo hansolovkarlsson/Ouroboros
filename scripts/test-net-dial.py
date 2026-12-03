@@ -80,10 +80,11 @@ The checks:
    19 s on, past the 12 s idle reap (netd's ticks, which run behind the
    wall clock), does not get N while `hold` lives, and gets it back once
    `hold` is gone. Before, the idle reap handed a silent client's number to
-   the next clone. (a') `hold 45000 | other 19000 40000`, N never
-   connected: empty, it is freed by the idle reap while `hold` lives, and a
-   clone between 19 s and 40 s on gets it (looked at every 500 ms: on a
-   loaded host 19 s of wall time was under netd's 600 ticks) (the second review of #509: kept, two sleeping programs
+   the next clone. (a') `hold 22000 | other 19000`, N never connected:
+   empty, it is freed by the idle reap while `hold` lives, and the clone
+   19 s on gets it. Both probes sleep their ms in the kernel's ticks as
+   well as wall time: on a loaded host 19 s, and once 40 s, of wall time
+   came under netd's 600-tick idle period (the second review of #509: kept, two sleeping programs
    held the table). (b) `hold 1500 | other 0`: N is back within
    `BACK_MS` of `hold`'s end, where the idle reap took 12 s. (c) `hold 1500
    9300 | other 0`, N listening: N is back. A dead listener held its slot
@@ -524,10 +525,7 @@ def main():
                 # script answers `hold`'s connect on, sending bytes and a FIN.
                 owner_cases = (
                     (f"dialprobe hold 22000 10.0.2.2!{SILENT_PORT} | dialprobe other 19000", "a silent client's", SILENT_PORT),
-                    # Looked at again until 40 s while `hold` lives to 45 s:
-                    # on a loaded host 19 s of wall time was under netd's 600
-                    # ticks (the fourth review's rig run of #509).
-                    ("dialprobe hold 45000 | dialprobe other 19000 40000", "an empty held", None),
+                    ("dialprobe hold 22000 | dialprobe other 19000", "an empty held", None),
                     ("dialprobe hold 1500 | dialprobe other 0", "an exited client's", None),
                     ("dialprobe hold 1500 9300 | dialprobe other 0", "an exited listener's", None),
                 )
@@ -550,7 +548,7 @@ def main():
                             if fin:
                                 wire.send(segment(guest_mac, guest_ip, peer, gport, PEER_ISN + 2 + len(unread), tcp_of(fin)[3] + 1, ACK))
                         check(t is not None and t[2] == peer, f"{whose} connect reaches the peer's port {peer}")
-                    ended = g.wait_for("# ", timeout=90)
+                    ended = g.wait_for("# ", timeout=180)
                     out = g.transcript()[before:]
                     h = re.search(r"dialprobe: holding (\d)", out)
                     m = re.search(r"dialprobe: other (\S) status (\S+) ctl (\S+) data (\S+) listen (\S+) held (\S+) back (\S+) (\d+)", out)
@@ -569,7 +567,7 @@ def main():
                     elif "19000" in command and peer is not None:
                         check(held.isdigit() and held != n, f"{whose} slot {n}, bytes unread, is not cloned again 19 s on, past the idle reap, while it lives, and a clone then gets another slot (got {held})")
                     elif "19000" in command:
-                        check(held == n, f"{whose} slot {n}, never connected, is freed by the idle reap while its owner lives, and cloned again between 19 s and 40 s on (got {held})")
+                        check(held == n, f"{whose} slot {n}, never connected, is freed by the idle reap while its owner lives, and cloned again 19 s on (got {held})")
                     if back == "busy":
                         # `other` used its own share on slots below N that
                         # freed in the wait, and could not reach N.
