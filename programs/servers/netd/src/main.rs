@@ -1740,6 +1740,17 @@ fn handle_client(packed_mac: u64, buf: &[u8], len: usize, dials: &mut [Option<Di
                 if let Some(i) = clone_slot {
                     dials[i] = None;
                 }
+                // Nor the connection a `listen` read handed out: pending
+                // again, the next `listen` hands it out, or the idle reap
+                // takes it. Left handed out, its live owner held it unread
+                // and nobody would read or close it (the third review of
+                // #509).
+                if path.starts_with(b"/tcp/") && path.ends_with(b"/listen") && dlen > 0 && r[8].is_ascii_digit() {
+                    let m = (r[8] - b'0') as usize;
+                    if let Some(c) = dials.get_mut(m).and_then(|c| c.as_mut()).filter(|c| c.parent != DIAL_NO_PARENT) {
+                        c.pending = true;
+                    }
+                }
             }
         }
         // Unknown op (including the supervisor's health-ping): any reply acks
@@ -6703,7 +6714,7 @@ fn dial_file_op(
         }
         // A task holding its share is refused before the table is looked
         // at, as out of room for now: so no one program takes every slot.
-        let holding = dials.iter().flatten().filter(|c| dialslots::counts_against(c.owner, caller, c.released, c.pending)).count();
+        let holding = dials.iter().flatten().filter(|c| dialslots::counts_against(c.owner, caller, c.released, c.parent != DIAL_NO_PARENT)).count();
         if !dialslots::may_clone(caller, holding) {
             return (syscall_abi::FS_ERR_BUSY, 0);
         }

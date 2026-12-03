@@ -179,9 +179,11 @@ pub const CLONES_PER_TASK: usize = 2;
 
 /// Whether a slot counts against `caller`'s clones: its own, not yet
 /// released by a `close` (a released slot is only finishing its FIN), and
-/// not an accepted connection `listen` has yet to hand out.
-pub fn counts_against(owner: Owner, caller: Owner, released: bool, pending: bool) -> bool {
-    owner == caller && !released && !pending
+/// cloned, not `accepted` on a listener, handed out by `listen` or not. A
+/// handed-out accept counted, so a `serve` that took one connection could
+/// not clone to dial out (the third review of #509).
+pub fn counts_against(owner: Owner, caller: Owner, released: bool, accepted: bool) -> bool {
+    owner == caller && !released && !accepted
 }
 
 /// Whether `caller`, holding `holding` slots that count against it, may
@@ -735,7 +737,8 @@ mod tests {
         assert!(!may_clone(me, CLONES_PER_TASK + 1));
         // The export is not limited by the count.
         assert!(may_clone(Owner::Export, CLONES_PER_TASK));
-        // Only its own, live, handed-out slots count.
+        // Only its own unreleased clones count; an accept, handed out by
+        // `listen` or not, does not.
         assert!(counts_against(me, me, false, false));
         assert!(!counts_against(Owner::Task(OLD + 1), me, false, false));
         assert!(!counts_against(Owner::Export, me, false, false));

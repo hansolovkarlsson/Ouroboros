@@ -427,6 +427,10 @@ def main():
                       f"a client that sends its request and FIN before `listen` is read is handed out, request whole"
                       + ("" if listening and early else " (no SYN-ACK)" if listening else " (never listening)")
                       + ("" if handed else f" (it said: {said(out)})"))
+                beside = re.search(r"dialprobe: clone beside it (\S+)", out)
+                check(beside is not None and beside.group(1).isdigit(),
+                      "a task holding a listener and a connection `listen` handed out still clones: an accept is not a clone"
+                      + (f" (got {beside.group(1)})" if beside else f" (it said: {said(out)})"))
                 rehanded = re.search(r"dialprobe: again (\d) (\S*)", out)
                 check(again is not None and rehanded is not None and rehanded.group(2) == AGAIN_REQUEST.decode().strip(),
                       f"the client reconnecting from that port while its first connection is held Closed is accepted and handed out"
@@ -545,7 +549,7 @@ def main():
                     ended = g.wait_for("# ", timeout=60)
                     out = g.transcript()[before:]
                     h = re.search(r"dialprobe: holding (\d)", out)
-                    m = re.search(r"dialprobe: other (\S) status (\S+) ctl (\S+) data (\S+) listen (\S+) held (\S) back (\S+) (\d+)", out)
+                    m = re.search(r"dialprobe: other (\S) status (\S+) ctl (\S+) data (\S+) listen (\S+) held (\S+) back (\S+) (\d+)", out)
                     if not (ended and h and m):
                         check(False, f"`{command}` runs and both probes report (it said: {said(out)})")
                         continue
@@ -554,7 +558,11 @@ def main():
                     check(n == h.group(1) and all(r == "NOT_FOUND" for r in refusals),
                           f"{whose} slot {n}: another task's `status`, `close`, `data` and `listen` on it are not found"
                           f" (answered {' '.join(refusals)})")
-                    if "19000" in command and peer is not None:
+                    if "19000" in command and held == "low":
+                        # Every clone `other` could make took a slot below N,
+                        # freed in the wait: N's own state was not seen.
+                        unforced.append(f"{whose} slot {n}: the probe's clones 19 s on all took slots below it, so whether it was free was not seen")
+                    elif "19000" in command and peer is not None:
                         check(held.isdigit() and held != n, f"{whose} slot {n}, bytes unread, is not cloned again 19 s on, past the idle reap, while it lives, and a clone then gets another slot (got {held})")
                     elif "19000" in command:
                         check(held == n, f"{whose} slot {n}, never connected, is freed by the idle reap while its owner lives, and cloned again 19 s on (got {held})")

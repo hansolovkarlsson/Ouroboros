@@ -18,7 +18,9 @@
 //! `dialprobe: listening <N>`, sleep `<ms>`, and only then read `listen`, so
 //! a client can connect, send its request and close before the read. It
 //! prints `dialprobe: accepted <M> <request>`, or `dialprobe: accepted -`
-//! when `listen` hands out nothing. Before the third review of #504, netd
+//! when `listen` hands out nothing, then clones once more and prints
+//! `dialprobe: clone beside it <K>` (a slot, or the answer by name: an
+//! accept is not a clone, so this one is within its share). Before the third review of #504, netd
 //! freed such a connection on `Closed` with its request unread, and the read
 //! found nothing. Then it sleeps `<ms>` again holding M, which its client has
 //! closed, so a client can reconnect from M's port in that time, and reads
@@ -45,8 +47,9 @@
 //! 50 ms for up to 5 s until it gets N back, keeping each other slot it got
 //! until then and closing them all after.
 //! It prints `dialprobe: other N status <s> ctl <s> data <s> listen <s> held
-//! <M> back <K> <ms>`, `<s>` each answer (`NOT_FOUND` by name), M the clone
-//! made while `hold` lived, K the last clone (`busy` when its own share ran
+//! <M> back <K> <ms>`, `<s>` each answer (`NOT_FOUND` by name), M the
+//! clones made while `hold` lived (up to its share, stopping at N: N when
+//! met, `low` when all were below N, else the last), K the last clone (`busy` when its own share ran
 //! out first), and `<ms>` from the pipe's end
 //! to K. Before, any task could use and close any slot; a silent client's
 //! slot went to the next clone after 12 s; and a dead client's slot stayed
@@ -180,6 +183,27 @@ fn accept() -> ! {
     con_write(b"\r\n");
     ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + wait_ms * 1000);
     let m = handed(n, b"dialprobe: accepted ");
+    // Holding a listener and a connection `listen` handed out, it has cloned
+    // once: an accept is not a clone, so a second clone is its own (the
+    // third review of #509: counted, it was refused BUSY).
+    let mut nbuf = [0u8; 16];
+    let r = fs_read_file("/net/tcp/clone", &mut nbuf);
+    let mut line = [0u8; 48];
+    let mut w = 0usize;
+    for &b in b"dialprobe: clone beside it " {
+        line[w] = b;
+        w += 1;
+    }
+    if r < syscall_abi::FS_ERR_MIN && r > 0 && nbuf[0].is_ascii_digit() {
+        ctl(nbuf[0] - b'0', b"close");
+        line[w] = nbuf[0];
+        w += 1;
+    } else {
+        put_status(&mut line, &mut w, r);
+    }
+    line[w] = b'\r';
+    line[w + 1] = b'\n';
+    con_write(&line[..w + 2]);
     ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + wait_ms * 1000);
     let m2 = handed(n, b"dialprobe: again ");
     for k in [m, m2].into_iter().flatten() {
@@ -310,9 +334,27 @@ fn other() -> ! {
     // refused read wakes it first, and the clone comes after that pass.
     let _ = read_raw(n, b"status");
     sleep_ms(200);
-    let held = clone();
-    if let Some(m) = held {
-        ctl(m, b"close");
+    // A clone takes the lowest free slot, so one below N freed in the wait
+    // would hide N's own state: up to its share it clones on until it meets
+    // N, and says `low` when every slot it got was below N (the third
+    // review of #509).
+    let mut held = None;
+    let mut low = true;
+    let mut got = [None::<u8>; 4];
+    for g in got.iter_mut().take(dialslots::CLONES_PER_TASK) {
+        *g = clone();
+        let Some(k) = *g else {
+            break;
+        };
+        held = Some(k);
+        low &= k < n;
+        if k == n {
+            break;
+        }
+    }
+    let low = low && held.is_some() && held != Some(n);
+    for k in got.iter().flatten() {
+        ctl(*k, b"close");
     }
     // The pipe's end: `hold` is exiting.
     while recv(&mut buf) != 0 {}
@@ -368,7 +410,11 @@ fn other() -> ! {
     put(&mut out, &mut w, b" listen ");
     put_status(&mut out, &mut w, listen);
     put(&mut out, &mut w, b" held ");
-    put_slot(&mut out, &mut w, held);
+    if low {
+        put(&mut out, &mut w, b"low");
+    } else {
+        put_slot(&mut out, &mut w, held);
+    }
     put(&mut out, &mut w, b" back ");
     if busy {
         put(&mut out, &mut w, b"busy");
