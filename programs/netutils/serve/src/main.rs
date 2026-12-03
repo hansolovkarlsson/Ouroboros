@@ -112,8 +112,14 @@ pub extern "C" fn _start() -> ! {
         None => fail(b"serve: path too long\r\n", target),
     };
     let mut nbuf = [0u8; 16];
-    let Some(nlen) = read_file(clone_path, &mut nbuf) else {
-        fail(b"serve: clone failed (is <base>/tcp mounted? mount -n /net)\r\n", target);
+    // netd's two refusals of a clone are told apart from a missing mount:
+    // BUSY is this program's own share of slots, DISK_FULL the table (the
+    // sixth review of #509).
+    let nlen = match fs_read_file(clone_path, &mut nbuf) {
+        syscall_abi::FS_ERR_BUSY => fail(b"serve: clone refused: this program holds its share of connections\r\n", target),
+        syscall_abi::FS_ERR_DISK_FULL => fail(b"serve: clone refused: every connection is in use\r\n", target),
+        r if r >= syscall_abi::FS_ERR_MIN => fail(b"serve: clone failed (is <base>/tcp mounted? mount -n /net)\r\n", target),
+        r => (r as usize).min(nbuf.len()),
     };
     if nlen == 0 || !nbuf[0].is_ascii_digit() {
         fail(b"serve: clone gave no connection\r\n", target);
