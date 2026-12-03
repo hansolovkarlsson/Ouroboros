@@ -27,8 +27,13 @@
 //!   client, a slot's number went to the next `clone` while the first client
 //!   still held it (the second review of #504). An empty one goes anyway:
 //!   kept, two sleeping programs held the whole table (the second review of
-//!   #509), and the owner keeps its old task from reaching the number's
+//!   #509), and the owner keeps another task from reaching the number's
 //!   next one.
+//! - **Past [`HELD_IDLE_TICKS`] of quiet any slot goes**, held or not, empty
+//!   or not, a listener alone excepted: the backstop under a held slot with
+//!   bytes unread, five minutes (the fourth review of #509). Quiet means no
+//!   `data` read or write by the client and no segment from the peer, so a
+//!   slot either keeps busy is not bounded by it (`docs/ROADMAP.md`).
 //! - **A `Closed` slot is freed when nothing is owed on it**, which depends on
 //!   the table ([`Reap`]). Where netd is the only user, once its receive buffer
 //!   is read. Where a client holds the number, once that client has written
@@ -176,7 +181,8 @@ pub fn may_use(owner: Owner, caller: Owner) -> bool {
 /// until it exited (the review of #509). A listener's accepted connections
 /// are not clones and are not counted here, so a `serve` can still fill the
 /// table with them; what bounds those is the reap, [`empty`] slots at the
-/// idle period and every other at [`HELD_IDLE_TICKS`].
+/// idle period and every other at [`HELD_IDLE_TICKS`] of quiet, which a
+/// `serve` that keeps them busy never reaches.
 pub const CLONES_PER_TASK: usize = 2;
 
 /// Whether a slot counts against `caller`'s clones: its own, not yet
@@ -286,7 +292,10 @@ pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
 /// program could keep a slot as long as it lived by letting a peer it
 /// controls leave a byte unread, and with a `serve`'s accepts, which count
 /// against no clone limit, take the whole table alone (the fourth review of
-/// #509). The cost: a client stalled longer than this, a `dial ... | more`
+/// #509). It counts quiet only: a client's `data` read, even one that gets
+/// nothing, and a peer's segment each reset the clock, so a program that
+/// polls its slots, or whose peers send keepalives, still keeps them while
+/// it lives (the fifth review, `docs/ROADMAP.md`). The cost: a client stalled longer than this, a `dial ... | more`
 /// left on a key, loses the rest of its answer. Longer than any table's own
 /// idle period, which netd checks.
 pub const HELD_IDLE_TICKS: u64 = 15_000;
@@ -296,8 +305,10 @@ pub const HELD_IDLE_TICKS: u64 = 15_000;
 /// idle reap frees it: two sleeping programs that each cloned their share
 /// held the whole table until they exited (the second review of #509). Its
 /// task loses nothing, and since the owner its next `ctl`, `data` or
-/// `status` on the number is not found, so it cannot reach whoever clones
-/// the number next.
+/// `status` on the number is not found when another task clones the number
+/// next. When its own task clones again and is given the same number, the
+/// old handle reaches the new connection (`docs/ROADMAP.md`, a program's
+/// late `close`).
 pub fn empty(life: &Life) -> bool {
     life.state == State::Idle || (life.state == State::Closed && life.drained)
 }

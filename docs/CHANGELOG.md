@@ -37,7 +37,7 @@ reached. The idle reap no longer frees a slot a live task holds. A client
 stale across a `netd` restart no longer reaches the new owner of its old
 number either. Slots cloned through the export stay unowned and keep the
 idle reap: the export's callers are told apart by nothing yet. The rules
-are `dialslots`' (25 host tests; nine mutations, each caught), and `make
+are `dialslots`' (26 host tests; ten mutations, each caught), and `make
 test-net-dial` checks the owner cases on a boot with `dialprobe hold |
 dialprobe other`.
 Then, from the review of #509: a dead `serve`'s listener is closed before
@@ -75,7 +75,11 @@ with a byte unread, a `serve`'s accepts included, no longer stays for its
 program's life. A client stalled longer loses the rest of its answer, the
 cost Hans chose. The rig's probes sleep in the kernel's ticks as well as
 wall time: on a loaded host even 40 s of wall time came under netd's
-600-tick idle period.
+600-tick idle period. The fifth review: a `data` write to a slot the idle
+reap closed under a live client is refused too (`dialslots::may_write`:
+its bytes went out after the FIN), and the backstop is documented as
+counting quiet only, so a `serve` that keeps its accepts busy still holds
+the table (`docs/ROADMAP.md`).
 
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 

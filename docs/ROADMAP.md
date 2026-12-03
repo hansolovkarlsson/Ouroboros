@@ -5250,6 +5250,18 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   as long as it runs, two programs the whole table. A bound wants a choice:
   a longer idle period for an unread held slot, or a larger table
   (`MAX_DIAL` is 3). Raised by the third review of #509, 2026-12-02.
+- **A `serve` that keeps its accepts busy still holds the table.** The
+  five-minute backstop (`dialslots::HELD_IDLE_TICKS`) counts quiet only:
+  every `data` read, even one that gets nothing, and every segment from the
+  peer reset a slot's clock. Accepted connections count against no clone
+  limit, so one `serve` whose peers keep connections open with keepalives,
+  or which polls them, holds all three slots while it lives, and every
+  other clone is refused `DISK_FULL`. Closing it wants a choice: count a
+  handed-out accept against its task (the third review of #509 found that
+  refused a `serve` a clone to dial out), reset the clock only when bytes
+  move (a client polling for a slow answer would then lose it at five
+  minutes), or a larger table. Raised by the fifth review of #509,
+  2026-12-02.
 - **A program's late `close` can reach its own next clone of a number.**
   An empty held slot (2026-12-02) is freed without its client's `close`,
   so a program holding it can clone again, be given the same number, and
