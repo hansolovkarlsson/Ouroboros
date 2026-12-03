@@ -5236,6 +5236,27 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   clone limit (`dialslots::CLONES_PER_TASK`, 2026-12-02) does not reach
   the export either: its callers are one owner, and their slots are still
   reaped idle, so they cannot hold one past 12 s of quiet.
+- **A live program still holds a slot whose peer left bytes unread.** The
+  idle reap frees a held slot only when it is empty (2026-12-02), so a slot
+  `Closed` with bytes unread stays while its program lives: what keeps a
+  waiting `dial ... | more`'s answer. A program that connects to peers it
+  controls, each sending a byte and a FIN, and sleeps can so hold slots for
+  as long as it runs, two programs the whole table. A bound wants a choice:
+  a longer idle period for an unread held slot, or a larger table
+  (`MAX_DIAL` is 3). Raised by the third review of #509, 2026-12-02.
+- **A program's late `close` can reach its own next clone of a number.**
+  An empty held slot (2026-12-02) is freed without its client's `close`,
+  so a program holding it can clone again, be given the same number, and
+  then send the first connection's `close` to the new one: the #504
+  late-close defect, within one program. Another program's is refused (the
+  owner). A sequential client closes before it clones again, so it needs a
+  program that holds one slot past 12 s and clones another meanwhile.
+  Closing it wants the number to carry a generation the client echoes.
+  Raised by the third review of #509, 2026-12-02.
+- **A stale `listen`'s connection put back as pending is traced, not run.**
+  netd sets the connection a `listen` read handed out pending again when
+  the read's reply goes stale (2026-12-02); no rig cuts a `listen` call
+  short (`test-call-interrupt` cuts a clone's).
 - ~~**A listener's accepted connections count against nothing.**~~ **Fixed
   2026-12-02**: an accepted connection `listen` has not handed out is held
   by no task (`dialslots::held`), so the idle reap frees it as it did before

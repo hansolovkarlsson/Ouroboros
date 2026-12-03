@@ -60,6 +60,13 @@ table. The owner keeps its old task from reaching the number's next one,
 and a slot with bytes unread stays its owner's. The rig's silent client is
 now a real connection with bytes unread, and a new case checks an empty
 one freed while its owner lives (each case failed by its own mutation).
+The third review: an accept is not a clone, handed out or not (counted, a
+`serve` that took one connection was refused a clone to dial out; checked
+by `dialprobe accept`, which a netd counting it failed), and a `listen`
+read whose reply went stale puts the connection it handed out back as
+pending (traced, not run). Not closed: a sleeping program can still hold
+a slot whose peer left bytes unread, and a program's own late `close` can
+reach its next clone of a number the idle reap freed (`docs/ROADMAP.md`).
 
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 
