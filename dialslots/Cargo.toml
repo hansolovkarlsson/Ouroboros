@@ -1,0 +1,18 @@
+[package]
+name = "dialslots"
+version = "0.1.0"
+edition = "2021"
+
+# Pure, no_std, no I/O, no syscalls, no heap: when netd's TCP client slots
+# (the `/net/tcp` connections, the remote-mount slots and the held sessions)
+# are freed, and what a closed slot does with a segment. netd is the one
+# caller; the crate exists because four review rounds of #504 each found a
+# defect in the round before's repair to these rules, and a driven boot
+# reaches only some of their states. Here a test walks every one.
+#
+# Host-testable: cargo test -p dialslots --target aarch64-apple-darwin, or
+# `make test`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

@@ -7,6 +7,21 @@ what broke, how it was diagnosed), see the debugging postmortems under `docs/pos
 here actually works today, see [`architecture.md`](architecture.md) and
 [`processes.md`](processes.md).
 
+## Unreleased
+
+**Not yet released.** Changes since v0.26.0, drafted as they land.
+
+**netd's TCP client slot rules are a crate of their own, tested on the host
+(2026-11-30, #508).** When a slot of the `/net/tcp` table, the remote-mount table
+or the held sessions is freed, what a closed slot does with a segment, what
+a client's `close` does, and when `connect` or `announce` may be written,
+are now the `dialslots` crate, moved out of `netd` with no change in
+behaviour. Reviews two to five of #504 each found a defect in the previous
+round's repair to exactly these lines, and `make test-net-dial` reaches
+only some of their states. `make test` runs the crate's 18 tests, which
+walk every state with every flag; eleven mutations, one for each rule,
+each turned a named test red.
+
 ## v0.26.0: the Pi 4 on the network (2026-11-30)
 
 Seventy-five pull requests over two weeks, 2026-11-09 to 2026-11-23, #432

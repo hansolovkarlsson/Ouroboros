@@ -33,6 +33,9 @@ mod held;
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+// A slot's state and the rules for when it is freed live in `dialslots`,
+// host-tested; `DialState` is the name this file has always used for it.
+use dialslots::{seq_gt, OnClose, OnSegment, Reap, State as DialState};
 
 /// The configuration with no `/etc/net`: QEMU user networking's, with our
 /// IPv4 derived from the NIC's MAC (cluster Phase 1d) so two guests on a
@@ -3993,32 +3996,6 @@ type RemoteConn = Wire<REMOTE_SBUF, REMOTE_RBUF, 0, 0>;
 /// table carries.
 type SessionConn = Wire<SESSION_SBUF, REMOTE_RBUF, REMOTE_NP_MAX, 1>;
 
-#[derive(Clone, Copy, PartialEq)]
-enum DialState {
-    /// Slot is unallocated.
-    Free,
-    /// Allocated by a `clone` read, not yet connected (no `connect` ctl yet).
-    Idle,
-    /// `connect` issued; the SYN is being (re)sent and the SYN-ACK awaited
-    /// (active open - dial-out).
-    Connecting,
-    /// `announce <port>` issued (dial-in): this slot is a passive **listener**,
-    /// accepting inbound connections on `announce_port`. It has no peer of its
-    /// own; each accepted connection is a *separate* slot (see `dial_accept`).
-    Listening,
-    /// A passively-accepted inbound connection: we received a SYN on a listener's
-    /// port, sent the SYN-ACK, and await the peer's final ACK (passive open).
-    Accepting,
-    /// Handshake complete; data flows.
-    Established,
-    /// `close` issued (or the peer FIN'd); our FIN is being sent / we're
-    /// draining. Buffered receive data is still readable until drained.
-    Closing,
-    /// Fully closed (peer refused, reset, or clean teardown done). A final
-    /// `status` read reports this; the slot is freed on the next `clone`/GC.
-    Closed,
-}
-
 /// One client TCP connection: a dial-out addressed by its slot index N in the
 /// path `/net/tcp/N/...` (a [`DialConn`]), a remote-mount request parked on
 /// its own connection (a [`RemoteConn`]), or a held session a remote fid's
@@ -4082,8 +4059,9 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize> {
     /// exception: it frees a slot its client still holds, a client silent for
     /// `DIAL_IDLE_TICKS` (12 s), and the slot's next owner can then meet that
     /// client's late `data` and `close`. Closing it needs an owner check on
-    /// every slot (docs/ROADMAP.md). Never set on the remote and session
-    /// tables, which reap under [`Reap::WhenClosed`].
+    /// every slot (docs/ROADMAP.md). On the remote and session tables it is
+    /// set only by the idle reap's `Close`, and read by nothing: they reap
+    /// under [`Reap::WhenClosed`], which ignores it.
     released: bool,
     /// A remote slot's parked request (`None` on every dial, and on a remote
     /// slot once its reply has gone out or its caller has been given up on).
@@ -4926,12 +4904,6 @@ fn find_conn(conns: &[Option<TcpConn>; MAX_CONNS], seg: &TcpIn) -> Option<usize>
 /// Index of a free connection slot, if any.
 fn free_slot(conns: &[Option<TcpConn>; MAX_CONNS]) -> Option<usize> {
     conns.iter().position(|c| c.is_none())
-}
-
-/// Wrapping "is `a` sequence-after `b`" - handles the u32 sequence-number
-/// wraparound the raw `>` can't.
-fn seq_gt(a: u32, b: u32) -> bool {
-    (a.wrapping_sub(b) as i32) > 0
 }
 
 /// Rewind the send cursor to sequence `seq` (for a fast retransmit), so the
@@ -6731,7 +6703,7 @@ fn dial_file_op(
         // closed stays allocated until its client writes `close`
         // (`Reap::WhenReleased`), and a second `connect` on it would reuse the
         // failed attempt's ISN, buffers and flags (the second review of #504).
-        let idle = dials[n].as_ref().is_some_and(|c| c.state == DialState::Idle);
+        let idle = dials[n].as_ref().is_some_and(|c| dialslots::may_open(c.state));
         if (data_in.starts_with(b"connect ") || data_in.starts_with(b"announce ")) && !idle {
             return (syscall_abi::FS_ERROR, 0);
         }
@@ -6791,21 +6763,13 @@ fn dial_file_op(
                 }
             }
             let c = dials[n].as_mut().unwrap();
-            if c.state == DialState::Established || c.state == DialState::Closing {
-                // Its FIN still to send: the pump frees it once Closed. A
-                // Closing slot (the idle reap's, or a second `close`) is
-                // left to finish, not freed with its FIN unsent (the fourth
-                // review of #504).
-                c.released = true;
-                c.state = DialState::Closing;
-                c.last_activity = now();
-            } else {
-                // Nothing left to send: free it here, so the client's next
-                // clone can have it whatever order the loop's steps run in.
-                // Waiting for the pump made `dialprobe`'s third clone depend
-                // on the pump running between two client calls (the second
-                // review of #504).
-                dials[n] = None;
+            match dialslots::on_close(c.state) {
+                OnClose::Finish => {
+                    c.released = true;
+                    c.state = DialState::Closing;
+                    c.last_activity = now();
+                }
+                OnClose::FreeNow => dials[n] = None,
             }
             return (0, 0);
         }
@@ -6833,17 +6797,7 @@ fn dial_file_op(
     }
 
     if leaf == b"status" && is_read {
-        let c = dials[n].as_ref().unwrap();
-        let s: &[u8] = match c.state {
-            DialState::Free => b"Free\n",
-            DialState::Idle => b"Idle\n",
-            DialState::Connecting => b"Connecting\n",
-            DialState::Listening => b"Listening\n",
-            DialState::Accepting => b"Accepting\n",
-            DialState::Established => b"Established\n",
-            DialState::Closing => b"Closing\n",
-            DialState::Closed => b"Closed\n",
-        };
+        let s = dials[n].as_ref().unwrap().state.status_line();
         let m = s.len().min(want).min(out.len());
         out[..m].copy_from_slice(&s[..m]);
         return (s.len() as u64, m);
@@ -6874,23 +6828,6 @@ fn dial_file_op(
     }
 
     (syscall_abi::FS_ERR_NOT_FOUND, 0)
-}
-
-/// When [`pump_dials`] frees a `Closed` slot. A parameter of the pump, not a
-/// default, so each table states which it is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reap {
-    /// Once its receive buffer is drained: the remote and session tables,
-    /// whose only user is netd itself.
-    WhenClosed,
-    /// Once its client has written `close` (`Wire::released`), or, when no
-    /// client holds its number yet (an accepted connection `listen` has not
-    /// handed out, `Wire::pending`), once its buffer is empty: the `/net/tcp` table, whose
-    /// slots a client holds by number. Freed on `Closed` alone, a slot could
-    /// be cloned by the next client before the first wrote its `close`, which
-    /// then shut the new connection, since netd has no owner to check a slot
-    /// against (the review of #504).
-    WhenReleased,
 }
 
 /// Event-loop step: drive every active dial connection - (re)send its SYN while
@@ -6990,58 +6927,25 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
                 }
                 _ => {}
             }
-            // Reap a slot only once it's Closed AND its receive buffer is drained
-            // (so the client can still read the last bytes; under
-            // `Reap::WhenReleased`, once its client has closed it), or after a long idle -
-            // but never idle-reap a Listening slot (a listener has no traffic of
-            // its own yet must persist until an explicit close).
-            // A slot with a request still parked belongs to `service_remotes`,
-            // not the pump: it must answer the blocked caller (with the frame,
-            // or NO_FS on a dead/timed-out peer) BEFORE the slot is freed. The
-            // pump reaping a dead parked slot here - which it did until
-            // 2026-09-21, because REMOTE_DEADLINE_TICKS sits ABOVE the SYN/data
-            // retransmit budget, so `Connecting` reached its retry cap and was
-            // set Closed + reaped in ONE pump pass, destroying the `Parked`
-            // record before `service_remotes` saw `Closed` - left the caller
-            // blocked in its MSG_CALL forever (review of #149). `service_remotes`
-            // sees the Closed state and replies NO_FS, clears `parked`, and the
-            // next pump pass reaps the now-unparked slot. Dials never set
-            // `parked`, so this changes nothing for them.
-            let idle = c.state != DialState::Listening
-                && t.saturating_sub(c.last_activity) > idle_ticks;
-            // An idle slot that is still OPEN is closed politely rather than
-            // dropped: the deleted `reap_client_sessions` sent a FIN before
-            // freeing a held session, and dropping it silently would leave the
-            // far export holding the connection and its fids until its own
-            // reap (review of #152). Closing, not Closed: the next pass's
-            // Closing arm sends the FIN, then this reaps the slot.
-            let was_open = c.state == DialState::Established;
-            if idle && c.parked.is_none() && was_open {
-                c.state = DialState::Closing;
-                // The reap has decided to free it, so it is released: waiting
-                // at `Closed` for a `close` from a client that has gone quiet
-                // would hold the slot a second idle period (the fifth review
-                // of #504).
-                c.released = true;
-            }
-            // `was_open`, not the state after the line above: reaping on the
-            // same pass that sets Closing would free the slot before the
-            // Closing arm ever sends the FIN. One extra pass, then it reaps.
-            // Under `WhenReleased` the client's `close` frees the slot, read
-            // or not: it has said it wants nothing more. Without the `close`,
-            // only the idle reap frees it, the backstop for a client that died.
-            let done = match when {
-                Reap::WhenClosed => c.rlen == 0,
-                // A connection `listen` has not handed out has no client to
-                // close it, so it goes once it has nothing left to hand: its
-                // buffer read, or empty. Freed on `Closed` alone, a client that
-                // sent its request and FIN before the `listen` read was lost
-                // with the request (the third review of #504).
-                Reap::WhenReleased => c.released || (c.pending && c.rlen == 0),
+            // When the slot goes is `dialslots::reap`'s, host-tested; its module
+            // doc has the rules and the reviews that made them.
+            let life = dialslots::Life {
+                state: c.state,
+                released: c.released,
+                pending: c.pending,
+                drained: c.rlen == 0,
+                parked: c.parked.is_some(),
+                last_activity: c.last_activity,
             };
-            c.parked.is_none()
-                && ((c.state == DialState::Closed && done)
-                    || (idle && !was_open))
+            match dialslots::reap(&life, t, idle_ticks, when) {
+                dialslots::Verdict::Keep => false,
+                dialslots::Verdict::Close => {
+                    c.state = DialState::Closing;
+                    c.released = true;
+                    false
+                }
+                dialslots::Verdict::Free => true,
+            }
         };
         if reap {
             dials[i] = None;
@@ -7060,7 +6964,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
     let mut closed_match = false;
     for i in 0..dials.len() {
         let (peer, pport, sport) = match dials[i].as_ref() {
-            Some(c) if c.state != DialState::Free && c.state != DialState::Idle => (c.peer_ip, c.peer_port, c.src_port),
+            Some(c) if c.state.has_peer() => (c.peer_ip, c.peer_port, c.src_port),
             _ => continue,
         };
         let Some(s) = parse_tcp(frame, &peer, pport, sport) else {
@@ -7080,8 +6984,8 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
         // was accepted as a connection with no client behind it (the fifth
         // review of #504).
         if c.state == DialState::Closed {
-            let fresh = s.flags & TCP_SYN != 0 && s.flags & TCP_ACK == 0 && !seq_gt(c.rcv_nxt, s.seq);
-            closed_match |= !fresh;
+            let seg = dialslots::Segment { syn: s.flags & TCP_SYN != 0, ack: s.flags & TCP_ACK != 0, seq: s.seq };
+            closed_match |= dialslots::on_closed_segment(c.rcv_nxt, seg) == OnSegment::Take;
             continue;
         }
         c.last_activity = t;

@@ -3134,7 +3134,7 @@ test-batch-refused: image image-exfat
 # Native target, not the workspace default (aarch64-unknown-uefi), which cannot
 # run a test binary.
 HOST_TARGET := $(shell rustc -vV | sed -n 's/^host: //p')
-PURE_CRATES := accounts regex ed25519 clusterkeys heldkeys ninep-abi keyseq parttable amlscan genet netconf netaddr
+PURE_CRATES := accounts regex ed25519 clusterkeys heldkeys dialslots ninep-abi keyseq parttable amlscan genet netconf netaddr
 # What `make test` lints beside PURE_CRATES: the kernel's package, and every
 # other workspace member for USER_TARGET. LINT_CRATES_PY prints those members
 # from cargo metadata (its first argument is the kernel's package, the rest the

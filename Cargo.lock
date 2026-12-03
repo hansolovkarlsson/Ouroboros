@@ -161,6 +161,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialslots"
+version = "0.1.0"
+
+[[package]]
 name = "dirprobe"
 version = "0.1.0"
 dependencies = [
@@ -360,6 +364,7 @@ version = "0.1.0"
 dependencies = [
  "accounts",
  "clusterkeys",
+ "dialslots",
  "ed25519",
  "heldkeys",
  "netaddr",
