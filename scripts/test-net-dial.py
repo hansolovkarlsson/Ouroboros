@@ -98,7 +98,10 @@ The checks:
    and before this one program could clone all three and keep them. Its
    first read of `clone` has no room for the number and is refused
    `FS_ERROR`, taking no slot: allocated, it counted against the share and
-   the task cloned one slot, not two (the sixth review of #509).
+   the task cloned one slot, not two (the sixth review of #509). Its
+   second, at offset 2 with room for the number, answers 0, end of file,
+   and takes no slot: before 2026-12-04 netd ignored a clone read's
+   offset, so `cat` cloned on every read.
 11. No server called wedged or restarted, and no fault line in QEMU's
    trace.
 

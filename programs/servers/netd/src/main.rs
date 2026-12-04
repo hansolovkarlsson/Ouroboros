@@ -1737,7 +1737,9 @@ fn handle_client(packed_mac: u64, buf: &[u8], len: usize, dials: &mut [Option<Di
             // or dead) never learned the connection a clone made, so nobody
             // will close it: freed here, as fsd frees an unheard open's fid.
             if reply(call, &r[..8 + dlen]) == syscall_abi::REPLY_STALE && status < syscall_abi::FS_ERR_MIN {
-                if let Some(i) = clone_slot {
+                // Only a read that got its number allocated one: a read
+                // past the number's start answers end of file and took none.
+                if let Some(i) = clone_slot.filter(|_| dlen > 0) {
                     dials[i] = None;
                 }
                 // Nor the connection a `listen` read handed out: pending
@@ -6686,7 +6688,8 @@ fn dial_path(sub: &[u8]) -> Option<(usize, &[u8])> {
 /// The `/net/tcp` file model (Plan 9 connection files, handle-in-path). `sub` is
 /// the path after `/tcp`. Pure state mutation - the event loop (`pump_dials` /
 /// `dial_on_segment`) does the actual TCP. `data_in` is a write's payload;
-/// `start` a listing's first entry (`NP_READDIR`'s a2). `caller` is who asks:
+/// `start` a listing's first entry (`NP_READDIR`'s a2) or a read's offset (a
+/// clone read past 0 is at end of file and allocates nothing). `caller` is who asks:
 /// a clone's slot is its, and a slot anyone else names is not found
 /// (`dialslots::may_use`).
 // One over clippy's argument limit since `start` (2026-10-16): the state it

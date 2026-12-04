@@ -317,7 +317,8 @@ fn share() -> ! {
     for n in got[1..].iter().chain([&then]).flatten() {
         ctl(*n, b"close");
     }
-    let mut out = [0u8; 96];
+    // Room for every field at its widest, five statuses of 20 digits.
+    let mut out = [0u8; 160];
     let mut w = 0usize;
     let put = |out: &mut [u8], w: &mut usize, bytes: &[u8]| {
         out[*w..*w + bytes.len()].copy_from_slice(bytes);
