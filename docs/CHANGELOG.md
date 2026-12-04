@@ -11,6 +11,16 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**`cat /net/tcp/clone` takes one slot, not one a read (2026-12-04).**
+`cat` reads with a rising offset until a read answers 0. netd ignored a
+clone read's offset, so the second read cloned a second slot and the third
+was refused as the task's share. A clone read with `NP_READ` or
+`NP_READ_AT` past offset 0 now answers 0, end of file, and allocates
+nothing; `NP_READ_FILE` has no offset and clones as before. `dialprobe
+share` reads at offset 2 first, and `make test-net-dial` requires 0
+(controlled: netd without the check answered 2 and failed it, and the share
+check with it, the stray slot counting against the share).
+
 **netd's TCP client slot rules are a crate of their own, tested on the host
 (2026-11-30, #508).** When a slot of the `/net/tcp` table, the remote-mount table
 or the held sessions is freed, what a closed slot does with a segment, what

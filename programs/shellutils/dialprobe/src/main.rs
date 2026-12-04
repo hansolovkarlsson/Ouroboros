@@ -31,9 +31,11 @@
 //! `dialprobe share`: how many slots one task may clone (since 2026-12-02).
 //! It first reads `clone` with no room for the number, then clones until a
 //! clone fails, closes one of its slots and clones once more, and prints
-//! `dialprobe: share empty <e> <A> <B> <C> <s> then <D>`: the empty read's
-//! answer (`FS_ERROR`: a slot it allocated would count against the share,
-//! the sixth review of #509), the slots it got, the failed clone's answer
+//! `dialprobe: share empty <e> past <p> <A> <B> <C> <s> then <D>`: the empty
+//! read's answer (`FS_ERROR`: a slot it allocated would count against the
+//! share, the sixth review of #509), a read at offset 2's answer (`0`, end of
+//! file: before 2026-12-04 it cloned, so `cat` took a slot a read), the slots
+//! it got, the failed clone's answer
 //! (`BUSY` by name), and the clone after the close. Before, one task could clone every slot and, held by a
 //! live owner, keep them all.
 //!
@@ -294,6 +296,9 @@ fn read_raw(n: u8, leaf: &[u8]) -> u64 {
 /// `dialprobe share`; see the module doc.
 fn share() -> ! {
     let empty = fs_read_file("/net/tcp/clone", &mut []);
+    // A read past the number's start, with room for one: end of file, and
+    // no slot. Allocated, it answered a size and counted against the share.
+    let past = ulib::fs_read_bulk("/net/tcp/clone", 2, &mut [0u8; 16]);
     let mut got = [None::<u8>; 3];
     let mut refused = 0u64;
     for g in got.iter_mut() {
@@ -312,7 +317,8 @@ fn share() -> ! {
     for n in got[1..].iter().chain([&then]).flatten() {
         ctl(*n, b"close");
     }
-    let mut out = [0u8; 96];
+    // Room for every field at its widest, five statuses of 20 digits.
+    let mut out = [0u8; 160];
     let mut w = 0usize;
     let put = |out: &mut [u8], w: &mut usize, bytes: &[u8]| {
         out[*w..*w + bytes.len()].copy_from_slice(bytes);
@@ -320,6 +326,8 @@ fn share() -> ! {
     };
     put(&mut out, &mut w, b"dialprobe: share empty ");
     put_status(&mut out, &mut w, empty);
+    put(&mut out, &mut w, b" past ");
+    put_status(&mut out, &mut w, past);
     for g in got {
         put(&mut out, &mut w, b" ");
         put_slot(&mut out, &mut w, g);

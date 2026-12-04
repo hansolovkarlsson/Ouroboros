@@ -5282,8 +5282,10 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   by no task (`dialslots::held`), so the idle reap frees it as it did before
   the owner. Held, a peer that sent a few bytes and went quiet kept its slot
   for as long as a slow `serve` lived. Raised by the review of #509.
-- **Every read of `/net/tcp/clone` allocates a slot, and `cat` reads it
-  until it fails.** `dial_file_op`'s clone arm ignores the read's offset, so
+- ~~**Every read of `/net/tcp/clone` allocates a slot, and `cat` reads it
+  until it fails.**~~ **Fixed 2026-12-04**: a clone read past offset 0
+  answers end of file and allocates nothing, so `cat` takes one slot;
+  `dialprobe share` checks it. As it was: `dial_file_op`'s clone arm ignores the read's offset, so
   `cat /net/tcp/clone` printed `0`, `1` and `2` and then `cat: disk full`,
   holding all `MAX_DIAL` slots until the 12 s idle reap; no `dial` can run in
   that time (since 2026-12-01, freed when `cat` exits, its owner gone, not

@@ -98,7 +98,10 @@ The checks:
    and before this one program could clone all three and keep them. Its
    first read of `clone` has no room for the number and is refused
    `FS_ERROR`, taking no slot: allocated, it counted against the share and
-   the task cloned one slot, not two (the sixth review of #509).
+   the task cloned one slot, not two (the sixth review of #509). Its
+   second, at offset 2 with room for the number, answers 0, end of file,
+   and takes no slot: before 2026-12-04 netd ignored a clone read's
+   offset, so `cat` cloned on every read.
 11. No server called wedged or restarted, and no fault line in QEMU's
    trace.
 
@@ -585,8 +588,8 @@ def main():
                 g.type_line(command)
                 ended = g.wait_for("# ", timeout=30)
                 out = g.transcript()[before:]
-                m = re.search(r"dialprobe: share empty (\S+) (\S) (\S) (\S) (\S+) then (\S)", out)
-                empty, a, b, c, refused, then = m.groups() if m else ("?",) * 6
+                m = re.search(r"dialprobe: share empty (\S+) past (\S+) (\S) (\S) (\S) (\S+) then (\S)", out)
+                empty, past, a, b, c, refused, then = m.groups() if m else ("?",) * 7
                 check(ended and m is not None and a.isdigit() and b.isdigit() and c == "-" and refused == "BUSY" and then.isdigit(),
                       f"one task clones two slots, its third clone is refused as out of room, and it clones again after a close"
                       + ("" if m else f" (it said: {said(out)})") + (f" (got {a} {b} {c} {refused} then {then})" if m else ""))
@@ -595,6 +598,11 @@ def main():
                 # one slot, not two (the sixth review of #509).
                 check(m is not None and empty == "FS_ERROR",
                       f"a clone read with no room for the number is refused and takes no slot (answered {empty})")
+                # A clone read past the number's start is at end of file:
+                # cloning, it answered the number's size, and `cat` took a
+                # slot a read (2026-12-04).
+                check(m is not None and past == "0",
+                      f"a clone read at offset 2 is at end of file and takes no slot (answered {past})")
             during = g.transcript()[mark:]
             wedged, restarted = during.count("wedged"), during.count("restarted")
             check(wedged == 0 and restarted == 0, f"no server called wedged or restarted ({wedged} wedged, {restarted} restarted)")
