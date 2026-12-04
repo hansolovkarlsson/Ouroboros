@@ -6751,7 +6751,11 @@ fn dial_file_op(
         let total = nlen + 1;
         let m = total.min(want).min(out.len());
         out[..m].copy_from_slice(&num[..m]);
-        return (total as u64, m);
+        // NP_READ_FILE's status is the file's real size; the offset reads'
+        // is the bytes delivered (ninep-abi), so a short window is not
+        // told it got the whole number.
+        let status = if verb == ninep_abi::NP_READ_FILE { total } else { m };
+        return (status as u64, m);
     }
 
     // /tcp/<N>/<leaf>
