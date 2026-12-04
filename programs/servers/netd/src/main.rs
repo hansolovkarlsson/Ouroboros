@@ -6725,6 +6725,13 @@ fn dial_file_op(
         if !is_read || want.min(out.len()) == 0 {
             return (syscall_abi::FS_ERROR, 0);
         }
+        // The number is the whole file: a read past its start is at end of
+        // file and allocates nothing. Without it `cat` took a slot a read,
+        // its loop's second read cloning again. NP_READ_FILE has no offset
+        // (its a1 is the window), so it always clones.
+        if verb != ninep_abi::NP_READ_FILE && start > 0 {
+            return (0, 0);
+        }
         // A task holding its share is refused before the table is looked
         // at, as out of room for now: so no one program takes every slot.
         let holding = dials.iter().flatten().filter(|c| dialslots::counts_against(c.owner, caller, c.released, c.parent != DIAL_NO_PARENT)).count();
