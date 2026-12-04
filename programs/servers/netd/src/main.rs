@@ -3585,6 +3585,9 @@ fn wipe(b: &mut [u8]) {
 // array lived on serve()'s guard-paged stack, where 4 overflowed; it is in
 // the heap region now (`Tables`) and the cap is as it was.
 const MAX_DIAL: usize = 3;
+// A clone read past offset 0 is at end of file, so the number is read in
+// one: a one-byte window gets it whole only while it is one digit.
+const _: () = assert!(MAX_DIAL <= 10);
 // One task's clones leave a slot for everyone else.
 const _: () = assert!(dialslots::CLONES_PER_TASK < MAX_DIAL);
 /// Per-connection send buffer: bytes the client has queued (via a /data write)
