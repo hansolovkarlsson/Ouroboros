@@ -103,7 +103,13 @@ after that.
    once it is up leaves its log on the card up to the last flush. The
    oldest files are removed past a count, so the card does not fill.
 
-## Decisions for Hans
+## Decisions
+
+**Settled by Hans on 2026-12-05: all six as recommended.** The ring is 256
+KB with its first 64 KB kept whole; it holds exactly what the console
+shows; `fsd` writes the card's copy on a timer; `/proc/log` is root-only;
+the framebuffer's userland text is a later step; and the card's copy is in
+this arc. What each was weighed against is kept below.
 
 - **D1. The ring's size and shape.** *Recommended:* 256 KB, the first 64 KB
   kept whole (the boot, which a long session would otherwise overwrite)

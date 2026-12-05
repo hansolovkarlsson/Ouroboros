@@ -1,0 +1,17 @@
+[package]
+name = "logring"
+version = "0.1.0"
+edition = "2021"
+
+# Pure, no_std, no I/O, no syscalls, no heap: the boot log's ring
+# (docs/roadmap/roadmap-boot-log.md, step 0). A fixed head kept whole, the
+# rest a ring, and reads by absolute offset that say when a byte has been
+# overwritten. The kernel is to be its one caller (step 1); the logic is here
+# so every wrap and boundary is walked on the host, against a model.
+#
+# Host-testable: cargo test -p logring --target aarch64-apple-darwin, or
+# `make test`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
