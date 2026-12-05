@@ -15,8 +15,9 @@ ring's bytes and its count itself, not through any code of the kernel's
 - it holds a line from before the exit (`loaded shell program`, the
   kernel's logger), one from after it (`boot services exited`), and the
   shell's own output (`boot-log-mark`, through `CON_WRITE`);
-- and, the check the step exists for, the serial capture from the ring's
-  first byte to its end is the ring, byte for byte, once each side's `\\r`
+- and, the check the step exists for, the serial capture from the kernel's
+  first line (found in the capture, not the ring) to its end is the ring,
+  byte for byte, once each side's `\\r`
   is taken out (the console turns a bare `\\n` into `\\r\\n`; the ring keeps
   what it was given).
 
@@ -129,19 +130,21 @@ def main() -> int:
     check("Ouroboros kernel: loaded shell program" in text, "the ring holds a line from before the exit (the kernel's logger)")
     check("Ouroboros kernel: boot services exited" in text, "the ring holds a line from after the exit (with_console)")
     check("\nboot-log-mark\n" in text.replace("\r", ""), "the ring holds the shell's output (CON_WRITE)")
-    # The serial capture from the ring's first byte on: the kernel's first
-    # line is the first thing in the ring.
+    # The serial capture from the kernel's first line on, found in the
+    # capture and not in the ring: anchored on the ring's own first line, a
+    # ring missing its start matched the capture from a later point (the
+    # control with the logger not recording, 2026-12-05).
     ring_text = text.replace("\r", "")
     serial = out.replace("\r", "")
-    first = ring_text.split("\n", 1)[0]
-    at = serial.find(first) if first else -1
+    first = re.search(r"^.*Ouroboros kernel: UEFI stage alive", serial, re.M)
+    at = first.start() if first else -1
     # QEMU's own line on the stop is the capture's, not the guest's.
     serial_tail = re.sub(r"qemu-system-\S+: terminating on signal \d+.*\n?$", "", serial[at:]) if at >= 0 else ""
     same = at >= 0 and serial_tail == ring_text
     if ring_text and not same:
         line, ours, theirs = first_difference(ring_text, serial_tail)
         print(f"     first difference at line {line}:\n       ring:   {ours!r}\n       serial: {theirs!r}")
-    check(same, f"the serial capture from the ring's first line is the ring, byte for byte ({len(ring_text)} bytes)")
+    check(same, f"the serial capture from the kernel's first line is the ring, byte for byte ({len(ring_text)} bytes)")
     check(faults == 0, f"no fault lines in QEMU's trace ({faults})")
     print(f"transcript: {os.path.relpath(TRANSCRIPT, ROOT)}, dump: {os.path.relpath(DUMP, ROOT)}")
     return drive_qemu.verdict(RIG, sum(1 for ok, _ in checks if not ok), 0)
