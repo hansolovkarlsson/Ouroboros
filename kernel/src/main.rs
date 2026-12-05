@@ -6,6 +6,7 @@ extern crate alloc;
 mod acpi;
 mod block;
 mod bootdisk;
+mod bootlog;
 mod bootflags;
 mod bootid;
 mod console;
@@ -197,7 +198,9 @@ const BUILD: &str = env!("OUROBOROS_BUILD");
 extern "C" fn kernel_main() -> ! {
     // Core 0, before anything reads TPIDR_EL1 (every fault line does).
     smp::set_boot_core_index();
-    uefi::helpers::init().unwrap();
+    // The kernel's own logger, in the uefi crate's (feature `logger` off):
+    // each line to the firmware's console and the boot log's ring.
+    bootlog::init();
 
     let ((stack_base, stack_end), entry_sp) = stacks();
     let sp: u64;
@@ -441,7 +444,7 @@ extern "C" fn kernel_main() -> ! {
     // see loader.rs's module doc comment for why this happens now rather
     // than after a real runtime disk driver exists. A failure here means
     // there is nothing to run, so it's fatal - same fail-fast posture as
-    // uefi::helpers::init()'s unwrap() above.
+    // bootlog::init() above.
     let program = match loader::load() {
         Ok(program) => program,
         Err(e) => panic!("Ouroboros kernel: failed to load shell program: {e}"),
@@ -667,6 +670,9 @@ extern "C" fn kernel_main() -> ! {
     // The last line before the exit, so a fault can be placed on one side of
     // it (before this line, it is in the discovery above).
     log::info!("Ouroboros kernel: exiting boot services");
+    // The logger's firmware half ends here, as the uefi logger's did inside
+    // the exit: past it a `log::*` reaches the ring alone.
+    bootlog::firmware_console_off();
     let memory_map = unsafe { boot::exit_boot_services(None) };
     if fb_console_forced {
         progress_square(fb_info, 1);
@@ -734,6 +740,7 @@ extern "C" fn kernel_main() -> ! {
     // after this line goes to a register the running level does not use.
     // See `el2.rs`.
     console::println!("Ouroboros kernel: running at EL{} after the exit", el2::current_el());
+    bootlog::announce();
 
     // SAFETY: called after exit_boot_services, with the memory map that
     // call returned. Up to seven regions (`mmu::MAX_EXTRA_DEVICES`), which

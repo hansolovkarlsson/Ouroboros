@@ -231,34 +231,59 @@ pub fn set_quiet(quiet: bool) {
 /// Writes to the global console if one has been installed, unless the
 /// console has been quieted ([`set_quiet`]); silently does nothing when
 /// there's no console yet (e.g. a fault before discovery/`install` ran).
+/// The boot log's ring gets the line either way.
 pub fn print(args: fmt::Arguments) {
-    if CONSOLE_QUIET.load(Ordering::Relaxed) {
-        return;
-    }
-    print_force(args);
+    emit(!CONSOLE_QUIET.load(Ordering::Relaxed), args);
 }
 
 /// Like [`print`], but ignores [`set_quiet`] - for fault reports, which
 /// must reach a console even after the kernel has otherwise gone quiet.
 pub fn print_force(args: fmt::Arguments) {
-    with_console(|console| {
-        let _ = fmt::Write::write_fmt(console, args);
+    emit(true, args);
+}
+
+fn emit(show: bool, args: fmt::Arguments) {
+    with_console(show, |sink| {
+        let _ = fmt::Write::write_fmt(sink, args);
     });
 }
 
-/// Every write to the installed console goes through here: the lock taken
-/// (or found held by this core), the console server's cursor lifted when
-/// this console draws on its screen, the write, the cursor back, the lock
-/// released if it was taken here. The one place the sequence is spelled,
-/// so a writer cannot drop a step of it. Nothing happens without a console.
-fn with_console(write: impl FnOnce(&mut Console)) {
+/// Every write to the console goes through here: the lock taken (or found
+/// held by this core), the console server's cursor lifted when this console
+/// draws on its screen, the write, the cursor back, the lock released if it
+/// was taken here. The one place the sequence is spelled, so a writer cannot
+/// drop a step of it. The write goes to the boot log's ring always
+/// (`bootlog.rs`) and to the console when `show` and one is installed, so
+/// the record holds what a quiet console or a missing one did not show.
+fn with_console(show: bool, write: impl FnOnce(&mut Sink)) {
     let held = lock();
-    let lifted = lift_cursor_if_drawing();
-    if let Some(console) = unsafe { (*CONSOLE.get()).as_mut() } {
-        write(console);
-    }
+    let lifted = if show { lift_cursor_if_drawing() } else { None };
+    let console = if show { unsafe { (*CONSOLE.get()).as_mut() } } else { None };
+    write(&mut Sink { console });
     crate::fbdev::restore_cursor(lifted);
     unlock(held);
+}
+
+/// Where [`with_console`]'s write goes: the ring, then the console if any.
+/// The one writer of either, so a byte cannot reach one and not the other.
+struct Sink<'a> {
+    console: Option<&'a mut Console>,
+}
+
+impl Sink<'_> {
+    fn write_out(&mut self, bytes: &[u8]) {
+        crate::bootlog::record(bytes);
+        if let Some(console) = self.console.as_mut() {
+            console.write_out(bytes);
+        }
+    }
+}
+
+impl fmt::Write for Sink<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.write_out(s.as_bytes());
+        Ok(())
+    }
 }
 
 macro_rules! println {
@@ -296,7 +321,7 @@ pub fn putc(byte: u8) {
 /// files, pipes and the network never pass here. `sys/termios.h` reports it
 /// as OPOST and ONLCR set.
 pub fn write_bytes(bytes: &[u8]) {
-    with_console(|console| console.write_out(bytes));
+    with_console(true, |sink| sink.write_out(bytes));
 }
 
 /// Non-blocking read of one byte from the global console. `None` if there
