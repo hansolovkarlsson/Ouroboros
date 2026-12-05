@@ -167,7 +167,9 @@ mod tests {
         let mut got = Vec::new();
         let mut skips = Vec::new();
         let mut buf = vec![0u8; chunk];
-        loop {
+        // Each pass reads a byte or moves past a gap, so it ends within the
+        // bytes written: a ring that sent it round again fails, not hangs.
+        for _ in 0..=r.end() + 1 {
             match r.read(offset, &mut buf) {
                 Read::Bytes { n: 0, .. } => return (got, skips),
                 Read::Bytes { n, .. } => {
@@ -181,6 +183,7 @@ mod tests {
                 }
             }
         }
+        panic!("a follower from {offset} did not reach the end, {}", r.end());
     }
 
     fn bytes(from: usize, len: usize) -> Vec<u8> {
