@@ -138,8 +138,9 @@ this arc. What each was weighed against is kept below.
 
 ## Steps, each with its check
 
-0. **The ring, on the host.** A pure crate (`logring`) holding the ring's
-   logic over a byte buffer the caller lends: the write, the kept head
+0. **The ring, on the host.** *Done 2026-12-05.* A pure crate (`logring`)
+   holding the ring's logic (it owns its buffer rather than borrowing one,
+   so the buffer and the sizes cannot disagree): the write, the kept head
    (D1), the read from an absolute offset, the overwritten answer.
    **Check:** host tests in `make test`, each mutated: a write that wraps,
    a read across the wrap, an offset just overwritten, the head kept past
