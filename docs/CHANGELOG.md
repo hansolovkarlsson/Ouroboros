@@ -11,6 +11,15 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**A clone read's status is the bytes it delivered (2026-12-04).** A read
+of `/net/tcp/clone` with `NP_READ` or `NP_READ_AT` answered the number's
+whole length as its status, where ninep-abi gives those verbs the bytes
+delivered, so a read into one byte was told it got two. They now answer
+the bytes delivered; `NP_READ_FILE`, whose status is the real size, is
+unchanged. Raised by the review of #511. `dialprobe share` reads `clone`
+at 0 into one byte, and `make test-net-dial` requires 1 (controlled:
+netd answering the length for every verb answered 2 and failed it).
+
 **`cat /net/tcp/clone` takes one slot, not one a read (2026-12-04).**
 `cat` reads with a rising offset until a read answers 0. netd ignored a
 clone read's offset, so the second read cloned a second slot and the third
