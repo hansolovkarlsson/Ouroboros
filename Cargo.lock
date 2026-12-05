@@ -416,6 +416,7 @@ dependencies = [
  "genet",
  "keyseq",
  "log",
+ "logring",
  "parttable",
  "syscall-abi",
  "uefi",

@@ -143,8 +143,11 @@ fn uart16550_address(root_bridge: &mut PciRootBridgeIo, addr: &PciIoAddress) -> 
 
 /// `discover_xhci`'s result - the BAR address plus enough diagnostic state
 /// for `main.rs` to re-print through the post-exit console, since this
-/// module's own `log::info!` calls are lost once `fbconsole.rs` clears the
-/// boot-services text console (see `discover_xhci`'s doc comment).
+/// module's own `log::info!` calls are lost from the screen once
+/// `fbconsole.rs` clears the boot-services text console (see
+/// `discover_xhci`'s doc comment). They are kept in the boot log's ring
+/// since 2026-12-05, which nothing can read until `LOG_READ` (boot-log
+/// step 2), so the re-print is still the way to see them.
 #[derive(Debug, Clone, Copy)]
 pub struct XhciInfo {
     /// The CPU address `xhci.rs` maps and touches: firmware's host address
@@ -290,8 +293,9 @@ impl core::fmt::Display for XhciDiscoveryError {
 ///
 /// Returns diagnostic info alongside the base address (not just the
 /// address alone) specifically so `main.rs` can re-print it through the
-/// *post-exit* console: this function's own `log::info!` calls only ever
-/// reach the boot-services text console, which gets overwritten the
+/// *post-exit* console: this function's own `log::info!` calls reach the
+/// screen only through the boot-services text console (and, since
+/// 2026-12-05, the boot log's ring, unreadable until `LOG_READ`), which gets overwritten the
 /// moment `fbconsole.rs` clears the screen for its own use - on a
 /// platform with no other console (Parallels' real, confirmed shape),
 /// that diagnostic output is otherwise unrecoverable the instant a crash

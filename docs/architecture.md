@@ -34,8 +34,10 @@ The kernel is itself a UEFI application (`kernel/`, built for
 `aarch64-unknown-uefi`): there is no separate bootloader stage. `main()`
 in `kernel/src/main.rs` runs the following, in order:
 
-1. **UEFI init** (`uefi::helpers::init`). Logging, the global allocator,
-   and UEFI protocol access all work normally from here through step 4.
+1. **UEFI init** (`bootlog::init`, the kernel's own logger, in the uefi
+   crate's line format, which also keeps every line in the boot log's ring;
+   the uefi crate's allocator). Logging, the global allocator, and UEFI
+   protocol access all work normally from here through step 4.
 2. **Console discovery** (`devicetree.rs` → `acpi.rs` → `pci.rs`, first
    match wins). Determines the console's MMIO address and driver kind, but
    doesn't touch it yet. See "Console" below.

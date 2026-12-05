@@ -11,6 +11,21 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**The kernel keeps its console output in a ring (2026-12-05, boot-log step
+1).** Every byte the console is given, from the kernel's first log line to
+the present, is kept in a 256 KB ring in `.bss` (`kernel/src/bootlog.rs`),
+its first 64 KB, the boot, never overwritten. After the exit it is written
+where the console is, in `with_console`, whether the console shows the
+line or not; before it, by the kernel's own logger, which replaces the
+uefi crate's in the same line format and writes each line to the
+firmware's console and the ring. Nothing reads it yet but the rig: `make
+test-boot-log` dumps it with QEMU's monitor at the address the kernel
+prints and compares it, byte for byte, with the serial capture from the
+kernel's first line (5544 bytes on one core, 6552 on four). Controlled with
+each hook removed; the first run of one control passed the comparison,
+which was anchored on the ring's own first line, so it is anchored on the
+capture's. Reading it from the board, `LOG_READ` and `/proc/log`, is step 2.
+
 **The boot log's ring, as a crate tested on the host (2026-12-05, boot-log
 step 0).** Hans settled the boot log's six decisions as recommended
 (`docs/roadmap/roadmap-boot-log.md`), and its first step is the `logring`

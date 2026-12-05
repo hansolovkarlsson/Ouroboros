@@ -1,4 +1,4 @@
-//! **The boot log's ring**: every byte the console shows, kept in a fixed
+//! **The boot log's ring**: every byte the console is given, kept in a fixed
 //! buffer and read back by absolute offset (`docs/roadmap/roadmap-boot-log.md`,
 //! step 0).
 //!
@@ -17,14 +17,20 @@
 //!
 //! The ring owns its buffer, so the buffer and the sizes cannot disagree, and
 //! `HEAD <= N` is checked at compile time. Writing never fails, allocates or
-//! panics, because the kernel is to call it with the console lock held, on
-//! every path that prints, fault reporters included (step 1; nothing calls it
-//! yet). Offsets are `u64` throughout and narrowed only once they are bounded
+//! panics, because the kernel calls it with the console lock held, on every
+//! path that prints, fault reporters included (`kernel/src/bootlog.rs`, its
+//! one caller). Offsets are `u64` throughout and narrowed only once they are bounded
 //! by the buffer, so a count past 4 GiB is safe where `usize` is 32 bits.
 
 #![cfg_attr(not(test), no_std)]
 
 /// The boot's bytes kept whole, then a ring of the latest. See the module doc.
+///
+/// `repr(C)`, so the layout is fixed for an observer that reads the ring
+/// from memory and not through this code (QEMU's monitor, the kernel's rig):
+/// the `N` bytes at offset 0, then the count written, a little-endian `u64`
+/// at [`LogRing::WRITTEN_AT`].
+#[repr(C)]
 pub struct LogRing<const N: usize, const HEAD: usize> {
     buf: [u8; N],
     /// Bytes written since the ring was made: the offset the next byte gets.
@@ -47,6 +53,11 @@ pub enum Read {
 impl<const N: usize, const HEAD: usize> LogRing<N, HEAD> {
     /// The ring's own size, after the kept head.
     const RING: usize = N - HEAD;
+
+    /// Where the count written lies in the struct, for an observer reading
+    /// it from memory: just past the buffer, rounded up to a `u64`'s
+    /// alignment.
+    pub const WRITTEN_AT: usize = N.next_multiple_of(core::mem::align_of::<u64>());
 
     /// An empty ring. Usable as a static's initializer, and all zeros, so a
     /// static of it lands in `.bss`.
@@ -340,6 +351,20 @@ mod tests {
         run::<4, 4>();
         run::<16, 15>();
         run::<1, 0>();
+    }
+
+    #[test]
+    fn the_layout_is_the_one_an_observer_reads() {
+        assert_eq!(core::mem::offset_of!(LogRing<12, 4>, written), LogRing::<12, 4>::WRITTEN_AT);
+        assert_eq!(core::mem::offset_of!(LogRing<13, 4>, written), LogRing::<13, 4>::WRITTEN_AT);
+        assert_eq!(core::mem::offset_of!(LogRing<{ 256 * 1024 }, { 64 * 1024 }>, written), 256 * 1024);
+        let mut r = LogRing::<13, 4>::new();
+        r.write(b"abcdef");
+        // SAFETY: reading the struct's own bytes, within its size.
+        let raw = unsafe { core::slice::from_raw_parts(&r as *const _ as *const u8, core::mem::size_of_val(&r)) };
+        assert_eq!(&raw[..6], b"abcdef");
+        let at = LogRing::<13, 4>::WRITTEN_AT;
+        assert_eq!(u64::from_le_bytes(raw[at..at + 8].try_into().unwrap()), 6);
     }
 
     #[test]
