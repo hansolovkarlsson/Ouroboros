@@ -17,8 +17,10 @@
 //!
 //! The ring owns its buffer, so the buffer and the sizes cannot disagree, and
 //! `HEAD <= N` is checked at compile time. Writing never fails, allocates or
-//! panics: the kernel calls it with the console lock held, on every path that
-//! prints, fault reporters included.
+//! panics, because the kernel is to call it with the console lock held, on
+//! every path that prints, fault reporters included (step 1; nothing calls it
+//! yet). Offsets are `u64` throughout and narrowed only once they are bounded
+//! by the buffer, so a count past 4 GiB is safe where `usize` is 32 bits.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -115,7 +117,7 @@ impl<const N: usize, const HEAD: usize> LogRing<N, HEAD> {
         while n < out.len() && at < end {
             let k = if at < HEAD as u64 {
                 let from = at as usize;
-                let k = (HEAD.min(end as usize) - from).min(out.len() - n);
+                let k = (((HEAD as u64).min(end) - at) as usize).min(out.len() - n);
                 out[n..n + k].copy_from_slice(&self.buf[from..from + k]);
                 k
             } else {
@@ -126,7 +128,7 @@ impl<const N: usize, const HEAD: usize> LogRing<N, HEAD> {
                     break;
                 }
                 let pos = Self::ring_pos(at);
-                let k = (N - pos).min((end - at) as usize).min(out.len() - n);
+                let k = ((N - pos) as u64).min(end - at).min((out.len() - n) as u64) as usize;
                 out[n..n + k].copy_from_slice(&self.buf[pos..pos + k]);
                 k
             };

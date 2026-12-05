@@ -54,7 +54,8 @@ This document is the one to update first when direction changes.
 > and a slot's owner, which closed the three slot defects (#509, both
 > merged 2026-12-03; what they left open is under "Open gaps",
 > the `/net/tcp` items). Open next: the boot log, its decisions D1 to D6
-> settled by Hans on 2026-12-05 as recommended and step 0 begun; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
+> settled by Hans on 2026-12-05 as recommended, step 0 done
+> (the `logring` crate) and step 1, the kernel filling the ring, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
 
 > **Released 2026-11-09: v0.25.0, per-user keys for the cluster** (#416 to
 > #430, recorded in [`CHANGELOG.md`](CHANGELOG.md) and
