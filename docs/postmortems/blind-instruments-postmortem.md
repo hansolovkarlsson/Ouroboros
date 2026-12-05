@@ -1,6 +1,6 @@
 # Blind instruments
 
-*A process retrospective, 2026-09-02, extended through 2026-11-21. It began
+*A process retrospective, 2026-09-02, extended through 2026-12-05. It began
 with a day of small roadmap items (five PRs, one release, no arc) during which
 five separate tools reported success while proving nothing. Every later day
 that found another instrument of the same kind added a dated section after
@@ -8,7 +8,7 @@ that found another instrument of the same kind added a dated section after
 off a phone photo, the Raspberry Pi's bench tools, and on 2026-10-09 the
 stale-image guard and the four blind spots in the guard that replaced it, and
 on 2026-10-10 the controls a keyboard change blinded and then the multi-core
-rigs, and on 2026-10-14 the one-disk stick's and the linker choice's, and on 2026-10-15 the C library's, and on 2026-10-19 the filesystem hardening's, and on 2026-10-20 the volume bounds', and on 2026-10-21 the exFAT sets' and names', and on 2026-10-22 the stall classifier's and sector 0's, and on 2026-10-23 the blank disk's, and on 2026-10-24 the exFAT frees' mutants and plants, and on 2026-10-25 the disk-trace stalls' classifier, fake, arithmetic and a host sleep, and on 2026-10-28 the read-only gate's control, review, run script and wait, and on 2026-10-29 the open probes' and the disk gate rig's silence, sites, truncate check and unspellable control, and on 2026-10-30 the read-only mount's shared tail, unheld order, overwritten transcript and unread pass, and the disk-gate staging's check run once, and that evening the boot start's bug no mount showed, its rig's absent step read as empty and its recomputed signature, and on 2026-10-31 the exFAT free's counts blind to order, the batch model's assertion that skipped the head, a fix no boot could grade, and a count I predicted for an order, and on 2026-11-01 an exit code that flattened two verdicts, a hint a byte wide read a cluster at a time, a model that started where it assumed and two citations that pointed at nothing, and on 2026-11-04 a rig that attached its disks so macOS could not mount them, a test helper whose encoding broke a deep nest before the walk reached it, and a grep that hid where a fault happened, and on 2026-11-05 a probe whose two writes libc joined into one, a control run without its boot flag, and a diagnostic whose only first run was on the Pi, and on 2026-11-07 a self-test case refused by the wrong rule, a rig that graded only runs that succeed, and a mutation caught as a crash, and on 2026-11-08 a filter that read a refused boot as silence, a control placed where the two answers agree, and a glob that read yesterday's logs, and on 2026-11-09 a control the far side's reap graded, a control a new guard answered for, and a review that read a mutant as the code, and on 2026-11-10 to 2026-11-11 a rig whose two rounds could have been one, a mark that covered only the paths driven, a reading that dropped the calls it could not name, a self-test that passed on text its author wrote, and a clause and a premise nothing observed, and on 2026-11-11 to 2026-11-12 an instrument's note taken for a finding, a check that passed for another reason, an observer too patient to see the fault, and a round that passed with its fix taken out, and later on 2026-11-12, from the Pi's Ethernet scan, a test that broke two things at once, a reading taken at the wrong moment, a rig named as the guard of code it never runs, and a list of what must not appear that was already short, and on 2026-11-13, from the Pi's first frame, an observer placed where neither answer could reach it and a pass that prints nothing, and on 2026-11-15, from the Pi's receive path and its address, a model written from the driver it tests, a line said once, a checksum of an error page, a comparison with a copy the device did not hold, and a wait that passed over its own answer, and on 2026-11-16, from the supervisor's restart rigs and the Pi's receive interrupt, a serving check that passed with its server dead, a check that passed in its own control, a count that passed with the fault in it, two tests that checked the parts and not the property, and a write no emulator could make fail, and on 2026-11-17 to 2026-11-18, from `netd`'s waits and its receive loop, a duration the mutation also met, a rig that checked a restart did not happen and never that one did, and a probe that judged the kernel's answer with a reading of its own, and on 2026-11-19, from the Pi net plan's last open items, a board run with nothing to test, a stop that was the firmware's, and tests named for a defect that lived elsewhere, and on 2026-11-19 to 2026-11-20, from the echo reply and the lint, cases an earlier check turned away, an observer with a floor above the answer, a mutation cut in half by precedence, and a suite green on a tree its own clippy refused, and on 2026-11-21, from the lint's reach and `wait_for`, a guard narrower than the property it guards, an observer's rule that was wrong for one reason and right for another, and a rig red on main that nobody ran. The spine below has held for all of them.*
+rigs, and on 2026-10-14 the one-disk stick's and the linker choice's, and on 2026-10-15 the C library's, and on 2026-10-19 the filesystem hardening's, and on 2026-10-20 the volume bounds', and on 2026-10-21 the exFAT sets' and names', and on 2026-10-22 the stall classifier's and sector 0's, and on 2026-10-23 the blank disk's, and on 2026-10-24 the exFAT frees' mutants and plants, and on 2026-10-25 the disk-trace stalls' classifier, fake, arithmetic and a host sleep, and on 2026-10-28 the read-only gate's control, review, run script and wait, and on 2026-10-29 the open probes' and the disk gate rig's silence, sites, truncate check and unspellable control, and on 2026-10-30 the read-only mount's shared tail, unheld order, overwritten transcript and unread pass, and the disk-gate staging's check run once, and that evening the boot start's bug no mount showed, its rig's absent step read as empty and its recomputed signature, and on 2026-10-31 the exFAT free's counts blind to order, the batch model's assertion that skipped the head, a fix no boot could grade, and a count I predicted for an order, and on 2026-11-01 an exit code that flattened two verdicts, a hint a byte wide read a cluster at a time, a model that started where it assumed and two citations that pointed at nothing, and on 2026-11-04 a rig that attached its disks so macOS could not mount them, a test helper whose encoding broke a deep nest before the walk reached it, and a grep that hid where a fault happened, and on 2026-11-05 a probe whose two writes libc joined into one, a control run without its boot flag, and a diagnostic whose only first run was on the Pi, and on 2026-11-07 a self-test case refused by the wrong rule, a rig that graded only runs that succeed, and a mutation caught as a crash, and on 2026-11-08 a filter that read a refused boot as silence, a control placed where the two answers agree, and a glob that read yesterday's logs, and on 2026-11-09 a control the far side's reap graded, a control a new guard answered for, and a review that read a mutant as the code, and on 2026-11-10 to 2026-11-11 a rig whose two rounds could have been one, a mark that covered only the paths driven, a reading that dropped the calls it could not name, a self-test that passed on text its author wrote, and a clause and a premise nothing observed, and on 2026-11-11 to 2026-11-12 an instrument's note taken for a finding, a check that passed for another reason, an observer too patient to see the fault, and a round that passed with its fix taken out, and later on 2026-11-12, from the Pi's Ethernet scan, a test that broke two things at once, a reading taken at the wrong moment, a rig named as the guard of code it never runs, and a list of what must not appear that was already short, and on 2026-11-13, from the Pi's first frame, an observer placed where neither answer could reach it and a pass that prints nothing, and on 2026-11-15, from the Pi's receive path and its address, a model written from the driver it tests, a line said once, a checksum of an error page, a comparison with a copy the device did not hold, and a wait that passed over its own answer, and on 2026-11-16, from the supervisor's restart rigs and the Pi's receive interrupt, a serving check that passed with its server dead, a check that passed in its own control, a count that passed with the fault in it, two tests that checked the parts and not the property, and a write no emulator could make fail, and on 2026-11-17 to 2026-11-18, from `netd`'s waits and its receive loop, a duration the mutation also met, a rig that checked a restart did not happen and never that one did, and a probe that judged the kernel's answer with a reading of its own, and on 2026-11-19, from the Pi net plan's last open items, a board run with nothing to test, a stop that was the firmware's, and tests named for a defect that lived elsewhere, and on 2026-11-19 to 2026-11-20, from the echo reply and the lint, cases an earlier check turned away, an observer with a floor above the answer, a mutation cut in half by precedence, and a suite green on a tree its own clippy refused, and on 2026-11-21, from the lint's reach and `wait_for`, a guard narrower than the property it guards, an observer's rule that was wrong for one reason and right for another, and a rig red on main that nobody ran, and on 2026-12-04 to 2026-12-05, from the clone fixes and the boot log's ring, an anchor taken from the thing being checked, a mutation that hung instead of failing, two readings taken at different moments compared as one, and a blind spot already written down. The spine below has held for all of them.*
 
 The previous day's retrospective
 ([`repairing-the-repairs-postmortem.md`](repairing-the-repairs-postmortem.md))
@@ -3357,3 +3357,55 @@ reaches the image owes it nothing, and when it went red is not known. A
 rig that is run only when its subject changes says nothing about whether
 it still works when something else does. It is on the roadmap. **An instrument nobody runs
 is not green; it is unread.**
+
+## Four more, from the clone fixes and the boot log's ring (2026-12-04 to 2026-12-05)
+
+Two small `netd` fixes (#511, #512) and the boot log's first two steps
+(#514, #515). One was found by a control, one by a mutation harness, one by
+review, and one was found again after it had already been written down.
+
+**An anchor taken from the thing being checked.** `make test-boot-log`
+compares the kernel's ring, dumped from guest memory by QEMU's monitor,
+with the serial capture, byte for byte. It found where to start in the
+capture by searching for the ring's own first line. It passed on its first
+real run, and the control with the pre-exit logger not recording passed the
+comparison too: a ring missing its first 2 KB began at a later line, the
+capture was found to agree from there on, and only the separate check for
+a pre-exit line failed. The comparison now starts at the kernel's first
+byte as found in the capture, and the control fails it. **Where a check
+starts reading is part of what it checks; take the start from the
+observer's side, never from the thing observed.**
+
+**A mutation that hangs is not a mutation caught.** The `logring` crate's
+nine mutations were run by a harness with no timeout, and two of them
+never ended. One sent the test helper that follows the log round forever;
+the other made `read`'s own copy step zero bytes long, so `read` spun. A
+hang never turns `make test` red, so both rules were in fact unchecked
+while the tests looked complete. The helper now fails when it has not
+reached the end within the bytes written, and `read` ends at a step that
+copies nothing, which in the kernel is also a spin under the console lock
+avoided. With both changed, all nine fail. **Bound every loop a test
+drives, and give the harness a timeout: a check that can only stop, not
+fail, is a check that cannot fail.**
+
+**Two readings taken at different moments, compared as one.** The same
+rig's first version dumped the ring and then read the capture again, and
+compared the two. A byte the guest wrote between them, or one QEMU had not
+yet delivered when the ring was taken, would have failed a correct kernel.
+The review found it before it did. The capture is now read before the
+dump and after it: the ring must hold all of the first and nothing beyond
+the second. **An observer that reads two things to compare them has to
+say when it read each, or the comparison grades the timing.**
+
+**A blind spot written down is still a blind spot.** On 2026-11-22 a
+`test-run-orphan` boot stalled in the firmware with an ending
+`firmware_stalled` did not know (`start failed: Aborted`, two `Tpm2` lines,
+the screen clears), and the roadmap recorded that the classifier lacked it.
+On 2026-12-04 the same ending stopped a `test-net-dial` boot, a rig that
+does call `boot_stalled`, which graded it FAILED and wrote `booted` in the
+stall log. The note had described the gap accurately for eleven days, and
+nothing about the classifier had changed. The transcript is kept this
+time, and the one thing to settle first, a kernel hanging before its first
+line leaves the same transcript, is beside it on the roadmap. **A known
+gap in an instrument keeps misreporting until the instrument changes; the
+record of it changes nothing that runs.**
