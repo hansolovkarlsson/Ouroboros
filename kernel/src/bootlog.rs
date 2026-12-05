@@ -33,7 +33,7 @@
 
 use core::fmt::{self, Write};
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use logring::LogRing;
 use uefi::proto::console::text::Output;
@@ -49,17 +49,37 @@ pub const HEAD: usize = 64 * 1024;
 
 type Ring = LogRing<SIZE, HEAD>;
 
-/// The ring. Class E (console): written only under the console lock, by
-/// [`record`]'s two callers.
+/// The ring. Class E (console): written by [`record`] alone, under the
+/// console lock and [`WRITING`].
 static LOG: SyncCell<Ring> = SyncCell::new(Ring::new());
 
+/// Whether a [`record`] is inside the ring. Class E. The console lock is not
+/// enough on its own: a writer that waits out `LOCK_SPINS` takes the lock
+/// over from a holder still writing (`console::lock`), and a fault taken
+/// inside a record on one core finds the lock its own and prints. Either
+/// would put two writers in the ring at once, corrupting it and its count.
+/// This flag lets one in; the other's bytes are dropped from the ring (the
+/// console still shows them) and counted in [`DROPPED`] (the review of
+/// step 1).
+static WRITING: AtomicBool = AtomicBool::new(false);
+
+/// Bytes [`record`] dropped because another writer was inside the ring.
+/// Class E. Nothing reads it yet; `LOG_READ` (step 2) is where a reader
+/// learns of a gap.
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+
 /// `bytes` into the ring. The caller holds the console lock (`console::lock`),
-/// which is what makes the write whole: a fault report inside a print finds
-/// the lock its own and appends after the bytes so far, as it does on the
-/// console.
+/// which orders the writes of different cores; [`WRITING`] makes each one
+/// whole, dropping a write that would overlap another rather than mixing
+/// the two.
 pub(crate) fn record(bytes: &[u8]) {
-    // SAFETY: under the console lock, the ring's one guard (see `LOG`).
+    if WRITING.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        DROPPED.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        return;
+    }
+    // SAFETY: WRITING is held, so this is the ring's one writer (see `LOG`).
     unsafe { (*LOG.get()).write(bytes) };
+    WRITING.store(false, Ordering::Release);
 }
 
 /// Prints where the ring is, for the rig that reads it from memory: its

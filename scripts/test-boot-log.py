@@ -16,10 +16,12 @@ ring's bytes and its count itself, not through any code of the kernel's
   kernel's logger), one from after it (`boot services exited`), and the
   shell's own output (`boot-log-mark`, through `CON_WRITE`);
 - and, the check the step exists for, the serial capture from the kernel's
-  first line (found in the capture, not the ring) to its end is the ring,
-  byte for byte, once each side's `\\r`
+  first byte (its logger's `[ INFO]: `, found in the capture, not the
+  ring) is the ring, byte for byte, once each side's `\\r`
   is taken out (the console turns a bare `\\n` into `\\r\\n`; the ring keeps
-  what it was given).
+  what it was given). The capture is read before the dump and after it:
+  the ring must hold everything shown before, and nothing the capture
+  after lacks, so a byte still in flight at the dump fails nothing.
 
 A firmware stall is INCONCLUSIVE (drive_qemu.boot_stalled). The transcript is
 kept in build/boot-log.txt and the dump in build/boot-log.ring. About a
@@ -60,16 +62,23 @@ def monitor(command, timeout=30):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as mon:
         mon.settimeout(timeout)
         mon.connect(MONITOR)
+
+        def more(got):
+            chunk = mon.recv(4096)
+            if not chunk:
+                raise OSError("the monitor closed its socket")
+            return got + chunk
+
         got = b""
         while b"(qemu)" not in got:
-            got += mon.recv(4096)
+            got = more(got)
         mon.sendall(command.encode() + b"\n")
         got = b""
         # The monitor echoes the command as it is typed, redrawing the line
         # (and its prompt) at each key: the answer ends at the prompt after
         # the command's own newline, not at the first one seen.
         while not (b"\n" in got and b"(qemu)" in got.split(b"\n", 1)[1]):
-            got += mon.recv(4096)
+            got = more(got)
         return got.decode(errors="replace")
 
 
@@ -89,6 +98,7 @@ def main() -> int:
         os.unlink(DUMP)
     guest = drive_qemu.Guest(IMAGE, extra_args=("-monitor", f"unix:{MONITOR},server,nowait"), label=f"{RIG}: ")
     ring = None
+    before = ""
     try:
         driven = guest.run([("login:", "root"), ("assword", "root"),
                             (PROMPT, "echo boot-log-mark"), (PROMPT, "")])
@@ -98,7 +108,14 @@ def main() -> int:
             addr, size, head, count_at = int(m.group(1), 16), int(m.group(2)), int(m.group(3)), int(m.group(4))
             # Quoted: unquoted, HMP's expression parser reads the path's
             # leading `/` as a division of the size.
-            answer = monitor(f'pmemsave {addr:#x} {count_at + 8} "{DUMP}"')
+            # What the serial line had shown before the dump: the ring must
+            # hold all of it. Bytes that arrive after may be in the ring or
+            # not, so the capture read after the dump bounds it from above.
+            before = guest.transcript()
+            try:
+                answer = monitor(f'pmemsave {addr:#x} {count_at + 8} "{DUMP}"')
+            except OSError as e:
+                answer = f"no answer: {e}"
             for _ in range(50):
                 if os.path.exists(DUMP) and os.path.getsize(DUMP) == count_at + 8:
                     break
@@ -136,15 +153,22 @@ def main() -> int:
     # control with the logger not recording, 2026-12-05).
     ring_text = text.replace("\r", "")
     serial = out.replace("\r", "")
-    first = re.search(r"^.*Ouroboros kernel: UEFI stage alive", serial, re.M)
-    at = first.start() if first else -1
+    # The kernel's first byte is its logger's `[ INFO]: `, which the firmware
+    # never prints; anchored at the line's start, a firmware fragment left on
+    # that line would be taken for the kernel's (the review of step 1).
+    at = serial.find("[ INFO]: ")
     # QEMU's own line on the stop is the capture's, not the guest's.
     serial_tail = re.sub(r"qemu-system-\S+: terminating on signal \d+.*\n?$", "", serial[at:]) if at >= 0 else ""
-    same = at >= 0 and serial_tail == ring_text
+    shown = before.replace("\r", "")
+    shown_tail = shown[shown.find("[ INFO]: "):] if "[ INFO]: " in shown else ""
+    # The ring is the capture's bytes from the kernel's first, holding at
+    # least what was shown before the dump and no byte the capture lacks.
+    same = at >= 0 and serial_tail.startswith(ring_text) and len(ring_text) >= len(shown_tail)
     if ring_text and not same:
         line, ours, theirs = first_difference(ring_text, serial_tail)
         print(f"     first difference at line {line}:\n       ring:   {ours!r}\n       serial: {theirs!r}")
-    check(same, f"the serial capture from the kernel's first line is the ring, byte for byte ({len(ring_text)} bytes)")
+        print(f"     ring {len(ring_text)} bytes, the capture {len(shown_tail)} before the dump and {len(serial_tail)} after")
+    check(same, f"the serial capture from the kernel's first byte is the ring, byte for byte ({len(ring_text)} bytes)")
     check(faults == 0, f"no fault lines in QEMU's trace ({faults})")
     print(f"transcript: {os.path.relpath(TRANSCRIPT, ROOT)}, dump: {os.path.relpath(DUMP, ROOT)}")
     return drive_qemu.verdict(RIG, sum(1 for ok, _ in checks if not ok), 0)

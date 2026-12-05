@@ -98,7 +98,10 @@ current when the code changes**; the history is a record and is not.
   every firmware fault the board showed (`testing-pi4.md` section 6). The
   first log line names the build (`kernel/build.rs`) and the stack.
 - **After `exit_boot_services`, no `log::*`, no `alloc`, no UEFI protocol.**
-  The logger and global allocator are boot-services-backed. Output goes
+  The global allocator is boot-services-backed, and the logger is the
+  kernel's own (`bootlog.rs`), whose firmware half ends at
+  `firmware_console_off` just before the exit: a `log::*` after it reaches
+  only the boot log's ring, never a console. Output goes
   through `console.rs`, which is why `Console` is an enum and not a
   `Box<dyn Write>`. The returned memory map is kept: `mmu.rs` maps real RAM
   from it.

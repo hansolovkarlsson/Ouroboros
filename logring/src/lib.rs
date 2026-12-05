@@ -1,4 +1,4 @@
-//! **The boot log's ring**: every byte the console shows, kept in a fixed
+//! **The boot log's ring**: every byte the console is given, kept in a fixed
 //! buffer and read back by absolute offset (`docs/roadmap/roadmap-boot-log.md`,
 //! step 0).
 //!
@@ -17,9 +17,9 @@
 //!
 //! The ring owns its buffer, so the buffer and the sizes cannot disagree, and
 //! `HEAD <= N` is checked at compile time. Writing never fails, allocates or
-//! panics, because the kernel is to call it with the console lock held, on
-//! every path that prints, fault reporters included (step 1; nothing calls it
-//! yet). Offsets are `u64` throughout and narrowed only once they are bounded
+//! panics, because the kernel calls it with the console lock held, on every
+//! path that prints, fault reporters included (`kernel/src/bootlog.rs`, its
+//! one caller). Offsets are `u64` throughout and narrowed only once they are bounded
 //! by the buffer, so a count past 4 GiB is safe where `usize` is 32 bits.
 
 #![cfg_attr(not(test), no_std)]
