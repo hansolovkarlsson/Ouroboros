@@ -246,6 +246,7 @@ make test-fpsimd              # a task's FP/SIMD registers across the kernel
 make test-spawn-owner         # the owner of the kernel's spawn staging
 make test-spawn-size          # the size of a program file spawn accepts
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
+make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
 make test-sd                  # an SD card as the root disk: QEMU's sdhci-pci, two cards, writes across a power off, the firmware partition refused
 make bootstick BOOTSTICK=/dev/diskN # write disk.img's layout to a whole disk or image file (PI=1 for the Pi 4)
@@ -439,6 +440,9 @@ kernel/              every file annotated in full in `docs/source-map.md`; each 
                      the firmware's own code before the exit, and \WALKFAULT one inside the reporter's own image walk, both for
                      test-early-fault.py
   src/bootid.rs      the boot identity: a persisted per-boot counter + EFI_RNG boot entropy, before ExitBootServices (BOOT_ID)
+  src/bootlog.rs     the boot log's ring (boot-log step 1): every byte the console is given, from the first log line, in a logring
+                     ring in .bss; with_console writes it (quiet or not), and so does the kernel's own log::Log before the exit, which
+                     replaced the uefi crate's logger in its exact format
   src/sdscan.rs      what the firmware says of the SD card's controller (SD-card arc steps 0, 0b): devicetree, ACPI _HID, SdIsArasan,
                      and the declared EMMC2's registers, read only; runs only under \SDDUMP, which also prints the tables in hex
   src/netscan.rs     what the Pi 4's Ethernet says of itself (Pi net arc step 2): the GENET the ACPI tables declare and, with exactly
@@ -516,7 +520,7 @@ netaddr/             an IPv4 address as text: THE ONE dotted-address parser (par
                      clusterkeys and the clusterkey tool, netd, the shell and ping call it; no dependencies; host-tested in make test
 logring/             the boot log's ring (roadmap-boot-log.md step 0): the first HEAD bytes kept whole, the rest a ring of the latest,
                      read by absolute offset with an answer for a byte overwritten; owns its buffer, HEAD <= N at compile time.
-                     No caller yet (the kernel is step 1); host-tested in make test, against a model
+                     The kernel's bootlog.rs is the one caller; host-tested in make test, against a model
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one

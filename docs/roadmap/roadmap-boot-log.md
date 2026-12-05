@@ -145,12 +145,19 @@ this arc. What each was weighed against is kept below.
    **Check:** host tests in `make test`, each mutated: a write that wraps,
    a read across the wrap, an offset just overwritten, the head kept past
    a wrap.
-1. **The kernel fills it.** The ring in `.bss`, written in `with_console`
-   and by the kernel's own logger before the exit (design 1 and 2).
-   **Check:** on QEMU, a rig boots and compares the ring, read by a probe
-   program, with the serial transcript from the firmware's handoff;
-   controlled with each hook removed (the pre-exit lines missing, then the
-   post-exit ones).
+1. **The kernel fills it.** *Done 2026-12-05* (`kernel/src/bootlog.rs`).
+   The ring in `.bss`, written in `with_console` and by the kernel's own
+   logger before the exit (design 1 and 2).
+   **Check:** on QEMU, a rig boots and compares the ring with the serial
+   transcript from the kernel's first line; controlled with each hook
+   removed (the pre-exit lines missing, then the post-exit ones). *As
+   built:* no probe program reads the ring, since nothing can until step
+   2's syscall; QEMU's monitor dumps it from guest memory (`pmemsave`) at
+   the address the kernel prints, `logring` being `repr(C)` for it, so the
+   observer is not the kernel's code (`make test-boot-log`). Both controls
+   failed it. The first run of the pre-exit control passed the
+   byte-for-byte check, anchored on the ring's own first line; it is
+   anchored on the capture's now.
 2. **`LOG_READ` and `/proc/log`.** The syscall, gated to `fsd`, and the
    file, 0400. **Check:** the rig reads `/proc/log` as root and is refused
    as a user, and reads it over the 9P export with `np9p_client.py`, the
