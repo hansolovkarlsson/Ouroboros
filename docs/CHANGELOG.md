@@ -11,6 +11,20 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**The boot log's ring, as a crate tested on the host (2026-12-05, boot-log
+step 0).** Hans settled the boot log's six decisions as recommended
+(`docs/roadmap/roadmap-boot-log.md`), and its first step is the `logring`
+crate: the first 64 KB the console shows kept whole, the rest a ring of
+the latest, read by an absolute offset that says when the bytes asked for
+were overwritten and where the held ones start again. `make test` runs its
+11 tests, one against a model over every write length and read chunk; nine
+mutations, one for each rule, each turned tests red. Two mutations first
+hung the tests instead: a follower sent round forever, and a read whose
+step copied nothing. The helper now fails when it does not reach the end,
+and a read stops at a step that copies nothing, which under the console
+lock would otherwise have been a spin. Nothing calls it yet; the kernel's
+ring is step 1.
+
 **A clone read's status is the bytes it delivered (2026-12-04).** A read
 of `/net/tcp/clone` with `NP_READ` or `NP_READ_AT` answered the number's
 whole length as its status, where ninep-abi gives those verbs the bytes

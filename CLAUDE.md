@@ -320,7 +320,7 @@ add llvm-tools` for `llvm-objcopy` (the Makefile's `OBJCOPY` comment says why).
 
 The kernel and userland programs have no unit test suite; the **pure crates**
 (`accounts`, `regex`, `ed25519`, `clusterkeys`, `ninep-abi`, `keyseq`,
-`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`) do, and `make test` runs them with the host-side checks. Such a
+`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`) do, and `make test` runs them with the host-side checks. Such a
 crate is a workspace member but not a default-member, so until something
 depends on it `cargo build`, `make build` and `make esp` stay green while it
 is broken: run `make test` before pushing anything that touches one.
@@ -514,6 +514,9 @@ netconf/             netd's network configuration: the /etc/net file (address, m
                      the next hop for a target. netd is the one caller; host-tested in make test
 netaddr/             an IPv4 address as text: THE ONE dotted-address parser (parse_ip) and formatter (format_ip). netconf,
                      clusterkeys and the clusterkey tool, netd, the shell and ping call it; no dependencies; host-tested in make test
+logring/             the boot log's ring (roadmap-boot-log.md step 0): the first HEAD bytes kept whole, the rest a ring of the latest,
+                     read by absolute offset with an answer for a byte overwritten; owns its buffer, HEAD <= N at compile time.
+                     No caller yet (the kernel is step 1); host-tested in make test, against a model
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one
@@ -535,8 +538,8 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
                      FOREIGN OBSERVER for both directions of the export)
 ```
 
-Eighty-four-crate workspace (`cargo metadata`'s count, 2026-11-30). `kernel` and the shared libs (`ulib`,
-`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `nsresolve`) sit at the repo root; **every userland
+Eighty-five-crate workspace (`cargo metadata`'s count, 2026-12-05). `kernel` and the shared libs (`ulib`,
+`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,
 `programs/fileutils/*`, `programs/textutils/*`, `programs/netutils/*`,
