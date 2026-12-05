@@ -130,6 +130,11 @@ impl<const N: usize, const HEAD: usize> LogRing<N, HEAD> {
                 out[n..n + k].copy_from_slice(&self.buf[pos..pos + k]);
                 k
             };
+            // Every step copies at least a byte; one that copied none would
+            // spin here under the console lock, so it ends the read instead.
+            if k == 0 {
+                break;
+            }
             n += k;
             at += k as u64;
         }
