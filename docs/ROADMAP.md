@@ -1790,6 +1790,21 @@ The small open tails those arcs deliberately left:
   transcript ends in the firmware's lines after `start failed: Aborted` is
   graded INCONCLUSIVE by every rig that boots QEMU's firmware, with that
   ending among `drive-qemu.py --self-test`'s fixtures.
+  Seen again 2026-12-04, in `make test-net-dial` on `net/clone-read-count`
+  (#512), a rig that does call `boot_stalled`: the same ending, its last
+  line `Tpm2SubmitCommand - Tcg2 - Not Found` once the screen clears are
+  taken out, so `firmware_stalled` answered False, the stall log
+  (`scratch/firmware-stall-runs.log`) recorded the run `booted` at
+  13:52:57, and the rig failed "the boot reaches netd and a login" where it
+  should have said INCONCLUSIVE. The next run on the same tree passed every
+  check. A good boot prints the same `Tpm2` lines and then
+  `BdsDxe: loading Boot0001`, so the ending is the firmware stopping before
+  BDS loads the image. The one thing to settle before adding it to
+  `STALL_LINES`: a kernel that hangs before its first line leaves the same
+  transcript, so the classifier must still tell the two apart (QEMU's `-d
+  int` trace, or the image's load line, are candidates). The transcript is
+  kept, outside git, at
+  `scratch/firmware-stalls/20261204-135257-test-net-dial-boot-unclassified.txt`.
 
 - **A server past its restart cap draws a second wedge line (seen
   2026-09-27).** Forcing `netd` through four ping-timeout wedges in one boot
