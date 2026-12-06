@@ -309,8 +309,9 @@ pub const KILL_ID: u64 = 80;
 /// kernel's first log line, in a ring (`kernel/src/bootlog.rs`): its first
 /// 64 KB kept whole, then the latest. An **offset** is a byte's place in
 /// everything written since boot, so a reader that keeps its own reads on
-/// without missing or repeating a byte. A count of 0 is the end, or `len`
-/// 0, which reads nothing and only answers `info`.
+/// without missing or repeating a byte. A count of 0 is the end. `len` 0
+/// reads nothing and is for `info`: it answers 0, or [`LOG_OVERWRITTEN`]
+/// at an offset the ring no longer holds.
 ///
 /// `info`, two `u64`s in the caller's memory, is written on every answer
 /// but [`LOG_DENIED`] and [`LOG_BAD`]: the log's end (the offset the next

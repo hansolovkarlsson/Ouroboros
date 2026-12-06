@@ -17,12 +17,23 @@
 //!   and the reader's next offset is moved past it, a little further than
 //!   the first byte held (`SLACK`, which says why).
 //!
-//! Both are state about one reader, and a reader is not a descriptor here:
-//! `cat` reads by path and offset, opening nothing. So a view keeps a few
-//! readers' states, each keyed by who reads ([`Reader`]: the reading task's
-//! identity, which a later task in the same slot does not share, and the
-//! user it reads as, which tells apart remote users behind one network
-//! server), the least recently used given up for a new one. A reader whose
+//! Both are state about one reader, and a reader is not always a
+//! descriptor here: `cat` reads by path and offset, opening nothing. So a
+//! view keeps a few readers' states, each keyed by who reads ([`Reader`]:
+//! the reading task's identity, which a later task in the same slot does
+//! not share; the user it reads as, which tells apart remote users behind
+//! one network server; and the descriptor it reads through, if any), the
+//! least recently used given up for a new one.
+//!
+//! **Two readers with one key share a state**, and one's read at 0 moves
+//! the other's end and the offsets past its markers. Through a descriptor
+//! that cannot happen. By path it can for two reads by one task, and for
+//! two cluster peers acting as the same user, since every request the
+//! network server proxies carries its own identity, and a peer's client may
+//! read each piece on a connection of its own (the host's does), so the
+//! connection could not key it either. Telling those peers apart needs the
+//! network server to name the session; until then a path reader over the
+//! export is one per remote user. A reader whose
 //! state was given up reads on with a new one: its end fixed at its next
 //! read, its offsets taken as the ring's.
 //!
@@ -34,12 +45,14 @@
 
 use crate::Read;
 
-/// Who reads: the reading task's packed identity (slot and generation) and
-/// the user it reads as.
+/// Who reads: the reading task's packed identity (slot and generation), the
+/// user it reads as, and the descriptor it reads through, 0 for a read by
+/// path. See the module doc for who shares one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reader {
     pub task: u64,
     pub uid: u32,
+    pub handle: u64,
 }
 
 /// One reader's state.
@@ -210,7 +223,7 @@ mod tests {
     use super::*;
     use crate::LogRing;
 
-    const ME: Reader = Reader { task: 7, uid: 0 };
+    const ME: Reader = Reader { task: 7, uid: 0, handle: 0 };
 
     fn bytes(from: usize, len: usize) -> Vec<u8> {
         (from..from + len).map(|i| b'a' + (i % 26) as u8).collect()
@@ -384,7 +397,7 @@ mod tests {
         r.write(&bytes(0, 10));
         let mut v = View::<2>::new();
         let a = ME;
-        let b = Reader { task: 7, uid: 1000 }; // the same task, another user (a server's remote users)
+        let b = Reader { task: 7, uid: 1000, handle: 0 }; // the same task, another user (a server's remote users)
         let mut buf = [0u8; 4];
         assert_eq!(v.read(a, 0, &mut buf, src(&r)), Ok(4));
         r.write(&bytes(10, 20));
@@ -402,11 +415,27 @@ mod tests {
     }
 
     #[test]
+    fn two_descriptors_of_one_task_keep_their_own_ends() {
+        // One task, one user, two descriptors: what a peer's two fids, or a
+        // program's two opens, look like.
+        let mut r = LogRing::<64, 16>::new();
+        r.write(&bytes(0, 10));
+        let mut v = View::<2>::new();
+        let a = Reader { handle: 101, ..ME };
+        let b = Reader { handle: 102, ..ME };
+        let mut buf = [0u8; 4];
+        assert_eq!(v.read(a, 0, &mut buf, src(&r)), Ok(4));
+        r.write(&bytes(10, 20));
+        assert_eq!(v.read(b, 0, &mut buf, src(&r)), Ok(4), "b's read at 0 does not touch a's end");
+        assert_eq!(v.read(a, 8, &mut buf, src(&r)), Ok(2), "a's end is still 10");
+    }
+
+    #[test]
     fn the_least_recent_reader_is_given_up_and_reads_on_with_a_new_end() {
         let mut r = LogRing::<64, 16>::new();
         r.write(&bytes(0, 10));
         let mut v = View::<2>::new();
-        let (a, b, c) = (ME, Reader { task: 8, uid: 0 }, Reader { task: 9, uid: 0 });
+        let (a, b, c) = (ME, Reader { task: 8, uid: 0, handle: 0 }, Reader { task: 9, uid: 0, handle: 0 });
         let mut buf = [0u8; 4];
         assert_eq!(v.read(a, 0, &mut buf, src(&r)), Ok(4));
         assert_eq!(v.read(b, 0, &mut buf, src(&r)), Ok(4));

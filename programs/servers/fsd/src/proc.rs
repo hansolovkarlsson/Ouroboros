@@ -33,7 +33,9 @@
 //! reader reads it through its own view (`logring::view`, host-tested):
 //! a read at offset 0 fixes where that reader's file ends, and a stretch
 //! the ring has overwritten reads as one line, `[boot log: N bytes
-//! overwritten]`. Root's alone (0400): it holds every command line typed.
+//! overwritten]`. A reader is the task, the user and the fid, or no fid
+//! for a read by path, so two path readers over the export acting as one
+//! user share a view (`logring::view` says why). Root's alone (0400): it holds every command line typed.
 //! Its size in a `stat` is 0, as for Linux's `/proc` files: a reader reads
 //! to the 0, as `cat` does, and a stat says nothing of what was typed.
 //!
@@ -94,7 +96,11 @@ const LOG_READERS: usize = 4;
 
 /// How many times a read of the log is tried while the kernel answers that
 /// a writer is inside the ring (`LOG_BUSY`: a console lock taken over, a
-/// fault printing on another core) before it is an I/O error.
+/// fault printing on another core) before it is an I/O error, a tick's
+/// sleep between tries: about 2 s, which a fault report on a slow UART
+/// finishes in, where back to back the tries were spent in microseconds
+/// (the review of step 2). A core that halted inside a write leaves the
+/// ring busy for good, and every read then waits this out and fails.
 const LOG_BUSY_TRIES: u32 = 100;
 
 /// The synthetic process filesystem. All state lives in the kernel but the
@@ -382,7 +388,11 @@ fn log_read(at: u64, out: &mut [u8]) -> Result<logring::Read, Error> {
         );
         let [end, next] = info;
         return match r {
-            syscall_abi::LOG_BUSY => continue,
+            syscall_abi::LOG_BUSY => {
+                let now = crate::syscall4::<{ syscall_abi::MONOTONIC_US }>(0, 0, 0, 0);
+                crate::syscall4::<{ syscall_abi::SLEEP_UNTIL }>(now + syscall_abi::TICK_MS * 1000, 0, 0, 0);
+                continue;
+            }
             syscall_abi::LOG_DENIED | syscall_abi::LOG_BAD => Err(Error::Io(crate::disk::DiskError::Io)),
             syscall_abi::LOG_OVERWRITTEN => Ok(logring::Read::Overwritten { next, end }),
             n => Ok(logring::Read::Bytes { n: (n as usize).min(out.len()), end }),

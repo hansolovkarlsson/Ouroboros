@@ -546,7 +546,7 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
                      FOREIGN OBSERVER for both directions of the export)
 ```
 
-Eighty-five-crate workspace (`cargo metadata`'s count, 2026-12-05). `kernel` and the shared libs (`ulib`,
+Eighty-six-crate workspace (`cargo metadata`'s count, 2026-12-06). `kernel` and the shared libs (`ulib`,
 `syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,

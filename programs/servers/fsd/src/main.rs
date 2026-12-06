@@ -1437,7 +1437,7 @@ fn handle_fid_op(
                 return status_reply(reply, syscall_abi::FS_ERROR);
             };
             let (status_slot, result) = reply[..REPLY_PAYLOAD + want].split_at_mut(REPLY_PAYLOAD);
-            match fs.read_at(path, p[1], result, reader(owner, &who)) {
+            match fs.read_at(path, p[1], result, fid_reader(owner, &who, fid)) {
                 Ok(copied) => {
                     status_slot[..8].copy_from_slice(&(copied as u64).to_le_bytes());
                     REPLY_PAYLOAD + copied as usize
@@ -1602,7 +1602,14 @@ struct Caller {
 /// proxies. A request with no caller reads as no user (`u32::MAX`); every
 /// check that matters has refused it already.
 fn reader(owner: u64, who: &Option<Caller>) -> vfs::Reader {
-    vfs::Reader { task: owner, uid: who.as_ref().map_or(u32::MAX, |c| c.uid) }
+    vfs::Reader { task: owner, uid: who.as_ref().map_or(u32::MAX, |c| c.uid), handle: 0 }
+}
+
+/// [`reader`] through fid `fid`, so two fids of one task (a program's two
+/// opens, or two of a remote user's through `netd`) are two readers. A fid
+/// is at least `FID_BASE`, never the 0 a path read has.
+fn fid_reader(owner: u64, who: &Option<Caller>, fid: u64) -> vfs::Reader {
+    vfs::Reader { handle: fid, ..reader(owner, who) }
 }
 
 impl Caller {

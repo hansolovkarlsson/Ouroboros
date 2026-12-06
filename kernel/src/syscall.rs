@@ -1656,7 +1656,8 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
         }
         syscall_abi::LOG_READ => {
             // arg0 = offset, arg1/arg2 = the caller's buffer and its length
-            // (0 reads nothing and answers info alone), arg3 = info, two u64s:
+            // (0 reads nothing and is for info: 0, or LOG_OVERWRITTEN at an
+            // offset no longer held), arg3 = info, two u64s:
             // the log's end, then the offset to read on from. The boot log
             // is fsd's alone to read (CAP_LOG); it serves it as /proc/log,
             // root's file. Every pointer is checked against the caller's own

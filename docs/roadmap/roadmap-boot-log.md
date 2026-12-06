@@ -199,6 +199,14 @@ this arc. What each was weighed against is kept below.
    takes the console lock over or faults inside a write), and a gap in the
    file (no boot overflows the ring); the view's half of the gap is
    host-tested.
+   *Left open by the review of step 2:* a reader is keyed by task, user
+   and fid, so two cluster peers reading by path as the same user share a
+   view, and one's read at 0 moves the other's end (`netd` proxies them all
+   under its own identity, and the host's client reads each piece on a
+   connection of its own, so the connection could not key them). Telling
+   them apart needs `netd` to name the session in the request. And a core
+   that halts inside a ring write leaves the ring busy for good: fsd waits
+   out its tries, a tick apart, and every read of `/proc/log` then fails.
 3. **The card's copy.** `/var/log/boot.<N>` appended on a timer, the oldest
    removed past a count (D3, D6). **Check:** on QEMU, a boot with a hang
    planted after `fsd` is up (the restart rigs' way: a ping to a
