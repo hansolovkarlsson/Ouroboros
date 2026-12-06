@@ -24,6 +24,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod view;
+
 /// The boot's bytes kept whole, then a ring of the latest. See the module doc.
 ///
 /// `repr(C)`, so the layout is fixed for an observer that reads the ring
