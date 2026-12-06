@@ -1010,7 +1010,7 @@ fn handle_ninep(mounts: &mut [Option<vfs::Mount>; MAX_MOUNTS], fids: &mut [Fid; 
                 return status_reply(reply, syscall_abi::FS_ERROR);
             };
             let (status_slot, result) = reply[..REPLY_PAYLOAD + want].split_at_mut(REPLY_PAYLOAD);
-            match fs.read_file(path, result) {
+            match fs.read_file(path, result, reader(owner, &who)) {
                 Ok(size) => {
                     status_slot[..8].copy_from_slice(&(size as u64).to_le_bytes());
                     REPLY_PAYLOAD + (size as usize).min(want)
@@ -1042,7 +1042,7 @@ fn handle_ninep(mounts: &mut [Option<vfs::Mount>; MAX_MOUNTS], fids: &mut [Fid; 
             let want = p[2].min(ninep_abi::NP_READ_MAX);
             let mut chunk = [0u8; syscall_abi::SAFECOPY_MAX as usize];
             let mut at = 0u64;
-            let read = fs.read_each(path, offset, want, &mut chunk, |piece| {
+            let read = fs.read_each(path, offset, want, &mut chunk, reader(owner, &who), |piece| {
                 let r = syscall5::<{ syscall_abi::SAFECOPY }>(
                     call,
                     at,
@@ -1163,7 +1163,7 @@ fn handle_ninep(mounts: &mut [Option<vfs::Mount>; MAX_MOUNTS], fids: &mut [Fid; 
                 return status_reply(reply, syscall_abi::FS_ERROR);
             };
             let (status_slot, result) = reply[..REPLY_PAYLOAD + want].split_at_mut(REPLY_PAYLOAD);
-            match fs.read_at(path, p[1], result) {
+            match fs.read_at(path, p[1], result, reader(owner, &who)) {
                 Ok(copied) => {
                     status_slot[..8].copy_from_slice(&(copied as u64).to_le_bytes());
                     REPLY_PAYLOAD + copied as usize
@@ -1437,7 +1437,7 @@ fn handle_fid_op(
                 return status_reply(reply, syscall_abi::FS_ERROR);
             };
             let (status_slot, result) = reply[..REPLY_PAYLOAD + want].split_at_mut(REPLY_PAYLOAD);
-            match fs.read_at(path, p[1], result) {
+            match fs.read_at(path, p[1], result, reader(owner, &who)) {
                 Ok(copied) => {
                     status_slot[..8].copy_from_slice(&(copied as u64).to_le_bytes());
                     REPLY_PAYLOAD + copied as usize
@@ -1594,6 +1594,15 @@ struct Caller {
     gid: u32,
     groups: [u32; syscall_abi::MAX_SUPP_GROUPS],
     n_groups: usize,
+}
+
+/// Who a read is for, as `vfs`'s reads name it: the sending task's packed
+/// identity (slot and generation, so a later task in the slot is someone
+/// else) and the user it reads as, which for `netd` is the remote user it
+/// proxies. A request with no caller reads as no user (`u32::MAX`); every
+/// check that matters has refused it already.
+fn reader(owner: u64, who: &Option<Caller>) -> vfs::Reader {
+    vfs::Reader { task: owner, uid: who.as_ref().map_or(u32::MAX, |c| c.uid) }
 }
 
 impl Caller {

@@ -308,6 +308,10 @@ pub(crate) const CAP_CON: u32 = 1 << 17;
 /// the network server holds it - ordinary tasks reach the network only
 /// through it (a `NETOP_*` message).
 pub(crate) const CAP_NET: u32 = 1 << 18;
+/// `CAP_LOG`: may use `LOG_READ` (the kernel's boot log). Only the
+/// filesystem server holds it - it serves the log as `/proc/log`, root's
+/// to read, and every other task reaches it only through that file.
+pub(crate) const CAP_LOG: u32 = 1 << 19;
 
 // Send-mask bits (low `NUM_TASKS` bits of a `Caps` word): bit `t` set means
 // "may initiate a send/call to slot `t`". Named per target for readability.
@@ -346,7 +350,8 @@ fn caps_for_slot(slot: usize) -> u32 {
         // reads its configuration again. The mask cannot narrow TO_NET to
         // one op, so netd refuses anything else from this slot
         // (drain_mailbox).
-        syscall_abi::FSD_TASK => TO_CON | TO_NET | CAP_BLOCK,
+        // CAP_LOG since 2026-12-06: it serves the boot log as /proc/log.
+        syscall_abi::FSD_TASK => TO_CON | TO_NET | CAP_BLOCK | CAP_LOG,
         // Console server: only ever replies (MSG_REPLY), so no send-mask
         // bits; owns the console device.
         syscall_abi::CON_TASK => CAP_CON,

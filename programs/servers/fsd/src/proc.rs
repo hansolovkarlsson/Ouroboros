@@ -12,8 +12,9 @@
 //!
 //! Layout:
 //! ```text
-//!   /              ->  cpus 0/ 1/ 2/ ... the cores file, then one dir per scheduler slot
+//!   /              ->  cpus log 0/ 1/ 2/ ... the two files, then one dir per scheduler slot
 //!   /cpus          ->  "4\n"             how many cores take tasks (CORE_INFO_UP; since 2026-10-11)
+//!   /log           ->  the boot log       every byte the console was given (LOG_READ; since 2026-12-06)
 //!   /<n>           ->  state core stackfree   the slot's files
 //!   /<n>/state     ->  "runnable\n" | "blocked\n" | "zombie\n" | "unused\n"
 //!   /<n>/core      ->  "1\n" | "none\n"   the core executing the task now (CORE_INFO_TASK_CORE; since 2026-10-11)
@@ -21,8 +22,20 @@
 //! ```
 //!
 //! Every node is root's: a directory `r-xr-xr-x`, a file `r--r--r--`, and
-//! `stackfree` alone `r--------`, which `fsd`'s permission checks enforce
+//! `stackfree` and `log` `r--------`, which `fsd`'s permission checks enforce
 //! for a local user and a cluster peer alike (`stat`, below).
+//!
+//! **`/log`** is the kernel's boot log (`docs/roadmap/roadmap-boot-log.md`,
+//! step 2), read from the kernel's ring by `LOG_READ`, which answers this
+//! server alone. It is no line made at the read: it is up to 256 KB of
+//! everything the console was given since the kernel's first line, and it
+//! grows while it is read, by what a reader on the console prints. So each
+//! reader reads it through its own view (`logring::view`, host-tested):
+//! a read at offset 0 fixes where that reader's file ends, and a stretch
+//! the ring has overwritten reads as one line, `[boot log: N bytes
+//! overwritten]`. Root's alone (0400): it holds every command line typed.
+//! Its size in a `stat` is 0, as for Linux's `/proc` files: a reader reads
+//! to the 0, as `cat` does, and a stat says nothing of what was typed.
 //!
 //! Every file here is generated at the instant it is read, and its size in a
 //! listing or a `stat` is that instant's too: `state` is 8 or 9 bytes and
@@ -55,6 +68,7 @@
 use core::ops::ControlFlow;
 
 use crate::fat32::Error;
+use crate::vfs::Reader;
 
 /// The type bits of a mode (`S_IFMT`'s directory and regular file), as ext2
 /// stores them and `ls -l` reads them.
@@ -68,8 +82,26 @@ const S_IFREG: u16 = 0x8000;
 /// one rule, not the rule.
 const STACKFREE_MODE: u16 = 0o400;
 
-/// The synthetic process filesystem. Zero-sized - all state lives in the kernel.
-pub struct Fs;
+/// The boot log's mode: root's to read and nobody else's, since it holds
+/// every command line typed (the plan's D4).
+const LOG_MODE: u16 = 0o400;
+
+/// How many readers of `/log` keep their own end at once: the console's
+/// `cat`, a remote reader or two, and a spare. A reader past these gives up
+/// the least recent's, which then reads on with an end of its own
+/// (`logring::view`).
+const LOG_READERS: usize = 4;
+
+/// How many times a read of the log is tried while the kernel answers that
+/// a writer is inside the ring (`LOG_BUSY`: a console lock taken over, a
+/// fault printing on another core) before it is an I/O error.
+const LOG_BUSY_TRIES: u32 = 100;
+
+/// The synthetic process filesystem. All state lives in the kernel but the
+/// boot log's readers' views.
+pub struct Fs {
+    log: logring::view::View<LOG_READERS>,
+}
 
 /// What a `/proc` path names.
 enum Node {
@@ -87,6 +119,8 @@ enum Node {
     StackFree(u64),
     /// `/cpus` - how many cores take tasks.
     Cpus,
+    /// `/log` - the kernel's boot log.
+    Log,
     /// A path beneath one of the files (`/cpus/x`, `/<n>/state/x`,
     /// `/<n>/core/x`, `/<n>/stackfree/x`): not a directory, as a path under a file answers on the
     /// disk arms (the high reviews of #270 and #271).
@@ -97,7 +131,7 @@ enum Node {
 
 impl Fs {
     pub fn new() -> Self {
-        Fs
+        Fs { log: logring::view::View::new() }
     }
 
     /// No backing partition (synthetic) - reported as LBA 0 in the mount info.
@@ -116,7 +150,7 @@ impl Fs {
                 // slot (0.. until the kernel reports no such slot). Includes
                 // unused slots - their `state` file just reads "unused", the
                 // same as `ps` shows.
-                if f("cpus", false).is_break() {
+                if f("cpus", false).is_break() || f("log", false).is_break() {
                     return Ok(());
                 }
                 let mut i = 0u64;
@@ -144,13 +178,13 @@ impl Fs {
                 }
                 Ok(())
             }
-            Node::State(_) | Node::Core(_) | Node::StackFree(_) | Node::Cpus | Node::UnderFile => Err(Error::NotADirectory),
+            Node::State(_) | Node::Core(_) | Node::StackFree(_) | Node::Cpus | Node::Log | Node::UnderFile => Err(Error::NotADirectory),
             Node::NotFound => Err(Error::NotFound),
         }
     }
 
-    pub fn read_file(&mut self, path: &str, buf: &mut [u8]) -> Result<u32, Error> {
-        self.read_at(path, 0, buf)
+    pub fn read_file(&mut self, path: &str, buf: &mut [u8], reader: Reader) -> Result<u32, Error> {
+        self.read_at(path, 0, buf, reader)
     }
 
     /// [`read_at`](Self::read_at) a piece at a time, as the disk arms do. A
@@ -162,16 +196,22 @@ impl Fs {
         offset: u64,
         want: u64,
         buf: &mut [u8],
+        reader: Reader,
         sink: impl FnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<(u64, bool), Error> {
-        crate::vfs::read_pieces(offset, want, buf, |o, b| self.read_at(path, o, b), sink)
+        crate::vfs::read_pieces(offset, want, buf, |o, b| self.read_at(path, o, b, reader), sink)
     }
 
-    pub fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<u32, Error> {
+    /// `reader` is who reads, which only `/log` asks: see the module doc.
+    pub fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8], reader: Reader) -> Result<u32, Error> {
         match parse(path) {
             Node::Root | Node::Task => Err(Error::NotAFile),
             Node::UnderFile => Err(Error::NotADirectory),
             Node::NotFound => Err(Error::NotFound),
+            Node::Log => {
+                let len = buf.len().min(syscall_abi::LOG_READ_MAX as usize);
+                self.log.read(reader, offset, &mut buf[..len], log_read).map(|n| n as u32)
+            }
             file => {
                 let mut line = [0u8; LINE_MAX];
                 let len = file_bytes(&file, &mut line);
@@ -199,6 +239,8 @@ impl Fs {
             // is the longest line it could hold, whatever it holds; a
             // reader reads to the short read, as for every file here.
             Node::StackFree(_) => (LINE_MAX as u64, S_IFREG | STACKFREE_MODE),
+            // Read to the 0, not to a size: see the module doc.
+            Node::Log => (0, S_IFREG | LOG_MODE),
             file => {
                 let mut line = [0u8; LINE_MAX];
                 (file_bytes(&file, &mut line) as u64, S_IFREG | 0o444)
@@ -251,8 +293,8 @@ fn file_bytes(node: &Node, buf: &mut [u8; LINE_MAX]) -> usize {
         Node::Core(n) => core_bytes(*n, buf),
         Node::StackFree(n) => stackfree_bytes(*n, buf),
         Node::Cpus => cpus_bytes(buf),
-        // Not files; the callers' matches keep them out.
-        Node::Root | Node::Task | Node::UnderFile | Node::NotFound => 0,
+        // Not files, or not a line; the callers' matches keep them out.
+        Node::Root | Node::Task | Node::Log | Node::UnderFile | Node::NotFound => 0,
     }
 }
 
@@ -325,6 +367,30 @@ fn stackfree_bytes(n: u64, buf: &mut [u8; LINE_MAX]) -> usize {
     }
 }
 
+/// The kernel's boot log from ring offset `at` into `out`, by `LOG_READ`,
+/// as `logring::view` asks for it. A busy ring is asked again; a refusal is
+/// an `fsd` the kernel no longer takes for the filesystem server, and a bad
+/// range a bug here, both an I/O error to the reader.
+fn log_read(at: u64, out: &mut [u8]) -> Result<logring::Read, Error> {
+    for _ in 0..LOG_BUSY_TRIES {
+        let mut info = [0u64; 2];
+        let r = crate::syscall4::<{ syscall_abi::LOG_READ }>(
+            at,
+            out.as_mut_ptr() as u64,
+            out.len() as u64,
+            info.as_mut_ptr() as u64,
+        );
+        let [end, next] = info;
+        return match r {
+            syscall_abi::LOG_BUSY => continue,
+            syscall_abi::LOG_DENIED | syscall_abi::LOG_BAD => Err(Error::Io(crate::disk::DiskError::Io)),
+            syscall_abi::LOG_OVERWRITTEN => Ok(logring::Read::Overwritten { next, end }),
+            n => Ok(logring::Read::Bytes { n: (n as usize).min(out.len()), end }),
+        };
+    }
+    Err(Error::Io(crate::disk::DiskError::Io))
+}
+
 /// Copy `src[offset..]` into `buf`, returning the byte count (0 at/past the end).
 fn copy_out(src: &[u8], offset: u64, buf: &mut [u8]) -> u32 {
     let off = offset as usize;
@@ -356,7 +422,10 @@ fn parse(path: &str) -> Node {
     if &b[i..] == b"cpus" {
         return Node::Cpus;
     }
-    if b[i..].starts_with(b"cpus/") {
+    if &b[i..] == b"log" {
+        return Node::Log;
+    }
+    if b[i..].starts_with(b"cpus/") || b[i..].starts_with(b"log/") {
         return Node::UnderFile;
     }
     // First component: the slot number (all digits).

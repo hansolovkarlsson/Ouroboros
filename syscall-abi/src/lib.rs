@@ -303,6 +303,47 @@ pub const KILL: u64 = 19;
 /// #437.
 pub const KILL_ID: u64 = 80;
 
+/// `(offset, buf, len, info)` -> the count of bytes of the kernel's boot log
+/// copied to `buf`, from `offset` on (`docs/roadmap/roadmap-boot-log.md`,
+/// step 2). The boot log is every byte the console was given, from the
+/// kernel's first log line, in a ring (`kernel/src/bootlog.rs`): its first
+/// 64 KB kept whole, then the latest. An **offset** is a byte's place in
+/// everything written since boot, so a reader that keeps its own reads on
+/// without missing or repeating a byte. A count of 0 is the end, or `len`
+/// 0, which reads nothing and only answers `info`.
+///
+/// `info`, two `u64`s in the caller's memory, is written on every answer
+/// but [`LOG_DENIED`] and [`LOG_BAD`]: the log's end (the offset the next
+/// byte will get), then the offset to read on from, which after
+/// [`LOG_OVERWRITTEN`] is the first byte past `offset` still held.
+/// `len` is at most [`LOG_READ_MAX`].
+///
+/// Answered to the filesystem server alone (`CAP_LOG`), which serves it as
+/// `/proc/log`, root's to read: the log holds every command line typed.
+/// Bytes the ring could not record, because another writer was inside it,
+/// are marked in it where they were lost (`[boot log: N bytes not
+/// recorded]`), so they are not a gap in the offsets.
+pub const LOG_READ: u64 = 81;
+
+/// The most [`LOG_READ`] copies a call: one `SAFECOPY` piece, what `fsd`
+/// hands its client at a time.
+pub const LOG_READ_MAX: u64 = SAFECOPY_MAX;
+
+/// [`LOG_READ`]'s answer when the bytes at `offset` have been overwritten:
+/// `info[1]` is the first offset past it still held.
+pub const LOG_OVERWRITTEN: u64 = u64::MAX;
+
+/// [`LOG_READ`]'s answer to a caller that is not the filesystem server.
+pub const LOG_DENIED: u64 = u64::MAX - 1;
+
+/// [`LOG_READ`]'s answer when `buf` or `info` is not in the caller's own
+/// memory, or `len` is past [`LOG_READ_MAX`].
+pub const LOG_BAD: u64 = u64::MAX - 2;
+
+/// [`LOG_READ`]'s answer when a writer is inside the ring: a console lock
+/// taken over, or a fault printing on another core. Read again.
+pub const LOG_BUSY: u64 = u64::MAX - 3;
+
 /// `(task index, foreground)` -> `0` on success, [`TASK_ERR_PROTECTED`]
 /// (idle or a server can't be foregrounded, OR the caller does not
 /// currently own the keyboard - only the owner may hand it off, so the

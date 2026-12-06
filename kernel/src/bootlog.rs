@@ -21,10 +21,17 @@
 //!   kernel makes no such call stands (CLAUDE.md).
 //!
 //! The ring holds bytes as they were given, before `Console::write_out`
-//! turns a bare `\n` into `\r\n`. Nothing reads it yet but the rig: QEMU's
-//! monitor dumps it from memory at the address the kernel prints
-//! ([`announce`]), and `make test-boot-log` lays it beside the serial
-//! capture. A `LOG_READ` syscall and `/proc/log` are step 2.
+//! turns a bare `\n` into `\r\n`. [`read`] is how it is read (step 2):
+//! the `LOG_READ` syscall, answered to `fsd` alone, which serves it as
+//! `/proc/log`. QEMU's monitor also dumps it from memory at the address the
+//! kernel prints ([`announce`]), the observer `make test-boot-log` lays
+//! beside the serial capture.
+//!
+//! A write [`record`] turns away is counted in [`DROPPED`], and the next
+//! write that gets in puts a line in the ring first, `[boot log: N bytes
+//! not recorded]`: the bytes have no offsets, so a reader learns of them
+//! where they were lost, in the text, and not from a count it would have to
+//! place.
 //!
 //! Not in the ring: the firmware's own output, a `uefi::println!` (the uefi
 //! crate's panic handler before the exit; `sdscan.rs`'s `\SDDUMP` hex), and
@@ -63,23 +70,57 @@ static LOG: SyncCell<Ring> = SyncCell::new(Ring::new());
 /// step 1).
 static WRITING: AtomicBool = AtomicBool::new(false);
 
-/// Bytes [`record`] dropped because another writer was inside the ring.
-/// Class E. Nothing reads it yet; `LOG_READ` (step 2) is where a reader
-/// learns of a gap.
+/// Bytes [`record`] dropped because another writer, or a reader, was inside
+/// the ring. Class E.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// How much of [`DROPPED`] the ring has a marker line for. Class E: read and
+/// written by [`record`] alone, under [`WRITING`].
+static MARKED: AtomicU64 = AtomicU64::new(0);
 
 /// `bytes` into the ring. The caller holds the console lock (`console::lock`),
 /// which orders the writes of different cores; [`WRITING`] makes each one
-/// whole, dropping a write that would overlap another rather than mixing
-/// the two.
+/// whole, dropping a write that would overlap another (or a [`read`])
+/// rather than mixing the two.
 pub(crate) fn record(bytes: &[u8]) {
     if WRITING.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         DROPPED.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         return;
     }
     // SAFETY: WRITING is held, so this is the ring's one writer (see `LOG`).
-    unsafe { (*LOG.get()).write(bytes) };
+    let ring = unsafe { &mut *LOG.get() };
+    // Bytes turned away since the last marker: said in the ring, before
+    // these, where they were lost.
+    let dropped = DROPPED.load(Ordering::Relaxed);
+    let marked = MARKED.load(Ordering::Relaxed);
+    if dropped > marked {
+        let mut line = [0u8; logring::view::MARKER_MAX];
+        let n = logring::view::dropped_marker(dropped - marked, &mut line);
+        ring.write(&line[..n]);
+        MARKED.store(dropped, Ordering::Relaxed);
+    }
+    ring.write(bytes);
     WRITING.store(false, Ordering::Release);
+}
+
+/// The ring from `offset` into `out` (`LOG_READ`), or `None` when a writer
+/// is inside it: a console lock taken over, or a fault printing on another
+/// core. Takes the console lock as a writer does, so an ordinary write
+/// waits for the copy rather than being turned away, and [`WRITING`], so
+/// one that does not wait is turned away (and marked) rather than mixed
+/// with the copy.
+pub(crate) fn read(offset: u64, out: &mut [u8]) -> Option<logring::Read> {
+    let held = console::lock();
+    let got = if WRITING.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+        // SAFETY: WRITING is held, so no writer is in the ring (see `LOG`).
+        let read = unsafe { (*LOG.get()).read(offset, out) };
+        WRITING.store(false, Ordering::Release);
+        Some(read)
+    } else {
+        None
+    };
+    console::unlock(held);
+    got
 }
 
 /// Prints where the ring is, for the rig that reads it from memory: its

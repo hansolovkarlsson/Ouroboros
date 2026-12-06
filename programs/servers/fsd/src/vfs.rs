@@ -30,6 +30,8 @@ use crate::proc;
 /// Failure reasons, shared across every filesystem arm (defined in `fat32.rs`,
 /// which held the only arm originally; now shared by the exFAT arm too).
 pub use crate::fat32::Error;
+/// Who a read is for: see [`Filesystem::read_file`].
+pub use logring::view::Reader;
 
 /// A broken-down calendar timestamp (local time as the filesystem stores it) -
 /// deliberately not an epoch, so no filesystem's differing epoch leaks into the
@@ -394,12 +396,16 @@ impl Filesystem {
         }
     }
 
-    pub fn read_file(&mut self, path: &str, buf: &mut [u8]) -> Result<u32, Error> {
+    /// Every read names its [`Reader`], the task and the user it reads as,
+    /// which the disk arms do not use and `/proc/log` does: a file read by
+    /// path, with no descriptor, whose end is fixed per reader (proc.rs).
+    /// A parameter, not a setter: a read site cannot forget it.
+    pub fn read_file(&mut self, path: &str, buf: &mut [u8], reader: Reader) -> Result<u32, Error> {
         match self {
             Filesystem::Fat32(fs) => fs.read_file(path, buf),
             Filesystem::ExFat(fs) => fs.read_file(path, buf),
             Filesystem::Ext2(fs) => fs.read_file(path, buf),
-            Filesystem::Proc(fs) => fs.read_file(path, buf),
+            Filesystem::Proc(fs) => fs.read_file(path, buf, reader),
         }
     }
 
@@ -416,12 +422,12 @@ impl Filesystem {
         }
     }
 
-    pub fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<u32, Error> {
+    pub fn read_at(&mut self, path: &str, offset: u64, buf: &mut [u8], reader: Reader) -> Result<u32, Error> {
         match self {
             Filesystem::Fat32(fs) => fs.read_at(path, offset, buf),
             Filesystem::ExFat(fs) => fs.read_at(path, offset, buf),
             Filesystem::Ext2(fs) => fs.read_at(path, offset, buf),
-            Filesystem::Proc(fs) => fs.read_at(path, offset, buf),
+            Filesystem::Proc(fs) => fs.read_at(path, offset, buf, reader),
         }
     }
 
@@ -434,13 +440,14 @@ impl Filesystem {
         offset: u64,
         want: u64,
         buf: &mut [u8],
+        reader: Reader,
         sink: impl FnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<(u64, bool), Error> {
         match self {
             Filesystem::Fat32(fs) => fs.read_each(path, offset, want, buf, sink),
             Filesystem::ExFat(fs) => fs.read_each(path, offset, want, buf, sink),
             Filesystem::Ext2(fs) => fs.read_each(path, offset, want, buf, sink),
-            Filesystem::Proc(fs) => fs.read_each(path, offset, want, buf, sink),
+            Filesystem::Proc(fs) => fs.read_each(path, offset, want, buf, reader, sink),
         }
     }
 
