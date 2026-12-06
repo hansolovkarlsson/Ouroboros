@@ -161,11 +161,44 @@ this arc. What each was weighed against is kept below.
    `main` at `1a1ee78b`): the Pi booted to a login and powered off with no
    fault, the pre-exit lines in the uefi crate's shape on serial
    (`testing-pi4.md` section 6). What the ring holds there waits on step 4.
-2. **`LOG_READ` and `/proc/log`.** The syscall, gated to `fsd`, and the
+2. **`LOG_READ` and `/proc/log`.** *Done 2026-12-06.* The syscall, gated to `fsd`, and the
    file, 0400. **Check:** the rig reads `/proc/log` as root and is refused
    as a user, and reads it over the 9P export with `np9p_client.py`, the
    foreign observer, against the transcript; `make test-mount-gate`'s shape
    for the gate (another task's call refused).
+   *As built:* `LOG_READ(offset, buf, len, info)` behind `CAP_LOG`, which
+   `fsd` alone holds, copies under the console lock and the ring's writer
+   flag and writes the end and where to read on from into `info`. Two
+   things the plan did not say were found on the way:
+   - **The file grows by what is read.** The ring holds what the console
+     shows, so `cat /proc/log` on a serial console writes each byte it reads
+     back into the ring, and read to its end it never ends. And `cat` reads
+     by path, opening nothing, so there is no descriptor to hold an end.
+     `fsd` keeps a small view per reader (`logring::view`, keyed by the
+     task's packed identity and the uid it reads as): a read at offset 0
+     fixes that reader's end. An overwritten stretch reads as one line,
+     `[boot log: N bytes overwritten]`, and the reader goes on a marker's
+     length past the first byte held: put at that byte exactly, its own
+     echoed marker lapped it, and it printed marker after marker (the host
+     model found it). Size 0 in a stat, as for Linux's `/proc`.
+   - **`DROPPED` is marked in the ring**, `[boot log: N bytes not
+     recorded]`, by the next write that gets in: the bytes have no offsets,
+     so a count beside them could not say where they were lost.
+   `make test-boot-log` now also has `logprobe` (`LOG_READ` from an
+   ordinary task, even as root) denied; root's `cat /proc/log` end, by
+   count and by the console falling silent at the prompt, printing the
+   capture from the kernel's first byte up to its own command line; the
+   host's 9P client read it 512 bytes a connection to its 0 and get the
+   capture too, and as `guest` be refused; and the ordinary `user` be
+   refused both ways. All passed on one core and under `SMP=4`. Three
+   controls each failed it: the end not fixed by a read, the gate removed,
+   the file 0444. The first was blind at first: a `cat` that never ended
+   echoed its echoes, and the count of exit lines it waited for came back
+   that way, so the end check now also asks for silence at the prompt.
+   *Not run by any rig:* the ring's dropping path and its marker (no rig
+   takes the console lock over or faults inside a write), and a gap in the
+   file (no boot overflows the ring); the view's half of the gap is
+   host-tested.
 3. **The card's copy.** `/var/log/boot.<N>` appended on a timer, the oldest
    removed past a count (D3, D6). **Check:** on QEMU, a boot with a hang
    planted after `fsd` is up (the restart rigs' way: a ping to a
