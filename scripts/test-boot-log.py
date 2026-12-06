@@ -170,13 +170,22 @@ def proc_log(guest):
     n = len(EXITED.findall(shown))
     mark = len(shown)
     guest.type_line("cat /proc/log")
+    # The count alone is not the end: a cat that never ends echoes its own
+    # echo, and the n lines come back again and again (the control with the
+    # end not fixed passed a count-only check, 2026-12-06). So the console
+    # must also fall silent, at the shell's prompt, with no more than 2n+1.
     ended = False
     for _ in range(120):
-        if len(EXITED.findall(guest.transcript())) >= 2 * n + 1:
-            ended = True
+        now = guest.transcript()
+        if len(EXITED.findall(now)) >= 2 * n + 1:
+            time.sleep(3)
+            later = guest.transcript()
+            ended = (later == now and later.rstrip(" ").endswith("#")
+                     and len(EXITED.findall(later)) == 2 * n + 1)
             break
         time.sleep(0.5)
-    check(ended, f"root's `cat /proc/log` on the console ends, though what it prints goes back into the log ({n} exits before it)")
+    check(ended, f"root's `cat /proc/log` on the console ends, though what it prints goes back into the log "
+                 f"({n} exits before it, {len(EXITED.findall(guest.transcript()))} after, want {2 * n + 1})")
     guest.wait_for(PROMPT, timeout=10)
     printed = guest.transcript()[mark:].replace("\r", "")
     # From the line after the command's echo to the start of cat's own exit
