@@ -1699,6 +1699,46 @@ Hans re-staged card and stick and booted; the monitor shows a solid block
 cursor, as expected. The console had drawn none since it moved to `cond`,
 so this is the first cursor the board's screen has had.
 
+**2026-12-06: the boot log's ring and the kernel's own logger on the board
+(boot-log step 1, #515).** The card re-staged by `make bootstick PI=1`
+from `main` at `1a1ee78b` (the closeout after #515), its `/etc`, `/Users`,
+boot counter and `RPI_EFI.fd` carried; no stick, the cable on the serial
+port. The first boot of a kernel that writes every console byte into a
+ring and logs through its own `log::Log` before the exit, replacing the
+uefi crate's logger, which only QEMU had run. One boot, boot 52:
+
+```
+[ INFO]: kernel/src/main.rs@208: Ouroboros kernel: UEFI stage alive, build 1a1ee78bf0f5 debug, on its own stack ...
+[ INFO]: kernel/src/bootid.rs@131: Ouroboros kernel: boot identity: boot 52; from before this boot: variable absent, file present; ...
+[ INFO]: kernel/src/main.rs@672: Ouroboros kernel: exiting boot services
+Ouroboros kernel: boot services exited, console live, build 1a1ee78bf0f5 debug
+Ouroboros kernel: running at EL2 after the exit
+Ouroboros kernel: boot log ring at 0x37794000, 262144 bytes, the first 65536 kept, count at +262144
+Ouroboros kernel: dropped from EL2 to EL1, on our own tables and vectors (GIC system registers: not implemented)
+Ouroboros kernel: smp: 3 of 3 started cores up, 4 cores in all
+Ouroboros kernel: sd: block device installed for the filesystem server, the boot disk, ahead of any USB stick
+fsd: ext2 mounted, disk commands available
+netd: address 192.168.77.2/24, gateway 192.168.77.1, dns none (from /etc/net)
+```
+
+Every line before the exit came through the kernel's logger in the uefi
+crate's shape (`[ INFO]: file@line: ...`, and `[ WARN]` for the
+devicetree and GOP misses, as before), on the serial port. After the exit
+the ring was placed and the boot went on as on 2026-11-20: the drop to
+EL1, the identity map, the xHCI and its hub, the GENET up at 1000 Mb/s
+with its first frame received, the card as the root, the three secondary
+cores up, ticking and answering a kick, and the servers ready. As `root`:
+`bootid` read `boot 52`, `variable no, file yes`; `mount -p /proc` then
+`cat /proc/cpus` printed `4` (`/proc` is not mounted at boot, as on
+2026-10-11); `shutdown` powered the board off. No `EXCEPTION`, `SError`,
+`halted` or `panic` in the capture, 97 kernel lines.
+**What this boot does not show:** what the ring holds. Nothing on the
+board can read it until step 2's `LOG_READ`, and QEMU's monitor, the
+observer `make test-boot-log` uses, has no counterpart here. The boot
+shows that writing the ring and the new logger break nothing on the Pi,
+and that the pre-exit lines keep their shape; the ring's contents against
+this capture wait on step 4.
+
 ---
 
 ## 7. Risks, ranked

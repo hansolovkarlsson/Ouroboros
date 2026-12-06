@@ -157,7 +157,10 @@ this arc. What each was weighed against is kept below.
    observer is not the kernel's code (`make test-boot-log`). Both controls
    failed it. The first run of the pre-exit control passed the
    byte-for-byte check, anchored on the ring's own first line; it is
-   anchored on the capture's now.
+   anchored on the capture's now. *On the board* 2026-12-06 (boot 52,
+   `main` at `1a1ee78b`): the Pi booted to a login and powered off with no
+   fault, the pre-exit lines in the uefi crate's shape on serial
+   (`testing-pi4.md` section 6). What the ring holds there waits on step 4.
 2. **`LOG_READ` and `/proc/log`.** The syscall, gated to `fsd`, and the
    file, 0400. **Check:** the rig reads `/proc/log` as root and is refused
    as a user, and reads it over the 9P export with `np9p_client.py`, the
