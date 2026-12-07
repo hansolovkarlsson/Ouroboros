@@ -27,11 +27,17 @@
 //!
 //! **What.** The ring from offset 0, as `LOG_READ` answers it: its bytes,
 //! and a stretch overwritten before it was copied as one line, `[boot log:
-//! N bytes overwritten]` (`logring::view`'s spelling). A start makes the file
-//! empty first, so a restarted `fsd` writes again what the ring still holds,
-//! and a file of the same name from an earlier boot is replaced. A machine
+//! N bytes overwritten]` (`logring::view`'s spelling), the copy going on
+//! [`MARGIN`] past the first byte held, and at most one marker a pass. A
+//! start makes the file empty first, so a file of the same name from an
+//! earlier boot is replaced, and a restarted `fsd` writes again what the
+//! ring still holds: past a wrap, bytes the disk had and the ring no longer
+//! has are lost from the file, a stretch of them one marker line (a known
+//! limit, the review of step 3: resuming the old file would mean finding
+//! where in the ring it ended, which its markers leave a guess). A machine
 //! with no boot counter (`BOOT_ID_NONE`) keeps `boot.none`, the last boot's.
-//! The file is root's, 0600 where the volume keeps modes: it holds every
+//! The file is root's (made so, since ext2 keeps a rewritten file's owner),
+//! 0600 where the volume keeps modes: it holds every
 //! command line typed, as `/proc/log` does (D4).
 //!
 //! **What is kept.** [`KEEP`] numbered files, this boot's included: a start
@@ -40,7 +46,8 @@
 //! number above this boot's is left, and so is any other name.
 //!
 //! **When it fails.** A step that fails says so once on the console, and
-//! the copy rests until the root changes. A start that succeeds says
+//! the copy rests until the root changes; an old file that will not be
+//! removed is said and the copy goes on. A start that succeeds says
 //! nothing, so the line cannot land inside another program's output.
 
 // No disk handle of its own, ever (make check-disk-handle).
@@ -57,6 +64,11 @@ const INTERVAL_US: u64 = 2_000_000;
 /// The most one pass writes, so a pass is short beside the supervisor's
 /// 2.5 s (a whole 256 KB ring is copied in eight passes).
 const PASS_MAX: usize = 32 * 1024;
+
+/// How far past the first byte the ring still holds a copy goes on after
+/// an overwritten stretch, those bytes counted in its marker: room for what
+/// the console prints while the marker is written.
+const MARGIN: u64 = 4096;
 
 /// How many boots' files are kept, this one's included.
 const KEEP: u64 = 8;
@@ -94,13 +106,13 @@ impl LogCopy {
         LogCopy { next_us: 0, root: None, state: State::Start }
     }
 
-    /// One pass if the interval has passed, on `mounts[0]`, the root.
+    /// One pass if the interval has passed, on `mounts[0]`, the root. The
+    /// root is looked at after every request, before the interval: an
+    /// `unmount`, a `format` and a `mount` of the same partition inside one
+    /// interval are each a request, so the unmount's own tick sees no root
+    /// and the next one a new start (the review of step 3: looked at only at
+    /// a pass, the copy went on appending to a file the format had removed).
     pub fn tick(&mut self, mounts: &mut [Option<vfs::Mount>]) {
-        let now = crate::syscall4::<{ syscall_abi::MONOTONIC_US }>(0, 0, 0, 0);
-        if now < self.next_us {
-            return;
-        }
-        self.next_us = now + INTERVAL_US;
         let Some(mount) = mounts.first_mut().and_then(|m| m.as_mut()) else {
             self.root = None;
             return;
@@ -114,6 +126,11 @@ impl LogCopy {
             self.root = Some(root);
             self.state = State::Start;
         }
+        let now = crate::syscall4::<{ syscall_abi::MONOTONIC_US }>(0, 0, 0, 0);
+        if now < self.next_us {
+            return;
+        }
+        self.next_us = now + INTERVAL_US;
         let fs = mount.fs_mut();
         let boot = crate::syscall4::<{ syscall_abi::BOOT_ID }>(syscall_abi::BOOT_ID_COUNTER, 0, 0, 0);
         let mut buf = [0u8; PATH_MAX];
@@ -171,12 +188,20 @@ fn start(fs: &mut vfs::Filesystem, boot: u64, path: &str) -> Result<bool, &'stat
         Ok(_) | Err(Error::NotFound) => return Ok(false),
         Err(_) => return Err("looking for /var/log"),
     }
-    if boot != syscall_abi::BOOT_ID_NONE {
-        remove_old(fs, boot).map_err(|_| "removing the oldest boot files")?;
+    // Best effort: an old file that will not go is said, and this boot's
+    // log is kept all the same (the review of step 3).
+    if boot != syscall_abi::BOOT_ID_NONE && remove_old(fs, boot).is_err() {
+        failed("removing the oldest boot files");
     }
     // Root's, whoever the last request was for: each request sets its own.
     fs.set_creator(0, 0);
     fs.write_file(path, &[]).map_err(|_| "making the file")?;
+    // A file rewritten keeps its inode's owner on ext2, so a boot.<N> some
+    // user made before is made root's here, then 0600.
+    match fs.chown(path, Some(0), Some(0)) {
+        Ok(()) | Err(Error::Unsupported) => {}
+        Err(_) => return Err("making the file root's"),
+    }
     match fs.chmod(path, 0o600) {
         Ok(()) | Err(Error::Unsupported) => Ok(true),
         Err(_) => Err("making the file root's alone"),
@@ -238,6 +263,7 @@ fn boot_number(name: &[u8]) -> Option<u64> {
 fn copy(fs: &mut vfs::Filesystem, path: &str, mut at: u64, mut size: u64) -> Result<(u64, u64), ()> {
     let mut buf = [0u8; syscall_abi::LOG_READ_MAX as usize];
     let mut written = 0;
+    let mut marked = false;
     while written < PASS_MAX {
         let piece: &[u8] = match crate::proc::log_read_once(at, &mut buf) {
             Some(Ok(logring::Read::Bytes { n: 0, .. })) => break,
@@ -245,10 +271,20 @@ fn copy(fs: &mut vfs::Filesystem, path: &str, mut at: u64, mut size: u64) -> Res
                 at += n as u64;
                 &buf[..n]
             }
-            Some(Ok(logring::Read::Overwritten { next, .. })) => {
+            // Once per pass: a second is a console outrunning the copy, and
+            // the next pass goes on.
+            Some(Ok(logring::Read::Overwritten { .. })) if marked => break,
+            Some(Ok(logring::Read::Overwritten { next, end })) => {
+                // On from MARGIN past the first byte held, not at it: once
+                // the ring is full every byte printed overwrites its oldest,
+                // so one printed during this marker's write made the next
+                // read Overwritten again, and a pass wrote markers alone
+                // (the review of step 3; logring::view's SLACK, for an echo).
+                let to = next.saturating_add(MARGIN).min(end);
                 let mut line = [0u8; logring::view::MARKER_MAX];
-                let len = logring::view::overwritten_marker(next - at, &mut line);
-                at = next;
+                let len = logring::view::overwritten_marker(to - at, &mut line);
+                at = to;
+                marked = true;
                 buf[..len].copy_from_slice(&line[..len]);
                 &buf[..len]
             }

@@ -9,8 +9,11 @@ copy's boot counter is raised to 99 in place, so this boot is 100, and
 boot.107 (a number above this boot's), boot.keep and boot.007 (names that
 are not a boot's number as fsd spells one), and a stale boot.100 (what a
 counter that did not persist would meet). The guest logs in as root, echoes
-a mark, and the rig waits 8 s and cuts the power (QEMU stopped, the guest
-told nothing), as a hang or a pulled plug would leave the disk. The image's
+a mark, and the rig waits 8 s of the guest's time (400 ticks, read with
+`uptime`: QEMU's ticks lag the wall clock on a loaded host, so a wall-clock
+wait could end before the copy's interval and ping, the review of step 3)
+and cuts the power (QEMU stopped, the guest told nothing), as a hang or a
+pulled plug would leave the disk. The image's
 root is read on the host after with debugfs.
 
 Checks:
@@ -20,9 +23,9 @@ Checks:
 - boot.100 is the serial capture from the kernel's first byte, byte for
   byte as far as it goes (`\\r` taken out of both, as test-boot-log does),
   so the stale boot.100 was replaced and nothing else written in it;
-- it holds the mark's line, echoed 8 s before the power went: the copy is
-  at most an interval and a ping behind the console, about 3.3 s of the
-  guest's time, and 8 s leaves room for a loaded host's ticks;
+- it holds the mark's line, echoed 8 s of the guest's time before the
+  power went: the copy is at most an interval and a ping behind the
+  console, about 3.3 s of the guest's time;
 - fsd said no step failed, and QEMU's trace has no fault.
 
 Controls run when it was written (2026-12-06): the tick not called from
@@ -60,6 +63,9 @@ OLD = range(88, BOOT)
 OTHERS = ("boot.107", "boot.keep", "boot.007")
 MARK = "log-copy-mark"
 WAIT_S = 8
+TICKS = re.compile(r"(\d+) ticks since boot")
+TICK_MS = 20  # syscall-abi's
+WAIT_WALL_S = 120  # the most the rig waits for the guest's 8 s
 FAILED = "fsd: the boot log is not kept on the disk"
 
 checks = []
@@ -121,6 +127,29 @@ def listing(root_at):
                              debugfs(root_at, ["ls -l /var/log"]), re.M))
 
 
+def uptime(guest):
+    """The guest's tick count, by `uptime`, or None."""
+    if not guest.run([("", "uptime"), (TICKS.pattern, ""), (PROMPT, "")]):
+        return None
+    found = TICKS.findall(guest.transcript())
+    return int(found[-1]) if found else None
+
+
+def wait_guest(guest):
+    """Until WAIT_S of the guest's time has passed since now, by its ticks."""
+    start = uptime(guest)
+    deadline = time.time() + WAIT_WALL_S
+    while start is not None and time.time() < deadline:
+        time.sleep(1)
+        now = uptime(guest)
+        if now is None:
+            break
+        if now - start >= WAIT_S * 1000 // TICK_MS:
+            return True
+    guest.report(f"!!! the guest's {WAIT_S} s did not pass in {WAIT_WALL_S} s of wall time")
+    return False
+
+
 def main() -> int:
     root_at = stage()
     staged = [n for n in listing(root_at) if n not in (".", "..")]
@@ -130,9 +159,9 @@ def main() -> int:
     guest = drive_qemu.Guest(IMAGE, label=f"{RIG}: ")
     try:
         driven = guest.run([("login:", "root"), ("assword", "root"),
-                            (PROMPT, f"echo {MARK}"), (rf"\n{MARK}\r?\n", "")])
+                            (PROMPT, f"echo {MARK}"), (rf"\n{MARK}\r?\n", ""), (PROMPT, "")])
         if driven:
-            time.sleep(WAIT_S)
+            driven = wait_guest(guest)
         out = guest.transcript()
         faults = guest.aborts()
     finally:

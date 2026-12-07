@@ -232,6 +232,18 @@ this arc. What each was weighed against is kept below.
    (`BOOT_ID_NONE`) keeps `boot.none`. A failed step says so once and the
    copy is off until the root changes; a start says nothing, so its line
    cannot land in another program's output.
+   *The review of step 3* (2026-12-07) found two defects and six smaller
+   points, all fixed but one. A ring full and printing made a pass write
+   markers alone: each marker's disk write let the console overwrite the
+   byte the copy went on from. It now goes on 4 KB past it and writes one
+   marker a pass. And the root was looked at only at a pass, so an
+   `unmount`, `format` and `mount` inside one interval left the copy
+   appending to a removed file; it is looked at after every request. Also:
+   an old file that will not go no longer stops the copy, the file is made
+   root's (ext2 keeps a rewritten file's owner), and the rig waits 400 of
+   the guest's ticks rather than 8 s of the wall. Left as a known limit: a
+   restarted `fsd` rewrites the file from the ring, so past a wrap the
+   bytes the disk had and the ring no longer has are lost from it.
    *The check as run* (`make test-log-copy`) differs from the plan's in two
    places. The power is cut (QEMU stopped, the guest told nothing) rather
    than a server hung: on the disk the two are the same, nothing more is
@@ -246,8 +258,10 @@ this arc. What each was weighed against is kept below.
    called (four checks), the count off by one, a 60 s interval (the mark
    missing). Passed on one core and four.
    *Not run by any rig:* the copy on FAT32 and exFAT roots (the Pi's root
-   is ext2), a failing disk, a restarted `fsd` rewriting the file, and a
-   ring overwritten before its copy. `bootstick.py` carries `/etc` and
+   is ext2), a failing disk, a restarted `fsd` rewriting the file, a ring
+   overwritten before its copy (so neither of the review's first two fixes
+   is run: no rig wraps the ring, and none reformats a root inside an
+   interval with the copy on), and a file left by another owner. `bootstick.py` carries `/etc` and
    `/Users` from the old root, not `/var`, so a re-staged card starts its
    logs afresh.
 4. **The board.** A Pi 4 with no serial cable: `/proc/log` read from the

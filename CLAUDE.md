@@ -479,6 +479,7 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
     src/ext2.rs      ext2 read/write + mkfs - the arm that proved the abstraction (a genuinely different inode model)
     src/partition.rs GPT (CRC-validated, backup fallback) + MBR partition discovery
     src/proc.rs      the synthetic /proc - the first NON-disk arm, which is what makes the enum a real VFS
+    src/logcopy.rs   the boot log's copy in /var/log/boot.<N>, a pass after a reply in main's loop, on a root that has /var/log
     src/disk.rs      BLOCK_* syscall shim
   servers/cond/      THE CONSOLE SERVER, protected slot 3. Two backends: byte-stream via CON_WRITE, or render
                      glyphs itself via FB_*. Owns the font, cursor, wrap, scroll and ANSI parsing
