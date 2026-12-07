@@ -68,6 +68,34 @@ DEV_PEERS = [
     ("intruder", "10.0.2.20", "ouroboros-dev-intruder", False),
 ]
 
+# The same dev cluster on the Pi boards' wire (Pi net step 10,
+# docs/roadmap/roadmap-pi-net.md): the same keys and flags, each peer at the
+# address it holds on the switch, where the Mac is the host peer and the
+# gateway. Only the addresses change, because a client finds the key it
+# accepts on a reply by the address it dials (`clusterkeys::find_by_ip` in
+# netd): with QEMU's addresses a board's `mount -r` of the other is refused
+# before it sends. QEMU's nodes take their address from their MAC; a board
+# takes it from /etc/net, which `--netconf` writes from this table.
+DEV_NETS = {
+    "qemu": {n: ip for n, ip, _, _ in DEV_PEERS},
+    "board": {
+        "node-a": "192.168.77.2",
+        "node-b": "192.168.77.3",
+        "host": "192.168.77.1",
+        "intruder": "192.168.77.20",
+    },
+}
+# Each wire names every dev peer, checked here at load so a peer added to
+# DEV_PEERS without a board address fails every run, `make test`'s
+# (check-wire-constants.py runs this script) among them, and not halfway
+# through a board's image build.
+for _net, _table in DEV_NETS.items():
+    if set(_table) != {n for n, _, _, _ in DEV_PEERS}:
+        raise SystemExit(f"mkclusterkeys.py: DEV_NETS[{_net!r}] names {sorted(_table)}, "
+                         f"DEV_PEERS {sorted(n for n, _, _, _ in DEV_PEERS)}")
+BOARD_MASK = "255.255.255.0"
+BOARD_GATEWAY = DEV_NETS["board"]["host"]
+
 
 # THE DEV USERS' KEYS (step 3 of docs/roadmap/roadmap-user-keys.md): derived
 # from each dev account's password and the dev realm, exactly as a node derives
@@ -148,8 +176,21 @@ def main():
     random_keys = "--random" in args
     if random_keys:
         args.remove("--random")
-    if len(args) != 2:
-        print("usage: mkclusterkeys.py [--random] <out-dir> <this-node-name>", file=sys.stderr)
+    net, netconf = "qemu", None
+    try:
+        if "--net" in args:
+            i = args.index("--net")
+            net = args[i + 1]
+            del args[i:i + 2]
+        if "--netconf" in args:
+            i = args.index("--netconf")
+            netconf = args[i + 1]
+            del args[i:i + 2]
+    except IndexError:
+        args = []
+    if len(args) != 2 or net not in DEV_NETS:
+        print("usage: mkclusterkeys.py [--random] [--net qemu|board] [--netconf <etc-net-path>] "
+              "<out-dir> <this-node-name>", file=sys.stderr)
         print(f"  node names: {', '.join(n for n, _, _, _ in DEV_PEERS)}", file=sys.stderr)
         sys.exit(2)
     out_dir, me = args
@@ -157,11 +198,30 @@ def main():
     if me not in names:
         print(f"mkclusterkeys.py: unknown node '{me}' (expected one of {names})", file=sys.stderr)
         sys.exit(2)
+    # /etc/net only on the boards' wire: on QEMU a file would override the
+    # address netd derives from the MAC, which the two-VM rigs dial.
+    if netconf is not None and net != "board":
+        print("mkclusterkeys.py: --netconf is for --net board (a QEMU node takes its address from its MAC)",
+              file=sys.stderr)
+        sys.exit(2)
+    # And on the boards' wire always: `authorized` at 192.168.77.x with netd
+    # left on QEMU's defaults would name peers it can neither reach nor be
+    # reached by. The host peer is the Mac, the gateway: an /etc/net giving a
+    # node the gateway's own address is one netconf refuses whole.
+    if net == "board" and netconf is None:
+        print("mkclusterkeys.py: --net board needs --netconf: a board takes its address from /etc/net",
+              file=sys.stderr)
+        sys.exit(2)
+    if net == "board" and DEV_NETS[net][me] == BOARD_GATEWAY:
+        print(f"mkclusterkeys.py: {me} is the gateway ({BOARD_GATEWAY}), the Mac, not a board: "
+              f"no /etc/net can give a node that address", file=sys.stderr)
+        sys.exit(2)
+    addresses = DEV_NETS[net]
 
     keys = {}
-    for name, ip, label, root in DEV_PEERS:
+    for name, _qemu_ip, label, root in DEV_PEERS:
         seed = seed_from(label)
-        keys[name] = (seed, edref.public_key(seed), ip, root)
+        keys[name] = (seed, edref.public_key(seed), addresses[name], root)
     if random_keys:
         # --random replaces THIS NODE'S key with a real one, and nothing else.
         #
@@ -174,7 +234,7 @@ def main():
         # root is not what the flag is for, and granting it here would be a
         # default nobody chose. An operator adds ` root` to a peer's line by
         # hand when that machine should be trusted with root.
-        my_ip = dict((n, i) for n, i, _, _ in DEV_PEERS)[me]
+        my_ip = addresses[me]
         seed = os.urandom(32)
         keys = {me: (seed, edref.public_key(seed), my_ip, False)}
 
@@ -236,8 +296,16 @@ def main():
             for line in dev_registry():
                 f.write(line + "\n")
 
-    print(f"mkclusterkeys: {out_dir} identity={me} peers={len(keys)}"
-          f"{' (RANDOM keys)' if random_keys else ' (fixed dev keys)'}")
+    if netconf is not None:
+        # netconf's format (netconf/src/lib.rs): `key value` lines, address
+        # and mask required; no dns, since nothing on the switch answers one.
+        with open(netconf, "w") as f:
+            f.write("# This board's address on the boards' switch (mkclusterkeys.py --net board).\n")
+            f.write(f"address {addresses[me]}\nmask {BOARD_MASK}\ngateway {BOARD_GATEWAY}\n")
+
+    print(f"mkclusterkeys: {out_dir} identity={me} peers={len(keys)} net={net}"
+          f"{' (RANDOM keys)' if random_keys else ' (fixed dev keys)'}"
+          f"{f', /etc/net {addresses[me]}' if netconf else ''}")
 
 
 if __name__ == "__main__":

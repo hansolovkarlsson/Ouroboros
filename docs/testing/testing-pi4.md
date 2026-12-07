@@ -1817,6 +1817,36 @@ print). `--user guest` is refused both `/var/log/boot.53` and `/proc/log`
 (`FS_ERR_PERM`). No `EXCEPTION`, restart or `not kept on the disk` line in
 either boot.
 
+**2026-12-07, afternoon: the board through a switch (Pi net step 10's
+first half).** The same card, not re-staged (`0944b472`). The board's
+Ethernet and the Mac's adapter (`en9`, `192.168.77.1`, its link at
+1000baseT full duplex) both into one unmanaged gigabit switch, the first
+time anything but the Mac's own port was at the board's far end; serial as
+before. One boot, boot 55, to `login:`: `genet: link up, 1000 Mb/s, full
+duplex`, neither the switch nor the board advertising pause and the MAC
+doing none, `netd: address 192.168.77.2/24, gateway 192.168.77.1, dns none
+(from /etc/net)`, the export open, signing as `node-a`. Then, nothing
+typed on the board but the one `ping`:
+
+- From the Mac, `ping -c 10`: 10 of 10, about 1 ms (24 ms the first, the
+  Mac's ARP). `arp -an -i en9` held `192.168.77.2` at `d8:3a:dd:85:24:22`.
+- On the board, as `root`, `ping 192.168.77.1`: `reply from 192.168.77.1`.
+- From the Mac, `curl http://192.168.77.2/`: 200, 544 bytes, 12 ms.
+- From the Mac, `np9p_client.py 192.168.77.2 564 cat /proc/log`: exit 0,
+  10738 bytes in 12 s, boot 55's log. From `boot services exited` on, 79
+  lines on each side with `\r` taken out, equal to `screenlog.0` line for
+  line.
+- Then 100 pings 0.2 s apart, 100 of 100 (1.3 ms on average), and 300
+  fetches of `/` in 7 s, 300 of 300. The board's own count at that point:
+  256 frames received, none dropped, 232 receive interrupts taken. No
+  `WARN`, `EXCEPTION` or restart after the exit.
+
+So a switch between the board and its peer changes nothing the board can
+see, and a signed 9P read crosses it: the path a second board's `mount -r`
+will take. What the second board needs is the card's, not the wire's: its
+`authorized` names the peers by QEMU's addresses (step 10 in
+`roadmap-pi-net.md`).
+
 ---
 
 ## 7. Risks, ranked

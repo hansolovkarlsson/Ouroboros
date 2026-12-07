@@ -45,6 +45,10 @@ firmware is fetched. Eleven runs, the card's EFI tree set before each:
                 script stops; then from build/esp: 6. The leftover must not
                 be deleted while it is the card's only copy (the second
                 review of #417: it was, and the follow-up run staged 0).
+  named-kept    CLUSTER_NODE, then CLUSTER_NET, with KEEP_ETC=1 on the card
+                (which holds an etc by then): refused, its etc/cluster/id
+                and counter as they were; then KEEP_ETC=0 with CLUSTER_NODE
+                stages the build's id (Pi net step 10a).
 
 The record rule itself is bootcounter.py's, whose --self-test (run by make
 test) covers it without a card; these runs show sdcard.sh calling it at the
@@ -97,11 +101,12 @@ def attach():
     return dev, mount
 
 
-def stage(esp_dir, card):
+def stage(esp_dir, card, **extra):
     env = dict(os.environ, SDCARD=card, ESP_DIR=esp_dir,
                CACHE_DIR=os.path.join(ROOT, "build", "cache"), EJECT="0")
-    env.pop("STICK", None)
-    env.pop("FIRMWARE", None)
+    for name in ("STICK", "FIRMWARE", "KEEP_ETC", "CLUSTER_NODE", "CLUSTER_NET"):
+        env.pop(name, None)
+    env.update(extra)
     p = subprocess.run([os.path.join(ROOT, "scripts", "sdcard.sh")], env=env,
                        capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
@@ -216,6 +221,27 @@ def main():
         check("cut-twice: SRCID.TXT is the build's",
               read(os.path.join(card, "EFI", "ORBS", "SRCID.TXT")) == read(srcid))
         check("cut-twice: no EFI/ORBS.sdnew left", not os.path.exists(os.path.join(card, "EFI", "ORBS.sdnew")))
+
+        # A machine named with the card's etc kept: refused before anything
+        # is written, its etc and EFI tree as they were; with KEEP_ETC=0 it is
+        # staged (Pi net step 10a). The card holds an etc from the runs above.
+        print("named-kept:")
+        idfile = os.path.join(card, "etc", "cluster", "id")
+        with open(idfile, "ab") as f:
+            f.write(b"# this card's own\n")
+        subprocess.run(["sync"], check=True)
+        before = (read(idfile), read(os.path.join(card, "EFI", "ORBS", "BOOTID.TXT")))
+        for opt in ({"CLUSTER_NODE": "node-b"}, {"CLUSTER_NET": "board"}):
+            name = next(iter(opt))
+            rc, out = stage(ESP_DIR, card, KEEP_ETC="1", **opt)
+            check(f"named-kept: {name} with KEEP_ETC=1 is refused", rc != 0 and "give KEEP_ETC=0 as well" in out,
+                  out.strip()[-400:])
+            after = (read(idfile), read(os.path.join(card, "EFI", "ORBS", "BOOTID.TXT")))
+            check(f"named-kept: {name}: the card as it was", after == before)
+        rc, out = stage(ESP_DIR, card, KEEP_ETC="0", CLUSTER_NODE="node-b")
+        check("named-kept: KEEP_ETC=0 with CLUSTER_NODE is staged", rc == 0, out.strip()[-400:])
+        check("named-kept: its etc/cluster/id is the build's",
+              read(idfile) == read(os.path.join(ESP_DIR, "etc", "cluster", "id")))
     finally:
         subprocess.run(["hdiutil", "detach", "-quiet", "-force", dev])
     os.chmod(unreadable, 0o600)
