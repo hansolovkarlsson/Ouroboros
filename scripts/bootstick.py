@@ -9,7 +9,11 @@
 
 Options, in the environment: CARRY=0 writes the image's /etc and /Users,
 carrying none of the old disk's (the boot counter and the signature are
-carried still); EJECT=1 ejects a device when done. PI=1 makes the Raspberry
+carried still); EJECT=1 ejects a device when done. CLUSTER_NODE and
+CLUSTER_NET, set by `make bootstick` only when given on its command line,
+say the image was built as a named machine (Pi net step 10): with the carry
+on, a disk that has an /etc to carry is refused, since its /etc/cluster and
+/etc/net would be laid over the identity asked for; CARRY=0 writes it. PI=1 makes the Raspberry
 Pi 4's stick, the pftf firmware at the root of partition 1 beside the ESP
 tree (step 5b), and a Pi stick re-staged stays one unless PI=0. FIRMWARE=1
 reinstalls the pinned firmware on a Pi stick, resetting its settings and
@@ -133,6 +137,10 @@ CARRIED = ("etc", "Users")
 # which the stale-image guard refuses), and the signature this script gave
 # the disk, which is how a re-stage knows the signature is one it chose.
 NEVER_CARRIED = ("etc/srcid", "etc/disksig")
+# The options naming the machine the image was built as (`make bootstick`
+# passes each only when given on its command line): with one set, the carry
+# is refused rather than laid over the identity asked for.
+IDENTITY_OPTS = ("CLUSTER_NODE", "CLUSTER_NET")
 SIG_FILE = "etc/disksig"
 # What macOS leaves on a fresh FAT volume, the same set scripts/sdcard.sh
 # does not count as contents.
@@ -889,6 +897,15 @@ def write(target):
                 raise Refused("FIRMWARE=1 reinstalls the Pi's firmware, and this is not a Pi stick (PI=1 makes one)")
             if old_fw and not pi:
                 say("PI=0: the Pi's firmware and its settings on this stick are dropped")
+            # An identity asked for by name is the image's, and the carry
+            # would lay the old disk's /etc/cluster and /etc/net over it, file
+            # by file, saying nothing: two boards signing as one, or a board
+            # with QEMU's addresses (the review of Pi net step 10a).
+            named = [f"{n}={os.environ[n]}" for n in IDENTITY_OPTS if os.environ.get(n)]
+            if named and carry and kind != "empty":
+                raise Refused(f"{' '.join(named)} names the identity this disk is to get, and the carry would "
+                              f"lay its old /etc/cluster and /etc/net over it: give CARRY=0 as well "
+                              f"(its /etc and /Users are then the image's)")
             # The old signature is kept only when this script gave it, which
             # the root's /etc/disksig says: a stick that is a dd copy of
             # disk.img carries the image's, which every such copy shares, so

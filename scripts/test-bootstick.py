@@ -74,7 +74,7 @@ HOME_TEXT = "carried-home"
 
 def bootstick_run(target, carry=True, **extra):
     env = dict(os.environ, CARRY="1" if carry else "0", **extra)
-    for name in ("PI", "FIRMWARE"):
+    for name in ("PI", "FIRMWARE", "CLUSTER_NODE", "CLUSTER_NET"):
         if name not in extra:
             env.pop(name, None)
     out = subprocess.run([sys.executable, os.path.join(HERE, "bootstick.py"), target],
@@ -437,6 +437,16 @@ def pi_stick():
     code, out = bootstick_run(pi, PI="true")
     checks.append(("an option that is not 1 or 0 (PI=true) is refused, untouched",
                    code == 1 and "give PI=1 or PI=0" in out and digest(pi) == before))
+    # A machine named with the carry on: its old /etc/cluster would be laid
+    # over the identity asked for, so refused untouched; CARRY=0 writes it,
+    # the image's identity and addresses on the root (Pi net step 10a).
+    for opt in ({"CLUSTER_NODE": "node-b"}, {"CLUSTER_NET": "board"}):
+        code, out = bootstick_run(pi, **opt)
+        name = next(iter(opt))
+        checks.append((f"{name} with the carry on, on a disk with an /etc, is refused, untouched",
+                       code == 1 and "give CARRY=0 as well" in out and digest(pi) == before))
+    code, out = bootstick_run(pi, carry=False, CLUSTER_NODE="node-b")
+    checks.append(("CLUSTER_NODE with CARRY=0 is written", code == 0 and "not carried" in out))
     # An ESP that will not mount: its firmware cannot be told, so the default
     # refuses, and PI=0 re-stages it, which is how a damaged ESP is repaired.
     esp_start = bootstick.parse_mbr(open(pi, "rb").read(512))[0][2]

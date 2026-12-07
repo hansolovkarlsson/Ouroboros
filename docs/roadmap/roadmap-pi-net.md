@@ -2241,12 +2241,17 @@ own. The entries below stand as they were put.
     `netd: address 192.168.77.3/24, gateway 192.168.77.1, dns none (from
     /etc/net)`, signing as `node-b`; the default build, as the control,
     to `(no /etc/net: the defaults)` and QEMU's addresses.
-    Staging: board B, a new card, `make bootstick BOOTSTICK=/dev/diskN
-    PI=1 CLUSTER_NODE=node-b CLUSTER_NET=board`. Board A's card is
-    re-staged with `CLUSTER_NET=board CARRY=0`: a carried `/etc` would
-    keep the old `authorized` over the new one. `CARRY=0` still keeps the
+    Staging, both boards the same way: `make bootstick BOOTSTICK=/dev/diskN
+    PI=1 CARRY=0 CLUSTER_NODE=node-b CLUSTER_NET=board` (`node-a` for
+    board A). A carried `/etc` would lay the old disk's `/etc/cluster` and
+    `/etc/net` over the ones asked for, file by file and saying nothing, so
+    since the review of 10a `bootstick` refuses either option with the
+    carry on for a disk that has an `/etc` to carry, and `make` refuses
+    either from the environment, where one left exported from a board
+    session would reach every QEMU rig's disk. `CARRY=0` still keeps the
     boot counter and the disk's signature, and drops anything made by hand
-    under `/etc` and `/Users`.
+    under `/etc` and `/Users`. A board build writes `/etc/net` on the ESP
+    too, beside the ESP's `authorized`.
 
 11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,

@@ -206,6 +206,14 @@ CLUSTER_NODE ?= node-a
 #     make bootstick BOOTSTICK=/dev/diskN PI=1 CLUSTER_NODE=node-b CLUSTER_NET=board
 CLUSTER_NET ?= qemu
 CLUSTER_KEYS_ARGS = --net $(CLUSTER_NET)
+# Both name the machine an image is built as, so neither is taken from the
+# shell's environment: an `export CLUSTER_NET=board` left from a board
+# session would put the boards' addresses into every QEMU rig's disk, and the
+# rigs would fail far from the cause. Given on make's command line they reach
+# every sub-make as given (GNU make keeps their origin), so the two-VM
+# targets' `$(MAKE) image CLUSTER_NODE=node-b` is unaffected.
+$(foreach v,CLUSTER_NODE CLUSTER_NET,$(if $(filter environment%,$(origin $(v))),\
+  $(error $(v) is set in the environment; give it on make's command line (make ... $(v)=$($(v))), or unset it)))
 GPT_IMG      := $(BUILD_DIR)/espgpt.img
 EXFAT_IMG    := $(BUILD_DIR)/espexfat.img
 EXFAT_PART   := $(BUILD_DIR)/exfatpart.img
@@ -1394,7 +1402,9 @@ esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin n
 	# step 7 and verifies signed frames against it; `id` becomes load-bearing at
 	# step 8, when this machine starts signing its own outbound requests.
 	mkdir -p $(ESP_DIR)/etc/cluster
-	python3 scripts/mkclusterkeys.py $(CLUSTER_KEYS_ARGS) $(ESP_DIR)/etc/cluster $(CLUSTER_NODE)
+	python3 scripts/mkclusterkeys.py $(CLUSTER_KEYS_ARGS) \
+		$(if $(filter board,$(CLUSTER_NET)),--netconf $(ESP_DIR)/etc/net) \
+		$(ESP_DIR)/etc/cluster $(CLUSTER_NODE)
 	# /etc/passwd + /etc/group: the account database the shell's login gate and
 	# the /bin account tools (id/su/passwd/useradd/groupadd/usermod) use
 	# (name:uid:gid:home:salt:hash / name:gid:members, hashes precomputed - see
@@ -2216,9 +2226,10 @@ stick:
 #   make bootstick BOOTSTICK=/dev/disk4 FIRMWARE=1 # a Pi stick's firmware reinstalled, settings
 #                                                  # reset, config.txt kept
 #   make bootstick BOOTSTICK=build/stick.img       # a file: mkfile -n 128m build/stick.img
-#   make bootstick BOOTSTICK=/dev/disk4 PI=1 CLUSTER_NODE=node-b CLUSTER_NET=board
-#                                                  # the second Pi board (Pi net step 10); a
-#                                                  # re-staged board needs CARRY=0 for the new /etc
+#   make bootstick BOOTSTICK=/dev/disk4 PI=1 CARRY=0 CLUSTER_NODE=node-b CLUSTER_NET=board
+#                                                  # the second Pi board (Pi net step 10). Naming
+#                                                  # the identity with the carry on is refused for
+#                                                  # a disk that has an /etc to carry
 # Each option is taken from the command line only, never from the shell's
 # environment: a FIRMWARE=1 left exported from a `make sdcard` session would
 # otherwise reset a Pi stick's firmware settings on its next re-stage. One in
@@ -2233,7 +2244,8 @@ bootstick:
 		echo "bootstick: $(BOOTSTICK_ENV) set in the environment; give it on make's command line (make bootstick ... PI=1), or unset it"; exit 1; }
 	$(MAKE) image $(ROOT_PART)
 	CARRY="$(call BOOTSTICK_OPT,CARRY)" EJECT="$(call BOOTSTICK_OPT,EJECT)" PI="$(call BOOTSTICK_OPT,PI)" \
-		FIRMWARE="$(call BOOTSTICK_OPT,FIRMWARE)" python3 scripts/bootstick.py "$(BOOTSTICK)"
+		FIRMWARE="$(call BOOTSTICK_OPT,FIRMWARE)" CLUSTER_NODE="$(call BOOTSTICK_OPT,CLUSTER_NODE)" \
+		CLUSTER_NET="$(call BOOTSTICK_OPT,CLUSTER_NET)" python3 scripts/bootstick.py "$(BOOTSTICK)"
 
 # Boot a file written by `make bootstick` on virtio, as run-disk boots disk.img.
 run-bootstick:

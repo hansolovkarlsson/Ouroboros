@@ -85,6 +85,14 @@ DEV_NETS = {
         "intruder": "192.168.77.20",
     },
 }
+# Each wire names every dev peer, checked here at load so a peer added to
+# DEV_PEERS without a board address fails every run, `make test`'s
+# (check-wire-constants.py runs this script) among them, and not halfway
+# through a board's image build.
+for _net, _table in DEV_NETS.items():
+    if set(_table) != {n for n, _, _, _ in DEV_PEERS}:
+        raise SystemExit(f"mkclusterkeys.py: DEV_NETS[{_net!r}] names {sorted(_table)}, "
+                         f"DEV_PEERS {sorted(n for n, _, _, _ in DEV_PEERS)}")
 BOARD_MASK = "255.255.255.0"
 BOARD_GATEWAY = DEV_NETS["board"]["host"]
 
