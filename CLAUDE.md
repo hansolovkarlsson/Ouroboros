@@ -249,7 +249,7 @@ make test-fpsimd              # a task's FP/SIMD registers across the kernel
 make test-spawn-owner         # the owner of the kernel's spawn staging
 make test-spawn-size          # the size of a program file spawn accepts
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
-make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte
+make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
 make test-sd                  # an SD card as the root disk: QEMU's sdhci-pci, two cards, writes across a power off, the firmware partition refused
 make bootstick BOOTSTICK=/dev/diskN # write disk.img's layout to a whole disk or image file (PI=1 for the Pi 4)
@@ -492,7 +492,7 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
   textutils/         the pipeline filters: upper wc grep head tail nl rev uniq sort (sort is the one that
                      cannot stream, so it is the one that uses the heap)
   netutils/          ping resolve fetch dial serve - reach netd via the TO_NET cap the shell delegates at spawn
-  shellutils/        echo uptime clear pwd readkey send recv selftest bootid man printenv id args edtest rdprobe fpprobe coreprobe vtprobe syscost stageprobe cursorprobe dirprobe mountprobe stackprobe openprobe dialprobe
+  shellutils/        echo uptime clear pwd readkey send recv selftest bootid man printenv id args edtest rdprobe fpprobe coreprobe vtprobe syscost stageprobe cursorprobe dirprobe mountprobe logprobe stackprobe openprobe dialprobe
   admin/             passwd useradd groupadd usermod clusterkey - root-only account + cluster-identity tools
   demos/             hello (how a program ends itself), pong (the IPC echo-server shape)
 
@@ -523,7 +523,8 @@ netaddr/             an IPv4 address as text: THE ONE dotted-address parser (par
                      clusterkeys and the clusterkey tool, netd, the shell and ping call it; no dependencies; host-tested in make test
 logring/             the boot log's ring (roadmap-boot-log.md step 0): the first HEAD bytes kept whole, the rest a ring of the latest,
                      read by absolute offset with an answer for a byte overwritten; owns its buffer, HEAD <= N at compile time.
-                     The kernel's bootlog.rs is the one caller; host-tested in make test, against a model
+                     The kernel's bootlog.rs is the ring's one caller; view.rs (step 2) is the log as a FILE, each reader's end
+                     fixed at its read from 0 and a gap read as one line, which fsd's /proc/log reads through; host-tested in make test
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one
@@ -545,7 +546,7 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
                      FOREIGN OBSERVER for both directions of the export)
 ```
 
-Eighty-five-crate workspace (`cargo metadata`'s count, 2026-12-05). `kernel` and the shared libs (`ulib`,
+Eighty-six-crate workspace (`cargo metadata`'s count, 2026-12-06). `kernel` and the shared libs (`ulib`,
 `syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,

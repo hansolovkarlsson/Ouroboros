@@ -11,6 +11,22 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**The boot log is a file: `/proc/log` (2026-12-06, boot-log step 2).**
+Root reads everything the console showed since the kernel's first line
+with `cat /proc/log`, on the board, through `mount -r` on another node, or
+from the Mac with `np9p_client.py`; an ordinary user is refused (0400). A
+new syscall, `LOG_READ`, copies the ring from an absolute offset, and only
+`fsd` may call it (`CAP_LOG`). Two things made the file more than a copy.
+The log grows by what a reader on the console prints, so read to its end
+`cat` never ended: each reader's end is now fixed by its read at offset 0
+(`logring::view`, keyed by task and user, since `cat` reads by path and
+holds no descriptor). And a stretch the ring overwrote reads as one line,
+`[boot log: N bytes overwritten]`; bytes the ring itself turned away are
+marked in it as `[boot log: N bytes not recorded]`. `make test-boot-log`
+checks the file on the console, over the export and as a user, and the
+gate with a new probe, `logprobe`; three controls each failed it, one only
+after the end check was made to need the console silent at the prompt.
+
 **The kernel keeps its console output in a ring (2026-12-05, boot-log step
 1).** Every byte the console is given, from the kernel's first log line to
 the present, is kept in a 256 KB ring in `.bss` (`kernel/src/bootlog.rs`),

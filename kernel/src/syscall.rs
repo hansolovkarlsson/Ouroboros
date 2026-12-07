@@ -1654,6 +1654,45 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             // syscall runs in.
             unsafe { loader::stack_untouched(base, size) }.unwrap_or(syscall_abi::TASK_STACK_NONE)
         }
+        syscall_abi::LOG_READ => {
+            // arg0 = offset, arg1/arg2 = the caller's buffer and its length
+            // (0 reads nothing and is for info: 0, or LOG_OVERWRITTEN at an
+            // offset no longer held), arg3 = info, two u64s:
+            // the log's end, then the offset to read on from. The boot log
+            // is fsd's alone to read (CAP_LOG); it serves it as /proc/log,
+            // root's file. Every pointer is checked against the caller's own
+            // region first, as for every buffer here.
+            if !tasks::cap_has(tasks::current_task(), tasks::CAP_LOG) {
+                return syscall_abi::LOG_DENIED;
+            }
+            let (offset, buf, len, info) = (arg0, arg1, arg2, arg3);
+            let buf_ok = len == 0 || (buf != 0 && in_caller_region(buf, len));
+            if len > syscall_abi::LOG_READ_MAX || !buf_ok || info == 0 || !in_caller_region(info, 16) {
+                return syscall_abi::LOG_BAD;
+            }
+            let out: &mut [u8] = if len == 0 {
+                &mut []
+            } else {
+                // SAFETY: inside the caller's own mapped region, checked
+                // above, and the caller is blocked in this call.
+                unsafe { core::slice::from_raw_parts_mut(buf as *mut u8, len as usize) }
+            };
+            let Some(read) = crate::bootlog::read(offset, out) else {
+                return syscall_abi::LOG_BUSY;
+            };
+            let (answer, end, next) = match read {
+                logring::Read::Bytes { n, end } => (n as u64, end, offset + n as u64),
+                logring::Read::Overwritten { next, end } => (syscall_abi::LOG_OVERWRITTEN, end, next),
+            };
+            // SAFETY: 16 bytes inside the caller's region, checked above;
+            // unaligned writes, since nothing asked the caller to align it.
+            unsafe {
+                let p = info as *mut u64;
+                p.write_unaligned(end);
+                p.add(1).write_unaligned(next);
+            }
+            answer
+        }
         syscall_abi::TASK_EXIT_CODE => {
             // arg0 = task index. The exit status of a zombie (peeked, NOT
             // reaped - unlike WAIT), or TASK_NO_EXIT_CODE for any other slot.

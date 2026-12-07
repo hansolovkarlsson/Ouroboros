@@ -55,8 +55,9 @@ This document is the one to update first when direction changes.
 > merged 2026-12-03; what they left open is under "Open gaps",
 > the `/net/tcp` items). Open next: the boot log, its decisions D1 to D6
 > settled by Hans on 2026-12-05 as recommended, steps 0 and 1 done
-> (the `logring` crate, the kernel filling the ring) and step 2, `LOG_READ`
-> and `/proc/log`, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
+> (the `logring` crate, the kernel filling the ring), the kernel's ring
+> booted on the Pi (2026-12-06, boot 52), and step 2, `LOG_READ` and
+> `/proc/log` (2026-12-06), step 3, the card's copy, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
 
 > **Released 2026-11-09: v0.25.0, per-user keys for the cluster** (#416 to
 > #430, recorded in [`CHANGELOG.md`](CHANGELOG.md) and
