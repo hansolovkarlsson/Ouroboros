@@ -36,6 +36,7 @@ mod disk;
 mod exfat;
 mod ext2;
 mod fat32;
+mod logcopy;
 mod partition;
 mod proc;
 mod utf16;
@@ -98,6 +99,9 @@ fn main() -> ! {
     // reply is built, hence two separate arrays.
     let mut req = [0u8; syscall_abi::MSG_MAX_LEN as usize];
     let mut reply = [0u8; syscall_abi::MSG_MAX_LEN as usize];
+    // The boot log's copy on the root's /var/log (logcopy.rs), a pass after
+    // a reply once its interval has passed.
+    let mut log_copy = logcopy::LogCopy::new();
     loop {
         let packed = syscall4::<{ syscall_abi::MSG_RECV }>(req.as_mut_ptr() as u64, req.len() as u64, 0, 0);
         if packed >= syscall_abi::FS_ERR_MIN {
@@ -119,6 +123,7 @@ fn main() -> ! {
         if r == syscall_abi::REPLY_STALE {
             forget_unheard_fid(&mut fids, &req[..len], &reply[..reply_len]);
         }
+        log_copy.tick(&mut mounts);
     }
     loop {
         core::hint::spin_loop();

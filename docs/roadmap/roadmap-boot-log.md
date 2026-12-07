@@ -205,14 +205,65 @@ this arc. What each was weighed against is kept below.
    under its own identity, and the host's client reads each piece on a
    connection of its own, so the connection could not key them). Telling
    them apart needs `netd` to name the session in the request. And a core
-   that halts inside a ring write leaves the ring busy for good: fsd waits
-   out its tries, a tick apart, and every read of `/proc/log` then fails.
-3. **The card's copy.** `/var/log/boot.<N>` appended on a timer, the oldest
-   removed past a count (D3, D6). **Check:** on QEMU, a boot with a hang
-   planted after `fsd` is up (the restart rigs' way: a ping to a
-   TEST-NET address), the image read on the host after: the file holds
-   the lines up to the hang, less at most one interval; and a run of more
-   boots than the count leaves the count.
+   that halts inside a ring write leaves the ring busy for good: fsd asks
+   again for a second, yielding between, and every read of `/proc/log`
+   then fails. (The review's fix slept a tick between tries; writing step
+   3 found that a sleeping `fsd` is pinged by the supervisor and taken for
+   wedged eight ticks on, so it yields, running, since 2026-12-06.)
+3. **The card's copy.** *Done 2026-12-06*
+   (`programs/servers/fsd/src/logcopy.rs`). `/var/log/boot.<N>` appended on
+   a timer, the oldest removed past a count (D3, D6). **Check:** on QEMU, a
+   boot with a hang planted after `fsd` is up (the restart rigs' way: a
+   ping to a TEST-NET address), the image read on the host after: the file
+   holds the lines up to the hang, less at most one interval; and a run of
+   more boots than the count leaves the count.
+   *As built.* `fsd` copies the ring to `/var/log/boot.<N>` on a root that
+   has `/var/log`, and only there: the directory is the switch. Written
+   into every root, the copy would have put a disk write every two seconds
+   into the windows that `test-listing-walk` and `test-spawn-reads` count
+   requests in, on `espext2.img`. So `make disk` (the Pi's layout) makes
+   `/var/log` with `debugfs` and the other images do not, and `fsd` looks
+   for it once a root. A pass runs after a reply once 2 s have passed,
+   copies at most 32 KB and stops at a busy ring; an idle `fsd` is woken by
+   the supervisor's ping, about every 1.3 s, so the copy is at most about
+   3.3 s behind. A start replaces the file (root's, 0600), so a restarted
+   `fsd` writes again what the ring still holds, and removes every
+   `boot.<M>` with `M + 8 <= N`: eight boots are kept. No counter
+   (`BOOT_ID_NONE`) keeps `boot.none`. A failed step says so once and the
+   copy is off until the root changes; a start says nothing, so its line
+   cannot land in another program's output.
+   *The review of step 3* (2026-12-07) found two defects and six smaller
+   points, all fixed but one. A ring full and printing made a pass write
+   markers alone: each marker's disk write let the console overwrite the
+   byte the copy went on from. It now goes on 4 KB past it and writes one
+   marker a pass. And the root was looked at only at a pass, so an
+   `unmount`, `format` and `mount` inside one interval left the copy
+   appending to a removed file; it is looked at after every request. Also:
+   an old file that will not go no longer stops the copy, the file is made
+   root's (ext2 keeps a rewritten file's owner), and the rig waits 400 of
+   the guest's ticks rather than 8 s of the wall. Left as a known limit: a
+   restarted `fsd` rewrites the file from the ring, so past a wrap the
+   bytes the disk had and the ring no longer has are lost from it.
+   *The check as run* (`make test-log-copy`) differs from the plan's in two
+   places. The power is cut (QEMU stopped, the guest told nothing) rather
+   than a server hung: on the disk the two are the same, nothing more is
+   written, and the cut is the harsher, since a hung server leaves `fsd`
+   copying. And the boots before are staged: the copy's counter is raised
+   to 99 in place and `/var/log` given `boot.88` to `boot.99`, a number
+   above this boot's, two other names and a stale `boot.100`, so one boot
+   (100) checks what nine would. It checks the listing left (eight boots'
+   files and the other names), the file root's and 0600, the file the
+   serial capture from the kernel's first byte, and a mark echoed 8 s
+   before the cut in it. Controls, each failing the rig: the tick not
+   called (four checks), the count off by one, a 60 s interval (the mark
+   missing). Passed on one core and four.
+   *Not run by any rig:* the copy on FAT32 and exFAT roots (the Pi's root
+   is ext2), a failing disk, a restarted `fsd` rewriting the file, a ring
+   overwritten before its copy (so neither of the review's first two fixes
+   is run: no rig wraps the ring, and none reformats a root inside an
+   interval with the copy on), and a file left by another owner. `bootstick.py` carries `/etc` and
+   `/Users` from the old root, not `/var`, so a re-staged card starts its
+   logs afresh.
 4. **The board.** A Pi 4 with no serial cable: `/proc/log` read from the
    Mac through the export, then the same boot with the cable, compared line
    for line. The planted hang, the card read on the Mac.

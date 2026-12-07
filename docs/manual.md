@@ -479,6 +479,16 @@ $ ls /mnt/a/proc                    # MACHINE A's task slots
 $ cat /mnt/a/proc/2/state           # A's filesystem-server state
 ```
 
+The boot log is also kept on the disk, where the root has a `/var/log`
+directory (`make disk`, the Pi's layout, makes one): `fsd` copies it to
+`/var/log/boot.<N>`, `N` the boot's number (`bootid`), about every two
+seconds while there is new output, and keeps the last eight boots' files.
+A board that hangs or loses power leaves its log there, a few seconds short
+at most, for the next boot to read. The root is ext2, which macOS does not
+mount: on a Mac the card's file is read with e2fsprogs' `debugfs`
+(`debugfs -R "dump /var/log/boot.52 boot.52" /dev/diskNs2`, the card's
+second partition). The files are root's and 0600.
+
 ### Writing another machine's screen: remote `/dev/cons`
 
 `/dev/cons` is the console as a **writable** file. Write to your own with

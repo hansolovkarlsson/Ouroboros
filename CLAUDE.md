@@ -281,6 +281,7 @@ make test-include             # the C headers on the disk
 make test-cpp                 # the C-hosting arc's finish line
 make test-unmount             # `unmount` with a partition mount and a held file, on a copy of the ext2 image
 make test-mount-points        # a parent lists the mounts below it, and bare `mount` lists every mount
+make test-log-copy            # the boot log's copy in /var/log on disk.img's root, the power cut 8 s after a mark
 make test-crename             # unlink, rename and fstat in the C port
 make test-mv-into             # a directory moved into itself by a case-only name
 make test-fat-link            # FAT32 never reaches past its volume, by a link or a first cluster
@@ -478,6 +479,7 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
     src/ext2.rs      ext2 read/write + mkfs - the arm that proved the abstraction (a genuinely different inode model)
     src/partition.rs GPT (CRC-validated, backup fallback) + MBR partition discovery
     src/proc.rs      the synthetic /proc - the first NON-disk arm, which is what makes the enum a real VFS
+    src/logcopy.rs   the boot log's copy in /var/log/boot.<N>, a pass after a reply in main's loop, on a root that has /var/log
     src/disk.rs      BLOCK_* syscall shim
   servers/cond/      THE CONSOLE SERVER, protected slot 3. Two backends: byte-stream via CON_WRITE, or render
                      glyphs itself via FB_*. Owns the font, cursor, wrap, scroll and ANSI parsing

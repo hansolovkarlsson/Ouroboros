@@ -94,14 +94,16 @@ const LOG_MODE: u16 = 0o400;
 /// (`logring::view`).
 const LOG_READERS: usize = 4;
 
-/// How many times a read of the log is tried while the kernel answers that
+/// How long a read of the log goes on asking while the kernel answers that
 /// a writer is inside the ring (`LOG_BUSY`: a console lock taken over, a
-/// fault printing on another core) before it is an I/O error, a tick's
-/// sleep between tries: about 2 s, which a fault report on a slow UART
-/// finishes in, where back to back the tries were spent in microseconds
-/// (the review of step 2). A core that halted inside a write leaves the
+/// fault printing on another core) before it is an I/O error. It yields
+/// between asks rather than sleeping: a server blocked in a sleep is pinged
+/// by the supervisor and, not reading its mailbox, taken for wedged eight
+/// ticks later, so the tick-apart sleep the review of step 2 put here could
+/// have restarted `fsd` (found writing step 3). Running, it is within the
+/// passive heartbeat's 2.5 s. A core that halted inside a write leaves the
 /// ring busy for good, and every read then waits this out and fails.
-const LOG_BUSY_TRIES: u32 = 100;
+const LOG_BUSY_WAIT_US: u64 = 1_000_000;
 
 /// The synthetic process filesystem. All state lives in the kernel but the
 /// boot log's readers' views.
@@ -374,31 +376,40 @@ fn stackfree_bytes(n: u64, buf: &mut [u8; LINE_MAX]) -> usize {
 }
 
 /// The kernel's boot log from ring offset `at` into `out`, by `LOG_READ`,
-/// as `logring::view` asks for it. A busy ring is asked again; a refusal is
-/// an `fsd` the kernel no longer takes for the filesystem server, and a bad
-/// range a bug here, both an I/O error to the reader.
+/// as `logring::view` asks for it. A busy ring is asked again, yielding
+/// between, for up to [`LOG_BUSY_WAIT_US`]; a refusal is an `fsd` the
+/// kernel no longer takes for the filesystem server, and a bad range a bug
+/// here, both an I/O error to the reader.
 fn log_read(at: u64, out: &mut [u8]) -> Result<logring::Read, Error> {
-    for _ in 0..LOG_BUSY_TRIES {
-        let mut info = [0u64; 2];
-        let r = crate::syscall4::<{ syscall_abi::LOG_READ }>(
-            at,
-            out.as_mut_ptr() as u64,
-            out.len() as u64,
-            info.as_mut_ptr() as u64,
-        );
-        let [end, next] = info;
-        return match r {
-            syscall_abi::LOG_BUSY => {
-                let now = crate::syscall4::<{ syscall_abi::MONOTONIC_US }>(0, 0, 0, 0);
-                crate::syscall4::<{ syscall_abi::SLEEP_UNTIL }>(now + syscall_abi::TICK_MS * 1000, 0, 0, 0);
-                continue;
-            }
-            syscall_abi::LOG_DENIED | syscall_abi::LOG_BAD => Err(Error::Io(crate::disk::DiskError::Io)),
-            syscall_abi::LOG_OVERWRITTEN => Ok(logring::Read::Overwritten { next, end }),
-            n => Ok(logring::Read::Bytes { n: (n as usize).min(out.len()), end }),
-        };
+    let until = crate::syscall4::<{ syscall_abi::MONOTONIC_US }>(0, 0, 0, 0) + LOG_BUSY_WAIT_US;
+    loop {
+        if let Some(r) = log_read_once(at, out) {
+            return r;
+        }
+        if crate::syscall4::<{ syscall_abi::MONOTONIC_US }>(0, 0, 0, 0) >= until {
+            return Err(Error::Io(crate::disk::DiskError::Io));
+        }
+        crate::syscall4::<{ syscall_abi::YIELD }>(0, 0, 0, 0);
     }
-    Err(Error::Io(crate::disk::DiskError::Io))
+}
+
+/// One `LOG_READ`: `None` when a writer is inside the ring (`LOG_BUSY`), for
+/// the caller to ask again or not; the disk's copy (`logcopy.rs`) does not.
+pub(crate) fn log_read_once(at: u64, out: &mut [u8]) -> Option<Result<logring::Read, Error>> {
+    let mut info = [0u64; 2];
+    let r = crate::syscall4::<{ syscall_abi::LOG_READ }>(
+        at,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        info.as_mut_ptr() as u64,
+    );
+    let [end, next] = info;
+    Some(match r {
+        syscall_abi::LOG_BUSY => return None,
+        syscall_abi::LOG_DENIED | syscall_abi::LOG_BAD => Err(Error::Io(crate::disk::DiskError::Io)),
+        syscall_abi::LOG_OVERWRITTEN => Ok(logring::Read::Overwritten { next, end }),
+        n => Ok(logring::Read::Bytes { n: (n as usize).min(out.len()), end }),
+    })
 }
 
 /// Copy `src[offset..]` into `buf`, returning the byte count (0 at/past the end).

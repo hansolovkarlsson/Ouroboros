@@ -57,7 +57,8 @@ This document is the one to update first when direction changes.
 > settled by Hans on 2026-12-05 as recommended, steps 0 and 1 done
 > (the `logring` crate, the kernel filling the ring), the kernel's ring
 > booted on the Pi (2026-12-06, boot 52), and step 2, `LOG_READ` and
-> `/proc/log` (2026-12-06), step 3, the card's copy, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
+> `/proc/log` (2026-12-06), step 3, the card's copy (2026-12-06), step 4,
+> the board with no serial cable, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
 
 > **Released 2026-11-09: v0.25.0, per-user keys for the cluster** (#416 to
 > #430, recorded in [`CHANGELOG.md`](CHANGELOG.md) and
