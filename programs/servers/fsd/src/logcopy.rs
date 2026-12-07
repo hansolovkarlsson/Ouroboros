@@ -43,6 +43,9 @@
 //! the copy rests until the root changes. A start that succeeds says
 //! nothing, so the line cannot land inside another program's output.
 
+// No disk handle of its own, ever (make check-disk-handle).
+#![forbid(unsafe_code)]
+
 use core::ops::ControlFlow;
 
 use crate::fat32::Error;

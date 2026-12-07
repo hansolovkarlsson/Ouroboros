@@ -263,6 +263,7 @@ $ cat /proc/2/state                 # runnable | blocked | zombie | unused
 $ cat /proc/6/core                  # the core executing task 6 right now, or none
 $ cat /proc/4/stackfree             # root only: the bytes of its stack task 4 has never written, or none
 $ cat /proc/log                     # root only: the boot log, everything the console showed since the kernel's first line
+$ cat /var/log/boot.52              # root only, where the root has /var/log: boot 52's log, kept on the disk
 $ ls /mnt/a/proc                    # MACHINE A's task slots
 $ cat /mnt/a/proc/2/state           # A's filesystem-server state
 

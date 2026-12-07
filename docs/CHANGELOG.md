@@ -11,6 +11,20 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**The boot log is kept on the disk (2026-12-06, boot-log step 3).** On a
+root that has `/var/log`, `fsd` copies the kernel's ring to
+`/var/log/boot.<N>`, `N` the boot's number, every 2 s while there is new
+output, so a board that hangs or loses power leaves its log on the card,
+about 3.3 s short at most. The directory is the switch: `make disk`, the
+Pi's layout, makes it, and the test images do not, since a copy's writes
+would land in the rigs that count the disk's requests. Eight boots' files
+are kept. `make test-log-copy` raises a copy's counter, stages what eight
+earlier boots and three other names would leave, cuts the power 8 s after
+a mark and reads the root on the host; three controls each failed it.
+Writing it found that the busy wait step 2's review added to `/proc/log`
+slept, and a sleeping `fsd` is taken for wedged once the supervisor's ping
+goes unread: the wait now yields.
+
 **The boot log is a file: `/proc/log` (2026-12-06, boot-log step 2).**
 Root reads everything the console showed since the kernel's first line
 with `cat /proc/log`, on the board, through `mount -r` on another node, or
