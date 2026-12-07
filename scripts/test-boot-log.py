@@ -132,18 +132,15 @@ def peer_read(path, offset, user=None):
 
 
 def peer_read_all(path):
-    """`path` read over the export from offset 0 to the 0, as `cat` reads:
-    the text, or None at a failed read or past 1 MiB (a read that did not end)."""
-    got = b""
-    while len(got) < 1 << 20:
-        status, data = peer_read(path, len(got))
-        if not status.startswith("status: ") or not status[8:].isdigit():
-            print(f"     the export answered {status!r} at offset {len(got)}")
-            return None
-        if not data:
-            return got.decode(errors="replace")
-        got += data
-    return None
+    """`path` read over the export from offset 0 to the 0 by the client's
+    `cat`, the command testing-pi4.md gives for reading a board with no
+    serial cable, so this rig runs it: the text, or None at a failed read."""
+    r = subprocess.run([sys.executable, "-u", os.path.join(HERE, "np9p_client.py"), "localhost", str(PORT),
+                        "cat", path], capture_output=True, timeout=600)
+    if r.returncode != 0:
+        print(f"     the client's cat failed: {r.stderr.decode(errors='replace').strip()!r}")
+        return None
+    return r.stdout.decode(errors="replace")
 
 
 def proc_log(guest):
