@@ -221,8 +221,9 @@ this arc. What each was weighed against is kept below.
    has `/var/log`, and only there: the directory is the switch. Written
    into every root, the copy would have put a disk write every two seconds
    into the windows that `test-listing-walk` and `test-spawn-reads` count
-   requests in, on `espext2.img`. So `make disk` (the Pi's layout) makes
-   `/var/log` with `debugfs` and the other images do not, and `fsd` looks
+   requests in, on `espext2.img`. So `make disk` makes `/var/log` with
+   `debugfs` and the other images do not (and so, since step 4 found
+   `bootstick` writing a root without it, does the Pi's card), and `fsd` looks
    for it once a root. A pass runs after a reply once 2 s have passed,
    copies at most 32 KB and stops at a busy ring; an idle `fsd` is woken by
    the supervisor's ping, about every 1.3 s, so the copy is at most about
@@ -264,9 +265,27 @@ this arc. What each was weighed against is kept below.
    interval with the copy on), and a file left by another owner. `bootstick.py` carries `/etc` and
    `/Users` from the old root, not `/var`, so a re-staged card starts its
    logs afresh.
-4. **The board.** A Pi 4 with no serial cable: `/proc/log` read from the
+4. **The board.** *Done 2026-12-07* (boots 53 and 54, `testing-pi4.md`
+   section 6). A Pi 4 with no serial cable: `/proc/log` read from the
    Mac through the export, then the same boot with the cable, compared line
    for line. The planted hang, the card read on the Mac.
+   *As run.* One boot with both cables in, so the read and the capture are
+   the same boot's: the export needs no cable, and the cable is the
+   observer. `/proc/log` read from the Mac is the capture from the
+   kernel's first byte, byte for byte from the exit on; before the exit the
+   two differ only in line breaks, because **the Pi's firmware console
+   wraps at 80 columns** and the ring keeps the kernel's lines whole (QEMU's
+   does not wrap, so no rig met it). The hang was the power pulled about
+   10 s after a mark typed as root, and the card was read through the next
+   boot's export rather than in the Mac, whose macOS cannot mount ext2:
+   `boot.53` held everything boot 53 printed, the mark and the prompt after
+   it, nothing lost; root's and 0600; refused to `guest`, as `/proc/log` is.
+   *Found staging the card:* `make bootstick` wrote `ext2part.img` as the
+   card's root, which has no `/var/log`, so step 3's copy could not run on
+   the board, though its records said `make disk` gave the Pi one. Both now
+   write `rootpart.img` (the Makefile's `ROOT_PART`, `ext2part.img` with
+   `/var/log`), and `make test-bootstick` checks a written card has it,
+   failing with `bootstick` put back on `ext2part.img`.
 5. **The records.** `testing-pi4.md` on reading a board with no cable,
    `make-targets.md` for the rigs, `gap-analysis.md`'s logging row,
    `ROADMAP.md`'s `dmesg` item closed with a pointer here,

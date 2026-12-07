@@ -3,7 +3,7 @@
 docs/roadmap/roadmap-boot-log.md; programs/servers/fsd/src/logcopy.rs).
 
 One boot of a copy of build/disk.img, the Pi's layout, whose ext2 root has
-/var/log (`make disk` makes it, the switch for the copy). Before the boot the
+/var/log (the Makefile's ROOT_PART, as the Pi's card's; the switch for the copy). Before the boot the
 copy's boot counter is raised to 99 in place, so this boot is 100, and
 /var/log is given what earlier boots would have left: boot.88 to boot.99,
 boot.107 (a number above this boot's), boot.keep and boot.007 (names that

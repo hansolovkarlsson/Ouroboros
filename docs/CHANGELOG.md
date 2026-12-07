@@ -11,12 +11,23 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**The boot log read off the Pi, and kept on its card (2026-12-07, boot-log
+step 4).** On the board, boot 53, `/proc/log` read from the Mac over the
+export is the serial capture byte for byte from the exit on; before it the
+two differ only in line breaks, since the Pi's firmware console wraps at 80
+columns and the ring keeps the kernel's lines whole. With the power pulled
+10 s after a mark, the next boot served `/var/log/boot.53` holding all
+boot 53 printed. Staging the card found that `make bootstick` wrote a root
+with no `/var/log`, so the copy could not have run on a card: it now writes
+the same root as `make disk`, and `make test-bootstick` checks for it.
+
 **The boot log is kept on the disk (2026-12-06, boot-log step 3).** On a
 root that has `/var/log`, `fsd` copies the kernel's ring to
 `/var/log/boot.<N>`, `N` the boot's number, every 2 s while there is new
 output, so a board that hangs or loses power leaves its log on the card,
 about 3.3 s short at most. The directory is the switch: `make disk`, the
-Pi's layout, makes it, and the test images do not, since a copy's writes
+Pi's layout, makes it (and, since step 4, `make bootstick`'s card: until
+then the card's root had no `/var/log`), and the test images do not, since a copy's writes
 would land in the rigs that count the disk's requests. Eight boots' files
 are kept. `make test-log-copy` raises a copy's counter, stages what eight
 earlier boots and three other names would leave, cuts the power 8 s after

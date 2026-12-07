@@ -4,7 +4,8 @@
 //! leaves its log on the disk, to within an interval and a ping of the end.
 //!
 //! **Where (D3, D6).** On a root that has a `/var/log` directory, and nowhere
-//! else: the directory is the switch. `make disk`, the Pi's layout, makes it;
+//! else: the directory is the switch. The root `make disk` and `make
+//! bootstick` (the Pi's card) write has it (the Makefile's `ROOT_PART`);
 //! the test images do not, so no rig that counts the disk's requests sees a
 //! copy's (`test-listing-walk`, `test-spawn-reads`). It is looked for once,
 //! at the first pass on a root, so a root without it costs one stat. A root
