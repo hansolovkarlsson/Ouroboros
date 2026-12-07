@@ -17,7 +17,8 @@ keeping its config.txt.
 
 What it writes is build/disk.img's layout (scripts/mkdisk.py): the FAT32 ESP
 as partition 1 and the ext2 root as partition 2, built here from build/esp.img
-and build/ext2part.img with the old disk's state carried over. Decision D2
+and build/rootpart.img (ext2part.img with /var/log, the switch for the boot
+log's copy) with the old disk's state carried over. Decision D2
 (Hans, 2026-10-13) is the image written, `/etc` carried from the old root; on
 2026-10-14 he added `/Users`, so a re-stage loses nothing made on the stick,
 and left the root at the image's size (growing it is its own roadmap item).
@@ -119,7 +120,11 @@ FIRMWARE_MARK = "RPI_EFI.fd"
 # them, with no fetch and whatever release the stick was made with (Hans,
 # 2026-10-14, from the second review of #294).
 MANIFEST = ("EFI", "ORBS", "PFTF.TXT")
-ROOT_IMG = os.path.join(ROOT, "build", "ext2part.img")
+# ext2part.img with /var/log made in it (the Makefile's ROOT_PART), so the
+# card keeps the boot log's copy (roadmap-boot-log.md step 3): until
+# 2026-12-07 this was ext2part.img itself, and a card it wrote had no
+# /var/log, so the copy never ran on the board.
+ROOT_IMG = os.path.join(ROOT, "build", "rootpart.img")
 ESP_TYPES = (0x0B, 0x0C, 0xEF)
 EXT2_TYPE = mbrdisk.EXT2_TYPE
 CARRIED = ("etc", "Users")
@@ -643,7 +648,7 @@ def fat_tree(mount, top, new_entries, homes):
 
 
 def build_root(debugfs, e2fsck, kind, source, tmp):
-    """A copy of build/ext2part.img with the old disk's /etc and /Users laid
+    """A copy of build/rootpart.img with the old disk's /etc and /Users laid
     over it, checked by e2fsck. Returns its path and what was carried."""
     new_root = os.path.join(tmp, "root.img")
     shutil.copyfile(ROOT_IMG, new_root)
@@ -840,7 +845,7 @@ def write(target):
     debugfs, e2fsck = tool("debugfs"), tool("e2fsck")
     for f in (ESP_IMG, ROOT_IMG):
         if not os.path.isfile(f):
-            raise Refused(f"{f} not found - run `make image build/ext2part.img` (make bootstick builds both)")
+            raise Refused(f"{f} not found - run `make image build/rootpart.img` (make bootstick builds both)")
     # Each option is 1, 0 or unset; anything else is refused before the disk
     # is touched, since PI=true on a fresh stick would quietly write one the
     # Pi cannot boot (the review of #294).

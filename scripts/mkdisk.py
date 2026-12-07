@@ -15,7 +15,8 @@ kernel tells fsd which partition it booted from (BLOCK_BOOT_START) and fsd
 passes it over while another mounts, so the conventional order works.
 
 Inputs: build/esp.img (`make image`) for the FAT32 payload and
-build/ext2part.img (its Makefile recipe, mke2fs) for the root. The disk is
+build/rootpart.img (the Makefile's ROOT_PART: ext2part.img, made by mke2fs,
+with /var/log) for the root. The disk is
 signed (scripts/disksig.py) before this script returns, so it cannot write
 an unsigned one. Run from the repo root; `make disk` runs it.
 """
@@ -24,16 +25,14 @@ import sys
 
 import mbrdisk
 
-ESP, ROOT, DST = "build/esp.img", "build/ext2part.img", "build/disk.img"
-# The root may be given instead: `make disk` passes a copy of ROOT with
-# /var/log made in it (the boot log's copy, roadmap-boot-log.md step 3),
-# which the other ext2 images do not carry.
-if len(sys.argv) > 1:
-    ROOT = sys.argv[1]
+# The root is ext2part.img with /var/log made in it (the Makefile's
+# ROOT_PART, the boot log's copy, roadmap-boot-log.md step 3), as the Pi's
+# card's is (bootstick.py).
+ESP, ROOT, DST = "build/esp.img", "build/rootpart.img", "build/disk.img"
 
 for f in (ESP, ROOT):
     if not os.path.exists(f):
-        sys.exit(f"{f} not found - run `make image` and the ext2part.img recipe first")
+        sys.exit(f"{f} not found - run `make disk`")
 
 layout = mbrdisk.assemble(DST, mbrdisk.one_disk(mbrdisk.esp_payload(ESP), mbrdisk.ext2_payload(ROOT)))
 (esp_start, esp_sectors), (root_start, root_sectors) = layout

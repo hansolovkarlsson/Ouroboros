@@ -494,6 +494,11 @@ def main():
          code == 0 and ext2(STICK, "cat /etc/passwd") == open(os.path.join(BUILD, "esp", "etc", "passwd")).read()
          and ext2(STICK, "cat /etc/srcid") == srcid_of_build()
          and ext2(STICK, "cat /etc/disksig").strip() == f"{disksig.read_signature(STICK):08x}"),
+        # The switch for the boot log's copy (boot-log step 3): a card with
+        # no /var/log keeps no log, which is what every card had until
+        # 2026-12-07 (bootstick wrote ext2part.img, not rootpart.img).
+        ("the root has /var/log, so the board keeps its boot log",
+         code == 0 and "Type: directory" in ext2(STICK, "stat /var/log")),
         ("the last LBA's old GPT header is gone", open(STICK, "rb").read()[-512:] == bytes(512)),
         ("the disk has a signature, not disk.img's", sig != 0 and sig != disksig.read_signature(os.path.join(BUILD, "disk.img"))),
     ]
