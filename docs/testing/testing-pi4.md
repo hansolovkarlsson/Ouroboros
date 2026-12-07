@@ -1739,6 +1739,44 @@ shows that writing the ring and the new logger break nothing on the Pi,
 and that the pre-exit lines keep their shape; the ring's contents against
 this capture wait on step 4.
 
+**2026-12-07: the boot log read off the board, and kept on its card
+(boot-log step 4).** The card re-staged by `make bootstick PI=1` from
+`log/board` at `0944b472` (`main` after #519, and the fix that gives a
+card's root `/var/log`: until then `bootstick` wrote `ext2part.img`, which
+has none, so step 3's copy could not have run on the board). Both cables
+in, the Ethernet to the Mac's `192.168.77.1`, the serial capture in
+`screenlog.0`. Two boots, 53 and 54.
+
+Boot 53, at `login:`, nothing typed: `/proc/log` read from the Mac with
+`np9p_client.py` against `192.168.77.2:564`, 512 bytes a connection as
+the rig does, signed as the dev host peer: 10760 bytes in 41 s. Against
+the capture from the kernel's first byte (`\r` and the capture's NULs taken
+out): from `boot services exited` on, 6943 bytes on each side, byte for
+byte, nothing on serial past the log. Before the exit the two differ only
+in line breaks: 3802 bytes in 31 lines in the log, 3838 in 67 on serial,
+the same text with the breaks taken out. **The board's firmware console
+wraps a line at 80 columns, and the ring keeps the line as the kernel
+wrote it**: the kernel's first line followed the firmware's `ESC (setup),
+F1 (shell), ENTER (boot)......` and wrapped after 37 bytes. QEMU's firmware
+does not wrap, so no rig saw it; a comparison on the board takes the line
+breaks out before the exit. Then `/var/log/boot.53` read the same way,
+10914 bytes, `/proc/log`'s read its start: the copy was running.
+
+Then as `root` on serial `echo step4-mark` (with some editing on the line,
+which the log keeps as typed, backspaces and all), about 10 s, and the
+power pulled. Boot 54, from the Mac: `/var/log/boot.53` 11333 bytes, root's
+and 0600 by the export's `stat` (`mode=100600 uid=0 gid=0`), ending with
+the mark's line and the prompt after it. Against boot 53's capture, the
+same in both halves (the breaks taken out before the exit, 7502 bytes
+byte for byte after it), and everything serial showed past it is boot 54's
+firmware (`Read start4.elf ...`): **nothing boot 53 printed was lost to the
+power cut.** `/var/log` lists `boot.53` and `boot.54`; `boot.54` is boot
+54's capture too (7098 bytes from the exit, compared against the capture
+as it stood after the reads, since the reads themselves make the board
+print). `--user guest` is refused both `/var/log/boot.53` and `/proc/log`
+(`FS_ERR_PERM`). No `EXCEPTION`, restart or `not kept on the disk` line in
+either boot.
+
 ---
 
 ## 7. Risks, ranked

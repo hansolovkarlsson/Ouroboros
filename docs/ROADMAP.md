@@ -58,7 +58,7 @@ This document is the one to update first when direction changes.
 > (the `logring` crate, the kernel filling the ring), the kernel's ring
 > booted on the Pi (2026-12-06, boot 52), and step 2, `LOG_READ` and
 > `/proc/log` (2026-12-06), step 3, the card's copy (2026-12-06), step 4,
-> the board with no serial cable, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
+> the board (2026-12-07, boots 53 and 54), step 5, the records, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
 
 > **Released 2026-11-09: v0.25.0, per-user keys for the cluster** (#416 to
 > #430, recorded in [`CHANGELOG.md`](CHANGELOG.md) and

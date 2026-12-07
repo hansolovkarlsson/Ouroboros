@@ -204,6 +204,11 @@ EXFAT_IMG    := $(BUILD_DIR)/espexfat.img
 EXFAT_PART   := $(BUILD_DIR)/exfatpart.img
 EXT2_IMG     := $(BUILD_DIR)/espext2.img
 EXT2_PART    := $(BUILD_DIR)/ext2part.img
+# The root a disk for a machine gets: EXT2_PART with /var/log made in it, the
+# switch for the boot log's copy (boot-log step 3). make disk and make
+# bootstick (the Pi's card) write it; espext2.img, which the rigs that count
+# the disk's requests boot, keeps EXT2_PART without it.
+ROOT_PART    := $(BUILD_DIR)/rootpart.img
 USBSTICK_IMG := $(BUILD_DIR)/usbstick.img
 STALL_IMG := $(BUILD_DIR)/usb-hub-stall.img
 NET_PCAP     := $(BUILD_DIR)/net.pcap
@@ -1843,17 +1848,20 @@ image-ext2: image $(EXT2_PART)
 # partition it booted from and fsd mounts the other as `/`.
 DISK_IMG := $(BUILD_DIR)/disk.img
 
-# Its root, unlike the other ext2 images', has /var/log, which is where fsd
-# keeps the boot log's copy and the switch for it (boot-log step 3,
-# programs/servers/fsd/src/logcopy.rs): the rigs that count the disk's
-# requests boot espext2.img, without it.
-disk: image $(EXT2_PART)
-	cp $(EXT2_PART) $(BUILD_DIR)/diskroot.img
-	"$(DEBUGFS)" -w -R "mkdir /var" $(BUILD_DIR)/diskroot.img 2>/dev/null
-	"$(DEBUGFS)" -w -R "mkdir /var/log" $(BUILD_DIR)/diskroot.img 2>/dev/null
-	"$(DEBUGFS)" -R "stat /var/log" $(BUILD_DIR)/diskroot.img 2>/dev/null | grep -q "Type: directory"
-	python3 scripts/mkdisk.py $(BUILD_DIR)/diskroot.img
-	rm -f $(BUILD_DIR)/diskroot.img
+# Its root is ROOT_PART, as the Pi's card's is (make bootstick): unlike the
+# other ext2 images' it has /var/log, where fsd keeps the boot log's copy
+# and the switch for it (programs/servers/fsd/src/logcopy.rs).
+disk: image $(ROOT_PART)
+	python3 scripts/mkdisk.py
+
+# EXT2_PART with /var/log, made by debugfs and checked; rebuilt whenever
+# EXT2_PART is, which is every run (it depends on esp).
+$(ROOT_PART): $(EXT2_PART)
+	cp $(EXT2_PART) $@.tmp
+	"$(DEBUGFS)" -w -R "mkdir /var" $@.tmp 2>/dev/null
+	"$(DEBUGFS)" -w -R "mkdir /var/log" $@.tmp 2>/dev/null
+	"$(DEBUGFS)" -R "stat /var/log" $@.tmp 2>/dev/null | grep -q "Type: directory"
+	mv $@.tmp $@
 
 run-disk: disk
 	qemu-system-aarch64 \
@@ -2211,7 +2219,7 @@ bootstick:
 		echo "bootstick: name the whole disk, e.g. make bootstick BOOTSTICK=/dev/disk4 (diskutil list shows N)"; exit 1; }
 	@test -z "$(BOOTSTICK_ENV)" || { \
 		echo "bootstick: $(BOOTSTICK_ENV) set in the environment; give it on make's command line (make bootstick ... PI=1), or unset it"; exit 1; }
-	$(MAKE) image $(EXT2_PART)
+	$(MAKE) image $(ROOT_PART)
 	CARRY="$(call BOOTSTICK_OPT,CARRY)" EJECT="$(call BOOTSTICK_OPT,EJECT)" PI="$(call BOOTSTICK_OPT,PI)" \
 		FIRMWARE="$(call BOOTSTICK_OPT,FIRMWARE)" python3 scripts/bootstick.py "$(BOOTSTICK)"
 
