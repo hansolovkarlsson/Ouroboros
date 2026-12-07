@@ -426,6 +426,34 @@ def pi_stick():
         fd, config = esp.read("RPI_EFI.fd"), esp.read("config.txt")
     checks.append(("pi: FIRMWARE=1 puts the pinned RPI_EFI.fd back and keeps config.txt",
                    code == 0 and fd == shipped["RPI_EFI.fd"] and config and config.endswith(overlay)))
+    # A machine named with the carry on, on this Pi stick: its old
+    # /etc/cluster and /etc/net would be laid over the identity asked for, so
+    # refused untouched. CARRY=0 writes it, and what the root then holds is
+    # read back: a stand-in identity and an /etc/net planted first, which a
+    # carry would keep, must be gone and the image's id.pub there (Pi net
+    # step 10a, the second review).
+    planted = os.path.join(WORK, "planted")
+    with open(planted, "w") as fh:
+        fh.write("planted by test-bootstick\n")
+    def plant():
+        for path in ("/etc/cluster/id.pub", "/etc/net"):
+            ext2(pi, f"rm {path}", write=True)
+            ext2(pi, f"write {planted} {path}", write=True)
+        return ext2(pi, "cat /etc/net") == ext2(pi, "cat /etc/cluster/id.pub") == "planted by test-bootstick\n"
+    image_pub = subprocess.run([bootstick.tool("debugfs"), "-R", "cat /etc/cluster/id.pub", bootstick.ROOT_IMG],
+                               capture_output=True, text=True).stdout
+    for opt in ({"CLUSTER_NODE": "node-b"}, {"CLUSTER_NET": "board"}):
+        name = next(iter(opt))
+        ready = plant()
+        before = digest(pi)
+        code, out = bootstick_run(pi, **opt)
+        checks.append((f"pi: {name} with the carry on is refused, untouched",
+                       ready and code == 1 and "give CARRY=0 as well" in out and digest(pi) == before))
+        code, out = bootstick_run(pi, carry=False, **opt)
+        checks.append((f"pi: {name} with CARRY=0 is written, the root's id.pub the image's and no planted /etc/net",
+                       code == 0 and "a Pi stick" in out and image_pub.strip() != ""
+                       and ext2(pi, "cat /etc/cluster/id.pub") == image_pub
+                       and "planted" not in ext2(pi, "cat /etc/net")))
     code, out = bootstick_run(pi, PI="0")
     with Esp(pi) as esp:
         gone = esp.read("RPI_EFI.fd") is None and esp.read("start4.elf") is None
@@ -437,16 +465,6 @@ def pi_stick():
     code, out = bootstick_run(pi, PI="true")
     checks.append(("an option that is not 1 or 0 (PI=true) is refused, untouched",
                    code == 1 and "give PI=1 or PI=0" in out and digest(pi) == before))
-    # A machine named with the carry on: its old /etc/cluster would be laid
-    # over the identity asked for, so refused untouched; CARRY=0 writes it,
-    # the image's identity and addresses on the root (Pi net step 10a).
-    for opt in ({"CLUSTER_NODE": "node-b"}, {"CLUSTER_NET": "board"}):
-        code, out = bootstick_run(pi, **opt)
-        name = next(iter(opt))
-        checks.append((f"{name} with the carry on, on a disk with an /etc, is refused, untouched",
-                       code == 1 and "give CARRY=0 as well" in out and digest(pi) == before))
-    code, out = bootstick_run(pi, carry=False, CLUSTER_NODE="node-b")
-    checks.append(("CLUSTER_NODE with CARRY=0 is written", code == 0 and "not carried" in out))
     # An ESP that will not mount: its firmware cannot be told, so the default
     # refuses, and PI=0 re-stages it, which is how a damaged ESP is repaired.
     esp_start = bootstick.parse_mbr(open(pi, "rb").read(512))[0][2]

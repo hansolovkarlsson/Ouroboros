@@ -2251,7 +2251,19 @@ own. The entries below stand as they were put.
     session would reach every QEMU rig's disk. `CARRY=0` still keeps the
     boot counter and the disk's signature, and drops anything made by hand
     under `/etc` and `/Users`. A board build writes `/etc/net` on the ESP
-    too, beside the ESP's `authorized`.
+    too, beside the ESP's `authorized`. `make stick` and `make sdcard`
+    refuse either option with `KEEP_ETC=1` for a volume that has an `etc`,
+    for the same reason (the second review). `mkclusterkeys.py` refuses
+    `--net board` without `--netconf`, and `host` on the boards' wire,
+    whose address is the gateway's.
+    **A limit, recorded and not fixed (the second review):** a board
+    re-staged later with the carry on, and no identity named, has its own
+    `/etc` on the root and the default build's on the ESP: `node-a`, QEMU's
+    addresses, no `/etc/net`. `fsd` reads the ESP only if the root does not
+    mount, and then the board comes up as `node-a` at QEMU's defaults.
+    Carrying `/etc` onto the ESP too would be a second carry path, more
+    than that case is worth; re-stage with `CARRY=0` and the names to put
+    the ESP right.
 
 11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,

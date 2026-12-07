@@ -77,6 +77,10 @@ SDCARD="${SDCARD:-}"
 FIRMWARE="${FIRMWARE:-0}"
 EJECT="${EJECT:-0}"
 STICK="${STICK:-0}"
+# The machine the build was named as, set by the Makefile only when given on
+# make's command line (Pi net step 10a), as scripts/bootstick.py takes them.
+CLUSTER_NODE="${CLUSTER_NODE:-}"
+CLUSTER_NET="${CLUSTER_NET:-}"
 
 if [ "$STICK" = 1 ]; then
     ME=stick; MARKER=.ouroboros-stick; WHAT="an Ouroboros stick"
@@ -124,6 +128,14 @@ REMOVABLE=$(field 'Removable Media')
 LOCATION=$(field 'Device Location')
 [ "$REMOVABLE" = "Removable" ] || [ "$LOCATION" = "External" ] || \
     die "$CARD is on fixed internal media (Removable Media: $REMOVABLE, Device Location: $LOCATION); refusing"
+
+# A machine named on the command line with the volume's etc kept: the kept
+# etc would keep its old /etc/cluster beside the build's new /etc/net, a
+# board at one machine's address signing as another, saying nothing. As
+# bootstick refuses the same with its carry on. Before anything is written.
+if [ -n "$CLUSTER_NODE$CLUSTER_NET" ] && [ "$KEEP_ETC" = 1 ] && [ -e "$CARD/etc" ]; then
+    die "${CLUSTER_NODE:+CLUSTER_NODE=$CLUSTER_NODE }${CLUSTER_NET:+CLUSTER_NET=$CLUSTER_NET }names the identity this volume is to get, and KEEP_ETC=1 would keep its old /etc/cluster: give KEEP_ETC=0 as well (its etc is then the build's)"
+fi
 
 # Empty, or already ours ($MARKER at its root). The names macOS itself
 # leaves on a fresh FAT volume do not count as contents.

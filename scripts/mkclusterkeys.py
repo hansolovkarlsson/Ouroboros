@@ -204,6 +204,18 @@ def main():
         print("mkclusterkeys.py: --netconf is for --net board (a QEMU node takes its address from its MAC)",
               file=sys.stderr)
         sys.exit(2)
+    # And on the boards' wire always: `authorized` at 192.168.77.x with netd
+    # left on QEMU's defaults would name peers it can neither reach nor be
+    # reached by. The host peer is the Mac, the gateway: an /etc/net giving a
+    # node the gateway's own address is one netconf refuses whole.
+    if net == "board" and netconf is None:
+        print("mkclusterkeys.py: --net board needs --netconf: a board takes its address from /etc/net",
+              file=sys.stderr)
+        sys.exit(2)
+    if net == "board" and DEV_NETS[net][me] == BOARD_GATEWAY:
+        print(f"mkclusterkeys.py: {me} is the gateway ({BOARD_GATEWAY}), the Mac, not a board: "
+              f"no /etc/net can give a node that address", file=sys.stderr)
+        sys.exit(2)
     addresses = DEV_NETS[net]
 
     keys = {}

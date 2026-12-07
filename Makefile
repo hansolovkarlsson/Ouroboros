@@ -2185,6 +2185,7 @@ sdcard:
 		echo "sdcard: SDCARD='$(SDCARD)' is not a mounted card, e.g. make sdcard SDCARD=/Volumes/OUROBOROS"; exit 1; }
 	$(MAKE) esp
 	STICK="$(STICK_MODE)" SDCARD="$(SDCARD)" KEEP_ETC="$(KEEP_ETC)" FIRMWARE="$(FIRMWARE)" EJECT="$(EJECT)" \
+		CLUSTER_NODE="$(call BOOTSTICK_OPT,CLUSTER_NODE)" CLUSTER_NET="$(call BOOTSTICK_OPT,CLUSTER_NET)" \
 		ESP_DIR="$(ESP_DIR)" CACHE_DIR="$(BUILD_DIR)/cache" ./scripts/sdcard.sh
 
 # Stages the same tree on a USB stick, the Pi's root beside a card `make
