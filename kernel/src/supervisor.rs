@@ -114,7 +114,10 @@ const WEDGE_TICKS: u32 = 128;
 /// How often (in ticks) the active ping pokes a server that's been sitting
 /// `Blocked` - about once a second at the 20ms tick. A healthy idle server
 /// is woken, acks, and goes back to `Blocked`; this is just the poke
-/// cadence, not the failure threshold.
+/// cadence, not the failure threshold. `fsd`'s copy of the boot log
+/// (`programs/servers/fsd/src/logcopy.rs`) leans on it: an idle `fsd` is
+/// woken by nothing else, so a longer interval leaves the disk's copy that
+/// much further behind the ring.
 const PING_INTERVAL: u32 = 64;
 
 /// How long (in ticks) an injected ping may go unacked before the server is

@@ -25,6 +25,11 @@ import sys
 import mbrdisk
 
 ESP, ROOT, DST = "build/esp.img", "build/ext2part.img", "build/disk.img"
+# The root may be given instead: `make disk` passes a copy of ROOT with
+# /var/log made in it (the boot log's copy, roadmap-boot-log.md step 3),
+# which the other ext2 images do not carry.
+if len(sys.argv) > 1:
+    ROOT = sys.argv[1]
 
 for f in (ESP, ROOT):
     if not os.path.exists(f):
