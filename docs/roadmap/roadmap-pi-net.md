@@ -2218,6 +2218,35 @@ own. The entries below stand as they were put.
     when the Pi's pings were typed, and no control was run on the board.
     The two boards' output is the boot log's to solve
     (`roadmap-boot-log.md`), since one serial port reads one board.
+    **The wire, 2026-12-07 (boot 55):** board A and the Mac on one
+    unmanaged gigabit switch. Pings both ways, HTTP, and a signed 9P read
+    of `/proc/log` from the Mac equal to the serial capture after the
+    exit; 100 pings and 300 fetches with nothing dropped
+    (`testing-pi4.md`, the entry of that afternoon). The wire needs nothing
+    more.
+    **The cards (10a, 2026-12-07).** A client finds the key it accepts on
+    a reply by the address it dials (`clusterkeys::find_by_ip`, in
+    `netd`'s remote call and for a `cpu` run's anchor); an export finds
+    its caller by key alone, which is why the Mac at `192.168.77.1` was
+    served while `authorized` listed the host peer at `10.0.2.2`. The dev
+    `authorized` named `node-a` and `node-b` at QEMU's `10.0.2.10` and
+    `.11`, so one board's `mount -r` of the other would have been refused
+    before it sent. `CLUSTER_NET=board` now builds the root for the
+    boards' wire: the same dev keys and flags, the peers at
+    `192.168.77.2` (`node-a`), `.3` (`node-b`), `.1` (`host`, the Mac)
+    and `.20` (`intruder`), and the node's `/etc/net` (mask /24, gateway
+    the Mac, no dns), both from one table in `scripts/mkclusterkeys.py`.
+    The default stays `qemu`, its output byte for byte as before. Checked
+    on QEMU: `make disk CLUSTER_NET=board CLUSTER_NODE=node-b` booted to
+    `netd: address 192.168.77.3/24, gateway 192.168.77.1, dns none (from
+    /etc/net)`, signing as `node-b`; the default build, as the control,
+    to `(no /etc/net: the defaults)` and QEMU's addresses.
+    Staging: board B, a new card, `make bootstick BOOTSTICK=/dev/diskN
+    PI=1 CLUSTER_NODE=node-b CLUSTER_NET=board`. Board A's card is
+    re-staged with `CLUSTER_NET=board CARRY=0`: a carried `/etc` would
+    keep the old `authorized` over the new one. `CARRY=0` still keeps the
+    boot counter and the disk's signature, and drops anything made by hand
+    under `/etc` and `/Users`.
 
 11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,

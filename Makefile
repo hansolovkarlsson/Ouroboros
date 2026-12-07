@@ -199,6 +199,13 @@ ESP_HDD      := $(ESP_DIR).hdd
 # file. Override to build a differently-identified disk:
 #     make image-ext2 CLUSTER_NODE=node-b
 CLUSTER_NODE ?= node-a
+# WHICH WIRE the cluster's addresses are for (Pi net step 10): `qemu`, the
+# two-VM rigs' 10.0.2.x, each node's address from its MAC; or `board`, the Pi
+# boards' switch, 192.168.77.x with the Mac as the host peer, which also writes
+# the node's /etc/net on the root. scripts/mkclusterkeys.py holds both tables.
+#     make bootstick BOOTSTICK=/dev/diskN PI=1 CLUSTER_NODE=node-b CLUSTER_NET=board
+CLUSTER_NET ?= qemu
+CLUSTER_KEYS_ARGS = --net $(CLUSTER_NET)
 GPT_IMG      := $(BUILD_DIR)/espgpt.img
 EXFAT_IMG    := $(BUILD_DIR)/espexfat.img
 EXFAT_PART   := $(BUILD_DIR)/exfatpart.img
@@ -1387,7 +1394,7 @@ esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin n
 	# step 7 and verifies signed frames against it; `id` becomes load-bearing at
 	# step 8, when this machine starts signing its own outbound requests.
 	mkdir -p $(ESP_DIR)/etc/cluster
-	python3 scripts/mkclusterkeys.py $(ESP_DIR)/etc/cluster $(CLUSTER_NODE)
+	python3 scripts/mkclusterkeys.py $(CLUSTER_KEYS_ARGS) $(ESP_DIR)/etc/cluster $(CLUSTER_NODE)
 	# /etc/passwd + /etc/group: the account database the shell's login gate and
 	# the /bin account tools (id/su/passwd/useradd/groupadd/usermod) use
 	# (name:uid:gid:home:salt:hash / name:gid:members, hashes precomputed - see
@@ -1807,7 +1814,9 @@ $(EXT2_PART): esp
 	# ENFORCES modes, so it is also the only one where `id` being 0600 means
 	# anything - and mke2fs -d carries the host's mode onto the guest.
 	mkdir -p $(BUILD_DIR)/ext2-src/etc/cluster
-	python3 scripts/mkclusterkeys.py $(BUILD_DIR)/ext2-src/etc/cluster $(CLUSTER_NODE)
+	python3 scripts/mkclusterkeys.py $(CLUSTER_KEYS_ARGS) \
+		$(if $(filter board,$(CLUSTER_NET)),--netconf $(BUILD_DIR)/ext2-src/etc/net) \
+		$(BUILD_DIR)/ext2-src/etc/cluster $(CLUSTER_NODE)
 	mkdir -p $(BUILD_DIR)/ext2-src/Users/user $(BUILD_DIR)/ext2-src/Users/guest
 	printf 'only user may read this\n' > $(BUILD_DIR)/ext2-src/Users/user/PRIVATE.TXT
 	chmod 600 $(BUILD_DIR)/ext2-src/Users/user/PRIVATE.TXT
@@ -2207,6 +2216,9 @@ stick:
 #   make bootstick BOOTSTICK=/dev/disk4 FIRMWARE=1 # a Pi stick's firmware reinstalled, settings
 #                                                  # reset, config.txt kept
 #   make bootstick BOOTSTICK=build/stick.img       # a file: mkfile -n 128m build/stick.img
+#   make bootstick BOOTSTICK=/dev/disk4 PI=1 CLUSTER_NODE=node-b CLUSTER_NET=board
+#                                                  # the second Pi board (Pi net step 10); a
+#                                                  # re-staged board needs CARRY=0 for the new /etc
 # Each option is taken from the command line only, never from the shell's
 # environment: a FIRMWARE=1 left exported from a `make sdcard` session would
 # otherwise reset a Pi stick's firmware settings on its next re-stage. One in
