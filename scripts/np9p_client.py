@@ -8,6 +8,7 @@ the export gateway (docs/roadmap/roadmap-cluster-phase1.md).
 Usage:
     python3 scripts/np9p_client.py <host> <port> readdir <path>
     python3 scripts/np9p_client.py <host> <port> read    <path> [offset] [want]
+    python3 scripts/np9p_client.py <host> <port> cat     <path>          # the whole file, its bytes alone, to stdout
     python3 scripts/np9p_client.py <host> <port> stat    <path>
     python3 scripts/np9p_client.py <host> <port> mv      <src> <dst>
     python3 scripts/np9p_client.py <host> <port> run     <command>
@@ -113,6 +114,10 @@ FS_ERR_NOT_FOUND = (1 << 64) - 1 - 2  # u64::MAX - 2: definitively absent
 # "is this an error?" branch in this script keeps treating it as one instead of
 # falling through to the success path or raising a TypeError.
 REPLY_UNVERIFIED = 1 << 64
+# `cat`: bytes a request (the export's FS_DATA_MAX), and the most it reads
+# before calling a file that does not end a failure.
+CAT_CHUNK = 512
+CAT_MAX = 16 << 20
 
 # Cluster auth wire constants (ninep-abi).
 #
@@ -2604,6 +2609,27 @@ def main():
     path = args[3]
     pb = path.encode()
 
+    if op == "cat":
+        # The whole file, read from 0 to the answer of 0 bytes as the guest's
+        # `cat` reads, 512 bytes (FS_DATA_MAX) a request, each on a connection
+        # of its own as `read` makes one; its bytes alone on stdout, so the
+        # output is the file. How a board's boot log is read with no serial
+        # cable (`cat /proc/log`, testing-pi4.md section 6). A failed read
+        # says where on stderr and exits 1, the bytes before it written.
+        offset = 0
+        while offset < CAT_MAX:
+            status, data = one_op(host, port, build_frame(NP_READ, 0, [len(pb), offset, CAT_CHUNK], pb))
+            if status == REPLY_UNVERIFIED or status >= ERR_BAND_FLOOR:
+                why = "the reply was not verified" if status == REPLY_UNVERIFIED else f"status 0x{status:016x}"
+                print(f"cat: {path} at offset {offset}: {why}", file=sys.stderr)
+                sys.exit(1)
+            if not data:
+                return
+            sys.stdout.buffer.write(data)
+            sys.stdout.flush()
+            offset += len(data)
+        print(f"cat: {path} did not end in {CAT_MAX} bytes", file=sys.stderr)
+        sys.exit(1)
     if op == "run":
         # `<path>` is the command line here. The reply is raw text, so this
         # returns before any of the framed-reply handling below.

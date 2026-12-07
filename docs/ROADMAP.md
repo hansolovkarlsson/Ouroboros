@@ -58,7 +58,9 @@ This document is the one to update first when direction changes.
 > (the `logring` crate, the kernel filling the ring), the kernel's ring
 > booted on the Pi (2026-12-06, boot 52), and step 2, `LOG_READ` and
 > `/proc/log` (2026-12-06), step 3, the card's copy (2026-12-06), step 4,
-> the board (2026-12-07, boots 53 and 54), step 5, the records, next; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
+> the board (2026-12-07, boots 53 and 54), and step 5, the records
+> (2026-12-07): the arc done but for a second board's `mount -r` read,
+> which waits on Pi net step 10; Pi item 3, a stick with no card; and the frontier's items 4 and 5.
 
 > **Released 2026-11-09: v0.25.0, per-user keys for the cluster** (#416 to
 > #430, recorded in [`CHANGELOG.md`](CHANGELOG.md) and
@@ -2146,8 +2148,12 @@ The small open tails those arcs deliberately left:
 >             host reading guest memory cacheable could show it stale, and
 >             every scroll read 8 MB of uncached memory. Nothing becomes
 >             non-cacheable implicitly; only the ranges `main.rs` passes.
->       - [ ] **A kernel log buffer and `dmesg`.** Planned 2026-11-20 as an
->             arc of its own: [`roadmap-boot-log.md`](roadmap/roadmap-boot-log.md).
+>       - [x] **A kernel log buffer and `dmesg`.** Done 2026-12-07, the arc
+>             [`roadmap-boot-log.md`](roadmap/roadmap-boot-log.md): the
+>             kernel's console output in a ring, `/proc/log` for root, and
+>             `/var/log/boot.<N>` on the card; read off the Pi with no
+>             cable (#516 to #520). What it does not cover is the plan's.
+>             What follows is the item as it was written.
 >             Every kernel boot line,
 >             the non-cacheable mapping's self-check included, reaches a
 >             framebuffer-only screen only until the console server clears

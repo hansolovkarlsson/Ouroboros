@@ -281,6 +281,46 @@ screen -L /dev/tty.usbserial-XXXXXXXX 115200    # CP2102 / FT232
 115200 8N1 is the pftf firmware default (confirmed: pftf/RPi4 readme). Exit
 `screen` with `Ctrl-a k`.
 
+### With no serial cable: the boot log
+
+Since the boot-log arc (`docs/roadmap/roadmap-boot-log.md`, run on this
+board on 2026-12-07, boots 53 and 54), a board that is up keeps everything
+its console was given, from the kernel's first line, and keeps it on the
+card too. With no cable, that is the board's own record of its boot.
+
+- **On the board**, as `root`: `mount -p /proc`, then `cat /proc/log`.
+- **From the Mac**, over the Ethernet cable to the Mac's `192.168.77.1`
+  (the card's `/etc/net` gives the board `192.168.77.2`):
+
+  ```sh
+  python3 scripts/np9p_client.py 192.168.77.2 564 cat /proc/log > board.log
+  ```
+
+  The client signs as the dev host peer, which the image's
+  `/etc/cluster/authorized` holds, and reads as root. It is slow: a
+  connection and a signature in pure Python for every 512 bytes, about
+  40 s for 10 KB.
+- **After a hang or a power cut**, the card: `/var/log/boot.<N>`, `N` the
+  boot's number (`bootid` prints it; the files of the last eight boots are
+  kept). It is at most about 3.3 s behind the console. Read it from the
+  next boot (`... cat /var/log/boot.<N>`), or with the card in the Mac,
+  whose macOS does not mount the ext2 root, with e2fsprogs:
+  `sudo debugfs -R "dump /var/log/boot.<N> boot.<N>" /dev/diskNs2`.
+
+What to know when reading it:
+
+- **Before `exiting boot services` the serial capture has more line
+  breaks than the log.** The firmware's console wraps at 80 columns and
+  the log keeps the kernel's lines whole, so compare that part with the
+  line breaks taken out. From the exit on, the two are the same byte for
+  byte.
+- **A card staged before 2026-12-07 keeps no file**: its root has no
+  `/var/log`, which is the switch. Re-stage it with `make bootstick PI=1`.
+- **A board that hangs before `fsd` serves leaves nothing** on the card or
+  the wire. That is the serial port's, or the HDMI screen's: the kernel's
+  own lines are in the log either way, but userland's text drawn on a
+  framebuffer console is not (the plan's D5).
+
 ---
 
 ## 4. Building the card
@@ -1892,6 +1932,9 @@ has not yet run the case the fix is for. That stays shown on QEMU alone.
 Unlike a VM, there is no host-side window to fall back on. Serial and HDMI are
 the whole diagnostic surface, and §6 step 2 is the case where you lose serial
 entirely. **Connect both from the first boot**, before anything needs debugging.
+Once `fsd` and `netd` serve there is a third: the boot log, read over the
+export or off the card (§3, "With no serial cable"). Before then, serial
+and HDMI are still all there is.
 
 ---
 

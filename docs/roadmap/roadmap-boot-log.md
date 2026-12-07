@@ -286,10 +286,26 @@ this arc. What each was weighed against is kept below.
    write `rootpart.img` (the Makefile's `ROOT_PART`, `ext2part.img` with
    `/var/log`), and `make test-bootstick` checks a written card has it,
    failing with `bootstick` put back on `ext2part.img`.
-5. **The records.** `testing-pi4.md` on reading a board with no cable,
-   `make-targets.md` for the rigs, `gap-analysis.md`'s logging row,
-   `ROADMAP.md`'s `dmesg` item closed with a pointer here,
+5. **The records.** *Done 2026-12-07.* `testing-pi4.md` on reading a
+   board with no cable, `make-targets.md` for the rigs, `gap-analysis.md`'s
+   logging row, `ROADMAP.md`'s `dmesg` item closed with a pointer here,
    `docs/manual.md` for `/proc/log`.
+   *As done.* `testing-pi4.md` section 3 has "With no serial cable", and
+   Risk 5 a pointer to it. Reading a whole file from the Mac took a loop
+   around the client's `read`, written ad hoc on the board; the client has
+   a `cat` since (`np9p_client.py <host> <port> cat <path>`), which the
+   guide gives and `make test-boot-log`'s export read now runs, so the
+   command the guide names has a rig. `make-targets.md` and the manual
+   were written with steps 2 to 4.
+
+**Where the arc stands (2026-12-07).** Done but for one part of **Done
+when**: the log read from a second board through `mount -r`, which needs
+the second board of Pi net step 10 and is that step's check now. The rest
+is met on the board: the whole console read from the Mac through the
+export, the same as a serial capture of the boot (byte for byte from the
+exit; before it with the firmware's 80-column wraps taken out), and after
+a power cut once `fsd` was up, the boot's lines on the card, nothing
+lost.
 
 ## Out of scope
 

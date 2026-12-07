@@ -229,7 +229,7 @@ ps kill fg wait send recv selftest env set unset cpu`.
 | Process listing | ◐ | `ps` (slot table, and the core a task runs on); `/proc/<n>/state`, `/proc/<n>/core` and `/proc/<n>/stackfree` (the stack a task has never written, root's to read). No CPU/memory accounting per task. |
 | Exit-status reporting | ✅ | `wait` returns a byte status. |
 | Kernel/fault reporting | ✅ | Exception handler prints ESR/FAR/ELR; emergency console. |
-| Logging framework / `dmesg` / syslog | ✗ | Ad-hoc console prints; no ring buffer or log files. |
+| Logging framework / `dmesg` / syslog | ◐ | The boot log (2026-12-07): everything the console was given since the kernel's first line, in a 256 KB ring (the first 64 KB kept), read by root as `/proc/log`, over the export too; kept on a root with `/var/log` as `/var/log/boot.<N>`, the last eight boots. No levels, no syslog protocol, no `dmesg` command (`cat /proc/log` is it), and userland's text on a framebuffer console is not in it. |
 | Debugger / `ptrace` / core dumps | ✗ | None (QEMU `-d int` and boot-log capture are the tools). |
 | Performance counters / profiling | ✗ | None. |
 

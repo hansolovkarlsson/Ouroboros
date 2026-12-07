@@ -11,6 +11,16 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**The boot log's records, and a whole-file read for the Mac (2026-12-07,
+boot-log step 5).** `testing-pi4.md` says how to read a board with no
+serial cable: `cat /proc/log` on the board, `np9p_client.py ... cat
+/proc/log` from the Mac, `/var/log/boot.<N>` off the card after a hang.
+The client's `cat` is new, written so the guide names one command and not
+a loop; `make test-boot-log` reads the export with it. `gap-analysis.md`'s
+logging row is partial, and `ROADMAP.md`'s `dmesg` item is closed. The arc
+is done but for a second board reading the log with `mount -r`, which waits
+on Pi net step 10.
+
 **The boot log read off the Pi, and kept on its card (2026-12-07, boot-log
 step 4).** On the board, boot 53, `/proc/log` read from the Mac over the
 export is the serial capture byte for byte from the exit on; before it the
