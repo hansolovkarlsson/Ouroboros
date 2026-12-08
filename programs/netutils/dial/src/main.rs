@@ -230,11 +230,7 @@ pub extern "C" fn _start() -> ! {
     // with exit 0).
     let mut last_data = ulib::get_ticks();
     let mut silent = false;
-    loop {
-        let data_path = match join(base, Some(n), b"data", &mut pbuf) {
-            Some(p) => p,
-            None => break,
-        };
+    while let Some(data_path) = join(base, Some(n), b"data", &mut pbuf) {
         let mut dbuf = [0u8; 512];
         let dn = read_file(data_path, &mut dbuf).unwrap_or(0);
         if dn > 0 {

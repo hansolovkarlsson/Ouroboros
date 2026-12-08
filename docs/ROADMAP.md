@@ -1034,6 +1034,18 @@ record is in [`CHANGELOG.md`](CHANGELOG.md):
 
 The small open tails those arcs deliberately left:
 
+- **`>` cannot hold more than 1 MiB of a command's output (found
+  2026-12-08, Pi net step 10b).** The shell collects a redirected
+  command's whole output in its heap and writes the file at the end
+  (`finish_redirect`); the capture is the heap, 256 pages, less the 8 KiB
+  spawn buffer, 1,040,384 bytes, and past it nothing is written, with
+  `redirect: output too large to capture - nothing written`. So a download
+  onto a board through `dial ... > file` stops at about 1 MiB however well
+  `netd` behaves, which is why `make test-dial-download` checks a file
+  byte for byte under that size and a 4 MiB one through `| wc`, which
+  streams. The fix is a redirect that writes as the output comes, which
+  is how `>>` would also stop reading the old file whole. Not started.
+
 - **The supervisor's kept images, sized from the images themselves (from
   #473's review, 2026-11-16; to look at later, Hans).** #473 put the four
   supervised servers' images in one fixed arena, `IMAGE_ARENA` (768 KB of
