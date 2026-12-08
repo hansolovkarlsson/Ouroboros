@@ -1847,6 +1847,47 @@ will take. What the second board needs is the card's, not the wire's: its
 `authorized` names the peers by QEMU's addresses (step 10 in
 `roadmap-pi-net.md`).
 
+**2026-12-07 and 2026-12-08: two boards on one switch (Pi net step 10).**
+Both cards staged from `main` at `c5fbef2f` (#523) by `make bootstick
+BOOTSTICK=/dev/diskN PI=1 CARRY=0 CLUSTER_NODE=node-a|node-b
+CLUSTER_NET=board`; board B's card had to be erased first (`diskutil
+eraseDisk ExFAT ... MBR`): an exFAT partition and a "Linux" one macOS
+cannot read, which `bootstick` refused as neither empty nor ours. The
+serial cable on board A; board B read only over the wire. A at boot 56,
+then 57; B at boots 1 to 4.
+
+- *Up:* each at `link up, 1000 Mb/s, full duplex`, from its own
+  `/etc/net`: A `192.168.77.2` signing as `node-a`, B `192.168.77.3`
+  signing as `node-b`, 4 authorized peers each, the export open. B's boot
+  read from the Mac over the export, as it had no other console. The Mac's
+  ARP table held each at its own MAC (`...:24:22`, `...:23:b9`).
+- *A to B, typed on A as root:* `ping 192.168.77.3` answered; `mount -r
+  192.168.77.3:564 /mnt/b`, `ls /mnt/b` and `cat /mnt/b/HELLO.TXT`
+  (`hello from an ext2 volume`); `cat /mnt/b/proc/log`, B's boot log on
+  A's console, 10762 bytes: the Mac's own read of B's `/proc/log`, byte
+  for byte, then A's `task 6 exited` line; and `cpu 192.168.77.3:564 ls
+  /`, B's root listed.
+- *From the Mac, `np9p_client.py` against each board:* a signed read of
+  `/HELLO.TXT` served, and the same signed with a key no board holds
+  (`--sign=nobody`) refused (`AUTH FAILED`, exit 1); a `run` of `ls /`
+  returned. The client expects `node-a`'s signature on a reply unless
+  `--peer=` names another, so B is read with `--peer=node-b`.
+- *The refusal:* B's `authorized` moved aside from the Mac and replaced
+  by a copy with `node-a` commented out; B power-cycled, boot 2, `3
+  authorized peer(s)`. On A, `cat /mnt/b/HELLO.TXT` and `ls /mnt/b`:
+  `cluster authentication failed (peer not authorized, or bad
+  key/signature)`, exit 1. The original put back, byte for byte against
+  the Mac's copy, the test file removed, B power-cycled (boots 3 and 4, `4
+  authorized peer(s)`), and on A, at the same boot 57, the same `cat`
+  served again: the served runs either side are the refusal's control.
+- No `EXCEPTION`, restart or dropped frame on either board.
+
+**`mount -r` succeeding says nothing about the far board.** The shell's
+mount only adds a binding to this board's namespace
+(`programs/shell/src/main.rs`, `ns_add`) and sends nothing, so with
+`node-a` refused it still printed `remote-mounted at /mnt/b2`; the refusal
+came at the first request through it. Read a mount's success that way.
+
 ---
 
 ## 7. Risks, ranked

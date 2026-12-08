@@ -2200,7 +2200,7 @@ own. The entries below stand as they were put.
      50 more all equal (1.65 s; earlier boots were not timed), and no
      fault, restart or warning in the boot.
 
-10. **Two boards.** Two Pi 4s on one switch, each with its address file
+10. **Two boards. Done 2026-12-08, on the boards.** Two Pi 4s on one switch, each with its address file
     and cluster keys.
     **Check:** `mount -r` of one from the other reads a file whole; a `cpu`
     run returns its output; a board with no key in the other's `authorized`
@@ -2264,6 +2264,16 @@ own. The entries below stand as they were put.
     Carrying `/etc` onto the ESP too would be a second carry path, more
     than that case is worth; re-stage with `CARRY=0` and the names to put
     the ESP right.
+    **On the boards, 2026-12-07 and 2026-12-08** (`c5fbef2f`, the cards
+    staged as above; `testing-pi4.md`, the entry of those days): every
+    clause of the check met. From A, `ping` of B, `mount -r` of B and a
+    file read whole, B's `/proc/log` through the mount (the Mac's own read
+    of it, byte for byte), and a `cpu` run on B. From the Mac, a signed
+    read and a `run` served by each board, and a key neither holds
+    refused by each. With `node-a` taken out of B's `authorized` and B
+    rebooted, A's requests through the mount were refused (`cluster
+    authentication failed`), and served again, at the same boot of A,
+    with the file put back. No fault on either board.
 
 11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,
