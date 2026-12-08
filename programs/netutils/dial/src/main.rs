@@ -51,6 +51,14 @@ fn join<'a>(base: &str, n: Option<u8>, leaf: &[u8], out: &'a mut [u8]) -> Option
     core::str::from_utf8(&out[..w]).ok()
 }
 
+/// How long a connection may stay open and silent before `dial` gives up on
+/// it: 10 s, in the kernel's ticks (`syscall_abi::TICK_MS`). Long enough for
+/// a sender to wait out a retransmit; the message names the 10.
+const DIAL_SILENT_S: u64 = 10;
+const DIAL_SILENT_TICKS: u64 = DIAL_SILENT_S * 1000 / syscall_abi::TICK_MS;
+// The giving-up line says "10 s".
+const _: () = assert!(DIAL_SILENT_S == 10);
+
 fn fail(msg: &[u8], target: u64) -> ! {
     con_write(msg);
     ulib::end_of_stream(target);
@@ -213,10 +221,16 @@ pub extern "C" fn _start() -> ! {
     }
 
     // 5. read the response: drain N/data, print it, until the peer closes (a
-    // Closed status with nothing more buffered). Bounded so a server that never
-    // closes still terminates.
-    let mut empties = 0u32;
-    for _ in 0..2000 {
+    // Closed status with nothing more buffered). Bounded by silence, not by a
+    // count: a transfer that keeps arriving is read to its end, however long
+    // (the 2000-read cap stopped one at about 1 MB), and one that goes quiet
+    // for DIAL_SILENT_S is given up on, on the console and with exit 1, so a
+    // short file never passes for a whole one (Pi net step 10b: 200 empty
+    // polls, well under a second, ended a 4 MiB download after 969 bytes,
+    // with exit 0).
+    let mut last_data = ulib::get_ticks();
+    let mut silent = false;
+    loop {
         let data_path = match join(base, Some(n), b"data", &mut pbuf) {
             Some(p) => p,
             None => break,
@@ -225,7 +239,7 @@ pub extern "C" fn _start() -> ! {
         let dn = read_file(data_path, &mut dbuf).unwrap_or(0);
         if dn > 0 {
             write_out(target, &dbuf[..dn]);
-            empties = 0;
+            last_data = ulib::get_ticks();
             continue;
         }
         // Nothing buffered right now - check whether the peer has closed.
@@ -243,14 +257,19 @@ pub extern "C" fn _start() -> ! {
             drain(base, n, target, &mut pbuf);
             break;
         }
-        empties += 1;
-        if empties > 200 {
-            break; // give up on a server that stays open but sends nothing
+        if ulib::get_ticks().wrapping_sub(last_data) > DIAL_SILENT_TICKS {
+            silent = true;
+            break;
         }
     }
 
     // 6. close.
     close(base, n);
+    if silent {
+        con_write(b"dial: nothing from the peer for 10 s and the connection still open; giving up (what came is above, and is not the whole of it)\r\n");
+        ulib::end_of_stream(target);
+        exit(1);
+    }
     ulib::end_of_stream(target);
     exit(0);
 }

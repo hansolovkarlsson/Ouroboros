@@ -2275,6 +2275,54 @@ own. The entries below stand as they were put.
     authentication failed`), and served again, at the same boot of A,
     with the file put back. No fault on either board.
 
+10b. **A download onto a board, whole (planned 2026-12-08).** The arc's
+    **Done when** asks for a file of a few megabytes fetched by the board
+    and checked against the Mac's copy, and it could not be run: `fetch`
+    takes a host name, which a switch with no DNS cannot give, and carries
+    at most one IPC reply (about 750 bytes of body). `dial` takes an
+    address and streams, so on 2026-12-08 board A ran `dial /net
+    192.168.77.1 8000 GET /big.bin HTTP/1.0 > /big.out` against a 4 MiB
+    random file the Mac served. It received the header and the first 768
+    bytes of the body, each right, and `dial` exited 0 with that: 969
+    bytes of 4194501.
+    **Why.** A `/net/tcp` connection advertises a window of 64240 bytes
+    on every segment (`build_tcp_generic`), and its receive buffer is
+    `DIAL_RBUF`, 768. The Mac sends what it was told it may; `netd` keeps
+    what fits, ACKs that, and drops the rest without a word. The Mac then
+    waits out its retransmit timer, backing off each time, while `dial`
+    stops after 200 empty polls in a row, far sooner, and after 2000 reads
+    in all (about 1 MB) whatever happens, and says nothing in either case.
+    A short file arrives looking like a whole one.
+    **The fix, `/net/tcp` alone:**
+    - A connection advertises the room its buffer has, and when a `/data`
+      read frees room it says so at once (a window update), so the sender
+      goes on without waiting for a timer. An in-order segment that finds
+      no room is answered with an ACK carrying the window, which is what
+      the sender's zero-window probe asks for.
+    - The choice is the engine's type (`Wire`'s fifth parameter, `true` on
+      `DialConn`), and every segment the engine sends goes through one
+      method that writes the window, so no send site can leave it out.
+    - **Not** the remote-mount and session slots, whose peer is another
+      `netd`: `netd` has no persist timer (`reap_idle`'s note, the ledger
+      item from #126), so a lost window update between two `netd`s would
+      stall a reply until the idle reap. They keep today's window. The
+      same holds for a `/net/tcp` dial to another board's HTTP server: a
+      lost window update stalls it until that server's reap, as the
+      ledger item already says of every shut window.
+    - `dial` waits by time, not by count: it gives up when the connection
+      has been silent for `DIAL_SILENT_S` seconds of ticks, says so on the
+      console and exits 1, and has no cap on the reads of a transfer that
+      keeps arriving.
+    **Check:** `make test-dial-download`, a new rig: one boot of a copy of
+    `disk.img` on QEMU's user network, a host `http.server` serving a
+    random file of 2 MiB, and in the guest `dial /net 10.0.2.2 <port> GET
+    /<file> HTTP/1.0 > /dl.out`; on the host after, `debugfs` dumps
+    `/dl.out` and its body must equal the file, byte for byte. The host's
+    own TCP is the peer, as the Mac's is on the board. It must fail on
+    today's code (the control), and with a server that stops sending
+    mid-file `dial` must exit 1 and say so. Then on the board: the 4 MiB
+    file from the Mac, its SHA-256 equal.
+
 11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,
     `make-targets.md` for any new rig, `source-map.md` and `CLAUDE.md` for
