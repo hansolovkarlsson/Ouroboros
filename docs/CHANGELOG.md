@@ -11,6 +11,22 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**Two Pi boards on one switch (2026-12-07 and 2026-12-08, Pi net step
+10, #523).** A board now reads, mounts and runs commands on another. Board
+A, on boot 56 then 57, mounted board B with `mount -r`, read a file whole and
+B's boot log (byte for byte what the Mac reads from B), and ran `ls` on B
+with `cpu`; with A's key taken out of B's `authorized`, B refused A, and
+served it again once the line was back. The Mac's `np9p_client.py` was
+served by both, and refused by both with a key neither holds. It needed
+the cards, not the wire: a client finds the key it accepts on a reply by
+the address it dials, and the dev `authorized` named the nodes at QEMU's
+`10.0.2.x`. `make bootstick ... CARRY=0 CLUSTER_NODE=node-b
+CLUSTER_NET=board` now builds a board's root with the peers at
+`192.168.77.x` and its `/etc/net`; `make` refuses the two names from the
+environment, and `bootstick`, `make stick` and `make sdcard` refuse them
+with the old `/etc` kept. This also met the boot log's last clause, a
+second board reading the log through `mount -r`.
+
 **The boot log's records, and a whole-file read for the Mac (2026-12-07,
 boot-log step 5).** `testing-pi4.md` says how to read a board with no
 serial cable: `cat /proc/log` on the board, `np9p_client.py ... cat

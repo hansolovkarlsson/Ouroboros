@@ -298,10 +298,12 @@ this arc. What each was weighed against is kept below.
    command the guide names has a rig. `make-targets.md` and the manual
    were written with steps 2 to 4.
 
-**Where the arc stands (2026-12-07).** Done but for one part of **Done
-when**: the log read from a second board through `mount -r`, which needs
-the second board of Pi net step 10 and is that step's check now. The rest
-is met on the board: the whole console read from the Mac through the
+**Where the arc stands (2026-12-08).** Done. The last part of **Done
+when**, the log read from a second board through `mount -r`, was met in Pi
+net step 10 on 2026-12-07: board A's `cat /mnt/b/proc/log` printed board
+B's log, byte for byte what the Mac read from B over the export
+(`testing-pi4.md`, the two-board entry). The rest was already met on the
+board: the whole console read from the Mac through the
 export, the same as a serial capture of the boot (byte for byte from the
 exit; before it with the firmware's 80-column wraps taken out), and after
 a power cut once `fsd` was up, the boot's lines on the card, nothing
