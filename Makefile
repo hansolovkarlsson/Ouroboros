@@ -2525,10 +2525,12 @@ test-net-dial: image
 	python3 scripts/test-net-dial.py
 
 # A download onto the guest through /net/tcp, whole (scripts/test-dial-download.py,
-# Pi net step 10b): a 2 MiB random file from a host http.server over QEMU's
-# user network, `dial` into a file on disk.img's root, read back with debugfs
-# and compared byte for byte; and a server that goes silent mid-file, where
-# `dial` must give up with its line and exit 1. One boot; needs e2fsprogs.
+# Pi net step 10b): over QEMU's user network, a 960 KiB random file from a
+# host http.server through `dial ... >` onto disk.img's root, read back with
+# debugfs and compared byte for byte (under the shell's 1 MiB capture), a
+# 4 MiB one through `dial ... | wc`, its count exact, and a server that goes
+# silent mid-file, where `dial` must give up with its line and exit 1. One
+# boot; needs e2fsprogs.
 # Run it whenever netd's dial engine or window, or the dial program, changes.
 test-dial-download: disk
 	python3 scripts/test-dial-download.py

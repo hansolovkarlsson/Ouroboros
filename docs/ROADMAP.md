@@ -1034,6 +1034,14 @@ record is in [`CHANGELOG.md`](CHANGELOG.md):
 
 The small open tails those arcs deliberately left:
 
+- **A `/net/tcp` connection's reset reads as its clean end (found
+  2026-12-08, the review of Pi net step 10b).** `status` says `Closed`
+  for a peer's FIN, a peer's RST, and `netd` giving up on the connection
+  (`DIAL_DATA_TRIES`, the idle reap) alike, so `dial` ends a download cut
+  off by a reset with exit 0 and a short file. The fix is a status of its
+  own for an abort (`Reset`), which `dial` answers with exit 1. Not
+  started.
+
 - **`>` cannot hold more than 1 MiB of a command's output (found
   2026-12-08, Pi net step 10b).** The shell collects a redirected
   command's whole output in its heap and writes the file at the end

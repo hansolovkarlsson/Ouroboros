@@ -2302,26 +2302,32 @@ own. The entries below stand as they were put.
     - The choice is the engine's type (`Wire`'s fifth parameter, `true` on
       `DialConn`), and every segment the engine sends goes through one
       method that writes the window, so no send site can leave it out.
-    - **Not** the remote-mount and session slots, whose peer is another
-      `netd`: `netd` has no persist timer (`reap_idle`'s note, the ledger
-      item from #126), so a lost window update between two `netd`s would
-      stall a reply until the idle reap. They keep today's window. The
-      same holds for a `/net/tcp` dial to another board's HTTP server: a
-      lost window update stalls it until that server's reap, as the
-      ledger item already says of every shut window.
+    - A connection that told its peer 0 resends the update every second
+      (`WINDOW_RESEND`) until the peer sends again, and does not count on
+      the peer's probe: `netd`'s own HTTP server honours the window and
+      has no persist timer (the ledger item from #126), so a lost update
+      on a dial to another board would otherwise stall it until that
+      server's idle reap, and a host's probes back off past `dial`'s 10 s
+      (the review of 10b).
+    - **Not** the remote-mount and session slots, which keep today's
+      window: the honest window and its resend were built and checked
+      for `/net/tcp` alone.
     - `dial` waits by time, not by count: it gives up when the connection
       has been silent for `DIAL_SILENT_S` seconds of ticks, says so on the
       console and exits 1, and has no cap on the reads of a transfer that
       keeps arriving.
     **Check:** `make test-dial-download`, a new rig: one boot of a copy of
-    `disk.img` on QEMU's user network, a host `http.server` serving a
-    random file of 2 MiB, and in the guest `dial /net 10.0.2.2 <port> GET
-    /<file> HTTP/1.0 > /dl.out`; on the host after, `debugfs` dumps
-    `/dl.out` and its body must equal the file, byte for byte. The host's
-    own TCP is the peer, as the Mac's is on the board. It must fail on
-    today's code (the control), and with a server that stops sending
-    mid-file `dial` must exit 1 and say so. Then on the board: the 4 MiB
-    file from the Mac, its SHA-256 equal.
+    `disk.img` on QEMU's user network, the host's own TCP the peer as the
+    Mac's is on the board. A 960 KiB random file through `dial /net
+    10.0.2.2 <port> GET /<file> HTTP/1.0 > /dl.out`, read back with
+    `debugfs` and its body equal to the file byte for byte (`>` holds at
+    most 1 MiB, its own roadmap item); a 4 MiB one through `dial ... |
+    wc`, its count exact; and a server that stops sending mid-file, where
+    `dial` must exit 1 and say so. It must fail on the old window and on
+    the old `dial` (the controls). The resend is `make test-net-dial`'s
+    check 11, whose peer builds its frames itself and ignores the first
+    update, as a lost frame would. Then on the board: the 4 MiB file from
+    the Mac through `| wc`, its count exact.
 
 11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,

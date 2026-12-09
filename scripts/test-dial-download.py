@@ -30,7 +30,8 @@ the persist timer a real stack has. Two host servers, each on a free port:
            the header's exact length, which the rig reads first by asking
            the server itself.
   silent   a server that sends a header and STALL_BYTES of data, then
-           holds the connection open and sends nothing for HOLD_S. The
+           holds the connection open, sending nothing, until the rig
+           has seen `dial` give up (or SILENT_WAIT_S has passed). The
            guest runs `dial` into `/stall.out`; it must give up with its
            line, exit 1, and the STALL_BYTES it got must be in the file,
            right. Before step 10b it exited 0, as if the file were whole.
@@ -76,9 +77,11 @@ EXACT = 960 << 10
 LARGE = 4 << 20
 WHOLE_WAIT_S = 600
 STALL_BYTES = 65536
-HOLD_S = 40
-# dial's DIAL_SILENT_S is 10: it must have given up well inside HOLD_S.
-SILENT_WAIT_S = 30
+# dial's DIAL_SILENT_S is 10 s of the guest's ticks, which run behind the
+# wall clock under a loaded host (a 12 s reap has taken over 40 s of wall):
+# the server holds the connection until dial's line is seen, so it never
+# closes first, and the wait for that line is generous.
+SILENT_WAIT_S = 180
 GIVE_UP = "dial: nothing from the peer for 10 s"
 FILE = "dl.bin"
 BIG = "big.bin"
@@ -127,9 +130,9 @@ def serve_whole(directory, port):
     return srv
 
 
-def serve_silent(port, data):
+def serve_silent(port, data, release):
     """Answer one request with a header and `data`, then hold the
-    connection open, sending nothing, for HOLD_S."""
+    connection open, sending nothing, until `release` is set."""
     lst = socket.socket()
     lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     lst.bind(("127.0.0.1", port))
@@ -139,7 +142,7 @@ def serve_silent(port, data):
         conn, _ = lst.accept()
         conn.recv(4096)
         conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 1000000\r\n\r\n" + data)
-        time.sleep(HOLD_S)
+        release.wait()
         conn.close()
         lst.close()
     threading.Thread(target=run, daemon=True).start()
@@ -157,14 +160,18 @@ def main() -> int:
     stall = os.urandom(STALL_BYTES)
     whole_port, silent_port = free_port(), free_port()
     srv = serve_whole(work, whole_port)
-    serve_silent(silent_port, stall)
+    release = threading.Event()
+    serve_silent(silent_port, stall, release)
     # The header the large case's count includes: its length, from the same
     # server (every field's width is fixed for a given file).
     with socket.create_connection(("127.0.0.1", whole_port)) as c:
         c.sendall(f"GET /{BIG} HTTP/1.0\r\n\r\n".encode())
         head = b""
         while b"\r\n\r\n" not in head:
-            head += c.recv(4096)
+            more = c.recv(4096)
+            if not more:
+                sys.exit(f"{RIG}: the host server closed before its header ended ({head!r})")
+            head += more
     header_len = head.index(b"\r\n\r\n") + 4
 
     net = ("-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0")
@@ -183,11 +190,13 @@ def main() -> int:
             large_ok = guest.wait_for(r"\n *\d+ +\d+ +\d+\s", timeout=WHOLE_WAIT_S) and guest.wait_for(PROMPT)
             guest.type_line(f"dial /net 10.0.2.2 {silent_port} GET /x HTTP/1.0 > /stall.out")
             silent_ok = guest.wait_for(r"exited \(code \d+\)[\s\S]*?# ", timeout=SILENT_WAIT_S)
+            release.set()
             guest.type_line("shutdown")
             guest.wait_for("System halted|power|Power", timeout=30)
         out = guest.transcript()
         faults = guest.aborts()
     finally:
+        release.set()
         guest.stop()
         srv.shutdown()
     with open(TRANSCRIPT, "w") as fh:
