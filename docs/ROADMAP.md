@@ -4204,7 +4204,16 @@ would otherwise silently shrink into looking like nothing was ever found.
       window and aborts after `RTO_MAX_RETRIES`; `service_rto`'s own comment is
       the correct half, and this is the record the next attempt builds on.)
     - **The dial table repeats all of it**, and its ISN is a pure function of
-      its source port.
+      its source port. **And its sender ignores the peer's window** (the
+      second review of Pi net step 10b, 2026-12-09): `pump_dials` sends a
+      chunk whenever nothing is in flight and counts each unanswered one
+      against `DIAL_DATA_TRIES`, so since step 10b, when a `/net/tcp`
+      receiver advertises 0, a board's `serve` replying to another board's
+      `dial ... | more` paused on a key closes its slot after 8 tries
+      (about 2 s), and the reader's `dial` reads `Closed` and exits 0 with a
+      short file. It was so before, too, by another road: the receiver
+      dropped what did not fit and the tries ran out the same. The fix is
+      the sender's persist timer, this bullet's own subject.
 
     **Why the fix was abandoned rather than repaired.** Ten review rounds over
     one day found roughly fifty defects in it; six were REGRESSIONS the fix

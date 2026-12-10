@@ -14,8 +14,11 @@ had moved more than one small reply through `dial`.
 
 One boot of a copy of build/disk.img (an ext2 root, where the output is
 written and read back after) on QEMU's user network, whose 10.0.2.2 is this
-host: the host's own TCP is the peer, as the Mac's is on the board, with
-the persist timer a real stack has. Two host servers, each on a free port:
+host. The guest's TCP peer is SLIRP's, QEMU's own BSD-derived stack, which
+relays to the host's servers over ordinary sockets: a real stack's persist
+and silly-window behaviour, but not the Mac's, which only the board run
+meets (the second review of step 10b). Two host servers, each on a port
+the OS gives it:
 
   exact    `http.server` serving EXACT bytes of random data. The guest runs
            `dial /net 10.0.2.2 <port> GET /<file> HTTP/1.0 > /dl.out`;
@@ -94,12 +97,6 @@ def check(ok, what):
     print(f"{'ok  ' if ok else 'FAIL'} {RIG}: {what}", flush=True)
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def debugfs(root_at, request):
     r = subprocess.run([bootstick.tool("debugfs"), "-R", request, f"{IMAGE}?offset={root_at}"],
                        capture_output=True, text=True)
@@ -123,19 +120,21 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def serve_whole(directory, port):
+def serve_whole(directory):
+    """An http.server on a port the OS picks, kept bound: two picks of a
+    free port made and closed could be the same one."""
     handler = lambda *a, **k: Quiet(*a, directory=directory, **k)  # noqa: E731
-    srv = socketserver.TCPServer(("127.0.0.1", port), handler)
+    srv = socketserver.TCPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
 
-def serve_silent(port, data, release):
+def serve_silent(data, release):
     """Answer one request with a header and `data`, then hold the
     connection open, sending nothing, until `release` is set."""
     lst = socket.socket()
     lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    lst.bind(("127.0.0.1", port))
+    lst.bind(("127.0.0.1", 0))
     lst.listen(1)
 
     def run():
@@ -146,6 +145,7 @@ def serve_silent(port, data, release):
         conn.close()
         lst.close()
     threading.Thread(target=run, daemon=True).start()
+    return lst.getsockname()[1]
 
 
 def main() -> int:
@@ -158,10 +158,10 @@ def main() -> int:
     with open(os.path.join(work, BIG), "wb") as fh:
         fh.write(os.urandom(LARGE))
     stall = os.urandom(STALL_BYTES)
-    whole_port, silent_port = free_port(), free_port()
-    srv = serve_whole(work, whole_port)
+    srv = serve_whole(work)
+    whole_port = srv.server_address[1]
     release = threading.Event()
-    serve_silent(silent_port, stall, release)
+    silent_port = serve_silent(stall, release)
     # The header the large case's count includes: its length, from the same
     # server (every field's width is fixed for a given file).
     with socket.create_connection(("127.0.0.1", whole_port)) as c:

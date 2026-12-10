@@ -282,6 +282,10 @@ pub extern "C" fn _start() -> ! {
 
     // 6. close.
     if lost {
+        // Closed all the same: if the error was passing and netd still holds
+        // the slot, it is given back now, not when this task's end is seen;
+        // a close on a slot already gone is refused and harmless.
+        close(base, n);
         con_write(b"dial: the connection's files stopped answering (netd restarted, or the slot is gone); giving up (what came is above, and is not the whole of it)\r\n");
         ulib::end_of_stream(target);
         exit(1);

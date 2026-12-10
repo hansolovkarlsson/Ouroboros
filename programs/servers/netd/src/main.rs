@@ -4098,6 +4098,9 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
     /// a `Cell` because that method only reads the connection. Only an `F`
     /// connection ever advertises 0.
     shut: Cell<bool>,
+    /// How many more times a `shut` connection's update may be resent; set
+    /// to [`WINDOW_RESENDS`] by each 0 advertised.
+    resends_left: Cell<u8>,
     /// When [`pump_dials`] next resends the window update of a `shut`
     /// connection whose window has opened (a `now()` tick).
     wupd_deadline: u64,
@@ -4253,9 +4256,20 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
     /// [`FIXED_WINDOW`] over a 768-byte buffer, the peer sent a window's worth,
     /// and all but the first 768 bytes were dropped and waited out on the
     /// peer's retransmit timer. Without `F`, `FIXED_WINDOW`, as before.
+    ///
+    /// Room under half the buffer is advertised as 0 (receiver silly-window
+    /// avoidance, RFC 1122 4.2.3.3): a BSD-derived sender, SLIRP's and
+    /// likely the Mac's, will not send into a window under half the largest
+    /// it saw, so a small one is shut to it all the same, and only a 0 is
+    /// what `shut` and the resend cover (the second review of step 10b).
     fn window(&self) -> u16 {
         if F {
-            (R - self.rlen).min(u16::MAX as usize) as u16
+            let room = R - self.rlen;
+            if room < R / 2 {
+                0
+            } else {
+                room.min(u16::MAX as usize) as u16
+            }
         } else {
             FIXED_WINDOW
         }
@@ -4268,6 +4282,7 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
         let window = self.window();
         if window == 0 {
             self.shut.set(true);
+            self.resends_left.set(WINDOW_RESENDS);
         }
         build_tcp_win(mac, &self.peer_mac, &self.peer_ip, self.src_port, self.peer_port, seq, ack, flags, with_mss, payload, window, out)
     }
@@ -4278,9 +4293,11 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
     /// is another `netd` has no persist timer and would wait on a lost one
     /// until its idle reap, and a host's probes back off past `dial`'s 10 s
     /// (the review of step 10b). So [`pump_dials`] resends it every
-    /// [`WINDOW_RESEND`] until the peer sends.
+    /// [`WINDOW_RESEND`] until the peer sends, [`WINDOW_RESENDS`] times at
+    /// most: a peer with nothing to send would otherwise be sent one for as
+    /// long as its client polls, every read being activity to the idle reap.
     fn owes_window(&self) -> bool {
-        self.shut.get() && !self.peer_fin && self.state == DialState::Established && self.window() > 0
+        self.shut.get() && self.resends_left.get() > 0 && !self.peer_fin && self.state == DialState::Established && self.window() > 0
     }
 }
 
@@ -4305,6 +4322,7 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
         retries: 0,
         last_activity: now(),
         shut: Cell::new(false),
+        resends_left: Cell::new(0),
         wupd_deadline: 0,
         peer_fin: false,
         announce_port: 0,
@@ -6719,9 +6737,13 @@ const DIAL_DATA_TRIES: u8 = 8;
 const DIAL_RETX_WAIT: u64 = 12; // ticks per (re)try
 /// How often a `/net/tcp` connection resends a window update its peer may
 /// have lost (`Wire::owes_window`): 50 ticks, 1 s, well inside `dial`'s 10 s
-/// of silence, and not a stream of pure ACKs while a peer has nothing to send
-/// (which ends at the idle reap: a resend is not activity).
+/// of silence.
 const WINDOW_RESEND: u64 = 50;
+/// How many times it does, at most, after each 0 it advertised: ten, about
+/// as long as `dial` waits on a silent peer. Not until the idle reap: a
+/// client polling a peer with nothing to send is activity, and the resends
+/// would never end.
+const WINDOW_RESENDS: u8 = 10;
 
 /// Parse a `connect <a.b.c.d>!<port>` ctl command into an endpoint.
 fn parse_connect(data: &[u8]) -> Option<([u8; 4], u16)> {
@@ -7112,6 +7134,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut frame) {
                             let _ = send(&frame[..nn]);
                         }
+                        c.resends_left.set(c.resends_left.get() - 1);
                         c.wupd_deadline = t + WINDOW_RESEND;
                     }
                 }

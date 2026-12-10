@@ -2302,8 +2302,14 @@ own. The entries below stand as they were put.
     - The choice is the engine's type (`Wire`'s fifth parameter, `true` on
       `DialConn`), and every segment the engine sends goes through one
       method that writes the window, so no send site can leave it out.
+    - Room under half the buffer is advertised as 0 (receiver
+      silly-window avoidance): a BSD-derived sender will not send into a
+      window under half the largest it saw, so a small window is shut to
+      it, and only a 0 is what the resend covers.
     - A connection that told its peer 0 resends the update every second
-      (`WINDOW_RESEND`) until the peer sends again, and does not count on
+      (`WINDOW_RESEND`), ten times at most (`WINDOW_RESENDS`: a client
+      polling a peer with nothing to send would otherwise be sent one for
+      as long as it polled), until the peer sends again, and does not count on
       the peer's probe: `netd`'s own HTTP server honours the window and
       has no persist timer (the ledger item from #126), so a lost update
       on a dial to another board would otherwise stall it until that
@@ -2317,8 +2323,9 @@ own. The entries below stand as they were put.
       console and exits 1, and has no cap on the reads of a transfer that
       keeps arriving.
     **Check:** `make test-dial-download`, a new rig: one boot of a copy of
-    `disk.img` on QEMU's user network, the host's own TCP the peer as the
-    Mac's is on the board. A 960 KiB random file through `dial /net
+    `disk.img` on QEMU's user network, whose guest-side peer is SLIRP's
+    own BSD-derived TCP, not the Mac's, which only the board run meets. A
+    960 KiB random file through `dial /net
     10.0.2.2 <port> GET /<file> HTTP/1.0 > /dl.out`, read back with
     `debugfs` and its body equal to the file byte for byte (`>` holds at
     most 1 MiB, its own roadmap item); a 4 MiB one through `dial ... |
