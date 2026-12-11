@@ -2275,6 +2275,67 @@ own. The entries below stand as they were put.
     authentication failed`), and served again, at the same boot of A,
     with the file put back. No fault on either board.
 
+10b. **A download onto a board, whole (planned 2026-12-08).** The arc's
+    **Done when** asks for a file of a few megabytes fetched by the board
+    and checked against the Mac's copy, and it could not be run: `fetch`
+    takes a host name, which a switch with no DNS cannot give, and carries
+    at most one IPC reply (about 750 bytes of body). `dial` takes an
+    address and streams, so on 2026-12-08 board A ran `dial /net
+    192.168.77.1 8000 GET /big.bin HTTP/1.0 > /big.out` against a 4 MiB
+    random file the Mac served. It received the header and the first 768
+    bytes of the body, each right, and `dial` exited 0 with that: 969
+    bytes of 4194501.
+    **Why.** A `/net/tcp` connection advertises a window of 64240 bytes
+    on every segment (`build_tcp_generic`), and its receive buffer is
+    `DIAL_RBUF`, 768. The Mac sends what it was told it may; `netd` keeps
+    what fits, ACKs that, and drops the rest without a word. The Mac then
+    waits out its retransmit timer, backing off each time, while `dial`
+    stops after 200 empty polls in a row, far sooner, and after 2000 reads
+    in all (about 1 MB) whatever happens, and says nothing in either case.
+    A short file arrives looking like a whole one.
+    **The fix, `/net/tcp` alone:**
+    - A connection advertises the room its buffer has, and when a `/data`
+      read frees room it says so at once (a window update), so the sender
+      goes on without waiting for a timer. An in-order segment that finds
+      no room is answered with an ACK carrying the window, which is what
+      the sender's zero-window probe asks for.
+    - The choice is the engine's type (`Wire`'s fifth parameter, `true` on
+      `DialConn`), and every segment the engine sends goes through one
+      method that writes the window, so no send site can leave it out.
+    - Room under half the buffer is advertised as 0 (receiver
+      silly-window avoidance): a BSD-derived sender will not send into a
+      window under half the largest it saw, so a small window is shut to
+      it, and only a 0 is what the resend covers.
+    - A connection that told its peer 0 resends the update every second
+      (`WINDOW_RESEND`), ten times at most (`WINDOW_RESENDS`: a client
+      polling a peer with nothing to send would otherwise be sent one for
+      as long as it polled), until the peer sends again, and does not count on
+      the peer's probe: `netd`'s own HTTP server honours the window and
+      has no persist timer (the ledger item from #126), so a lost update
+      on a dial to another board would otherwise stall it until that
+      server's idle reap, and a host's probes back off past `dial`'s 10 s
+      (the review of 10b).
+    - **Not** the remote-mount and session slots, which keep today's
+      window: the honest window and its resend were built and checked
+      for `/net/tcp` alone.
+    - `dial` waits by time, not by count: it gives up when the connection
+      has been silent for `DIAL_SILENT_S` seconds of ticks, says so on the
+      console and exits 1, and has no cap on the reads of a transfer that
+      keeps arriving.
+    **Check:** `make test-dial-download`, a new rig: one boot of a copy of
+    `disk.img` on QEMU's user network, whose guest-side peer is SLIRP's
+    own BSD-derived TCP, not the Mac's, which only the board run meets. A
+    960 KiB random file through `dial /net
+    10.0.2.2 <port> GET /<file> HTTP/1.0 > /dl.out`, read back with
+    `debugfs` and its body equal to the file byte for byte (`>` holds at
+    most 1 MiB, its own roadmap item); a 4 MiB one through `dial ... |
+    wc`, its count exact; and a server that stops sending mid-file, where
+    `dial` must exit 1 and say so. It must fail on the old window and on
+    the old `dial` (the controls). The resend is `make test-net-dial`'s
+    check 11, whose peer builds its frames itself and ignores the first
+    update, as a lost frame would. Then on the board: the 4 MiB file from
+    the Mac through `| wc`, its count exact.
+
 11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,
     `make-targets.md` for any new rig, `source-map.md` and `CLAUDE.md` for

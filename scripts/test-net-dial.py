@@ -103,7 +103,20 @@ The checks:
    and takes no slot: before 2026-12-04 netd ignored a clone read's
    offset, so `cat` cloned on every read. Its third, at 0 into one byte,
    answers 1, the bytes delivered, where it answered the number's length.
-11. No server called wedged or restarted, and no fault line in QEMU's
+11. **A shut window is opened again without a probe** (Pi net step 10b,
+   2026-12-09). `dial /net 10.0.2.2 8004 hello`, the script the peer.
+   (a) It sends half the buffer and a third (512 of `DIAL_RBUF`'s 768),
+   which must be ACKed with a window of 0, not 256: room under half the
+   buffer is shut (receiver silly-window avoidance, the second review).
+   (b) Once `dial` has read them and the full window is back, it sends
+   768 bytes in one segment, which must be ACKed with 0. `dial` reads
+   them, 512 and then 256, and netd says so twice, the second time with
+   the full 768; the script ignores both, as if lost, and sends nothing,
+   no probe: netd's own server has no persist timer. A second update with
+   the full 768 must come, which only the resend sends: no read frees the
+   whole buffer twice. Then the script sends its last line with a FIN and
+   `dial` prints it.
+12. No server called wedged or restarted, and no fault line in QEMU's
    trace.
 
 Exit status: 0, 1 for a failed check, drive-qemu's INCONCLUSIVE for a boot
@@ -184,6 +197,15 @@ PEER_ISN = 0x20000000
 REQUEST = b"hello\r\n\r\n"
 ANSWER = b"dial-answer-%d\n"
 SYN, ACK, FIN, PSH, RST = 0x02, 0x10, 0x01, 0x08, 0x04
+# Check 11: the port, and netd's receive buffer, read off its source. An
+# update this long after the first is the resend's: `dial` drains 768 bytes
+# in two reads at once. WINDOW_WAIT_S is wall time for netd's 50-tick resend,
+# which runs behind under a loaded host.
+WINDOW_PORT = 8004
+with open(os.path.join(HERE, "..", "programs", "servers", "netd", "src", "main.rs")) as fh:
+    DIAL_RBUF = int(re.search(r"^const DIAL_RBUF: usize = (\d+);", fh.read(), re.M).group(1))
+WINDOW_WAIT_S = 8
+WINDOW_END = b"window-end\n"
 
 
 def segment(guest_mac, guest_ip, sport, dport, seq, ack, flags, data=b""):
@@ -215,6 +237,12 @@ def said(out):
     escape sequences gone, for a failure's message."""
     lines = [ln.strip() for ln in re.sub(r"\x1b\[[0-9;?=]*[A-Za-z]", "", out).splitlines()]
     return " / ".join(ln for ln in lines[1:] if ln and ln != "#")[:200]
+
+
+def window_of(f):
+    """The window a TCP frame from the guest advertises."""
+    t = 14 + (f[14] & 0x0F) * 4
+    return struct.unpack(">H", f[t + 14:t + 16])[0]
 
 
 def is_syn(f):
@@ -608,6 +636,64 @@ def main():
                 # a one-byte window, not the number's length (2026-12-04).
                 check(m is not None and small == "1" and closed == "0",
                       f"a clone read into one byte answers the one byte delivered, and its slot closes (answered {small}, close {closed})")
+            if logged_in:
+                # 11. A shut window opened again with no probe from the peer.
+                command = f"dial /net 10.0.2.2 {WINDOW_PORT} hello"
+                wire.drain()
+                before = len(g.transcript())
+                g.type_line(command)
+                syn = wire.wait(is_syn, 15)
+                t = tcp_of(syn) if syn else None
+                if t is None or t[2] != WINDOW_PORT:
+                    check(False, f"`{command}`: the guest's SYN reaches port {WINDOW_PORT}")
+                else:
+                    gport, their = t[1], t[3]
+                    mine = lambda f: (x := tcp_of(f)) is not None and x[1] == gport  # noqa: E731
+                    wire.send(segment(guest_mac, guest_ip, WINDOW_PORT, gport, PEER_ISN, their + 1, SYN | ACK))
+                    got, end = b"", time.monotonic() + 15
+                    while len(got) < len(REQUEST) and time.monotonic() < end:
+                        f = wire.wait(lambda f: mine(f) and len(tcp_of(f)[6]) > 0, max(0.01, end - time.monotonic()))
+                        if f is None:
+                            break
+                        got += tcp_of(f)[6]
+                    sent = PEER_ISN + 1
+                    ours = their + 1 + len(got)
+                    # (a) Room under half the buffer is shut.
+                    part = b"p" * (DIAL_RBUF * 2 // 3 - 1) + b"\n"
+                    wire.send(segment(guest_mac, guest_ip, WINDOW_PORT, gport, sent, ours, PSH | ACK, part))
+                    sent += len(part)
+                    acked = wire.wait(lambda f: mine(f) and tcp_of(f)[4] == sent, 5.0)
+                    check(acked is not None and window_of(acked) == 0,
+                          f"{len(part)} bytes, leaving {DIAL_RBUF - len(part)} of {DIAL_RBUF} free, under half, are ACKed with a window of 0"
+                          + (f" (window {window_of(acked)})" if acked else " (no ACK)"))
+                    back = wire.wait(lambda f: mine(f) and tcp_of(f)[4] == sent and window_of(f) == DIAL_RBUF, WINDOW_WAIT_S)
+                    # (b) A full buffer, and the updates its reads send, lost.
+                    fill = b"w" * (DIAL_RBUF - 1) + b"\n"
+                    wire.send(segment(guest_mac, guest_ip, WINDOW_PORT, gport, sent, ours, PSH | ACK, fill))
+                    sent += len(fill)
+                    full = wire.wait(lambda f: mine(f) and tcp_of(f)[4] == sent, 5.0)
+                    check(back is not None and full is not None and window_of(full) == 0,
+                          f"once read, the full window is back, and {DIAL_RBUF} bytes in one segment are ACKed with a window of 0"
+                          + ("" if back else " (the full window never came back)")
+                          + (f" (window {window_of(full)})" if full else " (no ACK)"))
+                    opened = lambda f: mine(f) and tcp_of(f)[4] == sent and window_of(f) == DIAL_RBUF  # noqa: E731
+                    first = wire.wait(opened, WINDOW_WAIT_S)
+                    t1 = time.monotonic()
+                    late = wire.wait(opened, WINDOW_WAIT_S) if first is not None else None
+                    gap = time.monotonic() - t1
+                    check(first is not None and late is not None,
+                          f"with the reads' updates ignored and no probe sent, netd sends the full window of {DIAL_RBUF} again"
+                          + (f" ({gap:.1f} s after the first)" if late else
+                             " (no full window at all)" if first is None else f" (none in {WINDOW_WAIT_S} s)"))
+                    wire.send(segment(guest_mac, guest_ip, WINDOW_PORT, gport, sent, ours, PSH | ACK | FIN, WINDOW_END))
+                    prompt(command)
+                    out = g.transcript()[before:]
+                    check(WINDOW_END.decode().strip() in out and "exited (code 0)" in out,
+                          f"`{command}` prints the peer's last line after the window opened, and exits 0")
+                    fin = wire.wait(lambda f: mine(f) and tcp_of(f)[5] & FIN, 3.0)
+                    if fin:
+                        wire.send(segment(guest_mac, guest_ip, WINDOW_PORT, gport, sent + len(WINDOW_END) + 1,
+                                          tcp_of(fin)[3] + 1, ACK))
             during = g.transcript()[mark:]
             wedged, restarted = during.count("wedged"), during.count("restarted")
             check(wedged == 0 and restarted == 0, f"no server called wedged or restarted ({wedged} wedged, {restarted} restarted)")

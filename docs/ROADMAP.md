@@ -1034,6 +1034,26 @@ record is in [`CHANGELOG.md`](CHANGELOG.md):
 
 The small open tails those arcs deliberately left:
 
+- **A `/net/tcp` connection's reset reads as its clean end (found
+  2026-12-08, the review of Pi net step 10b).** `status` says `Closed`
+  for a peer's FIN, a peer's RST, and `netd` giving up on the connection
+  (`DIAL_DATA_TRIES`, the idle reap) alike, so `dial` ends a download cut
+  off by a reset with exit 0 and a short file. The fix is a status of its
+  own for an abort (`Reset`), which `dial` answers with exit 1. Not
+  started.
+
+- **`>` cannot hold more than 1 MiB of a command's output (found
+  2026-12-08, Pi net step 10b).** The shell collects a redirected
+  command's whole output in its heap and writes the file at the end
+  (`finish_redirect`); the capture is the heap, 256 pages, less the 8 KiB
+  spawn buffer, 1,040,384 bytes, and past it nothing is written, with
+  `redirect: output too large to capture - nothing written`. So a download
+  onto a board through `dial ... > file` stops at about 1 MiB however well
+  `netd` behaves, which is why `make test-dial-download` checks a file
+  byte for byte under that size and a 4 MiB one through `| wc`, which
+  streams. The fix is a redirect that writes as the output comes, which
+  is how `>>` would also stop reading the old file whole. Not started.
+
 - **The supervisor's kept images, sized from the images themselves (from
   #473's review, 2026-11-16; to look at later, Hans).** #473 put the four
   supervised servers' images in one fixed arena, `IMAGE_ARENA` (768 KB of
@@ -4184,7 +4204,16 @@ would otherwise silently shrink into looking like nothing was ever found.
       window and aborts after `RTO_MAX_RETRIES`; `service_rto`'s own comment is
       the correct half, and this is the record the next attempt builds on.)
     - **The dial table repeats all of it**, and its ISN is a pure function of
-      its source port.
+      its source port. **And its sender ignores the peer's window** (the
+      second review of Pi net step 10b, 2026-12-09): `pump_dials` sends a
+      chunk whenever nothing is in flight and counts each unanswered one
+      against `DIAL_DATA_TRIES`, so since step 10b, when a `/net/tcp`
+      receiver advertises 0, a board's `serve` replying to another board's
+      `dial ... | more` paused on a key closes its slot after 8 tries
+      (about 2 s), and the reader's `dial` reads `Closed` and exits 0 with a
+      short file. It was so before, too, by another road: the receiver
+      dropped what did not fit and the tries ran out the same. The fix is
+      the sender's persist timer, this bullet's own subject.
 
     **Why the fix was abandoned rather than repaired.** Ten review rounds over
     one day found roughly fifty defects in it; six were REGRESSIONS the fix

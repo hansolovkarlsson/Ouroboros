@@ -51,6 +51,17 @@ fn join<'a>(base: &str, n: Option<u8>, leaf: &[u8], out: &'a mut [u8]) -> Option
     core::str::from_utf8(&out[..w]).ok()
 }
 
+/// How long a connection may stay open and silent before `dial` gives up on
+/// it: 10 s, in the kernel's ticks (`syscall_abi::TICK_MS`). Long enough for
+/// a sender to wait out a retransmit; the message names the 10.
+const DIAL_SILENT_S: u64 = 10;
+const DIAL_SILENT_TICKS: u64 = DIAL_SILENT_S * 1000 / syscall_abi::TICK_MS;
+/// How long a connection is quiet before `dial` naps a tick between reads:
+/// 100 ms, five ticks.
+const DIAL_NAP_AFTER_TICKS: u64 = 5;
+// The giving-up line says "10 s".
+const _: () = assert!(DIAL_SILENT_S == 10);
+
 fn fail(msg: &[u8], target: u64) -> ! {
     con_write(msg);
     ulib::end_of_stream(target);
@@ -213,19 +224,28 @@ pub extern "C" fn _start() -> ! {
     }
 
     // 5. read the response: drain N/data, print it, until the peer closes (a
-    // Closed status with nothing more buffered). Bounded so a server that never
-    // closes still terminates.
-    let mut empties = 0u32;
-    for _ in 0..2000 {
-        let data_path = match join(base, Some(n), b"data", &mut pbuf) {
-            Some(p) => p,
-            None => break,
-        };
+    // Closed status with nothing more buffered). Bounded by silence, not by a
+    // count: a transfer that keeps arriving is read to its end, however long
+    // (the 2000-read cap stopped one at about 1 MB), and one that goes quiet
+    // for DIAL_SILENT_S is given up on, on the console and with exit 1, so a
+    // silence is not taken for the end (Pi net step 10b: 200 empty polls,
+    // well under a second, ended a 4 MiB download after 969 bytes, with exit
+    // 0). Not every short transfer is caught: a peer's reset, or netd giving
+    // up on the connection, reads `Closed` as a clean end does, and ends
+    // with exit 0 (ROADMAP.md). A slot that stops answering is lost, said
+    // at once, with exit 1.
+    let mut last_data = ulib::get_ticks();
+    let mut silent = false;
+    let mut lost = false;
+    while let Some(data_path) = join(base, Some(n), b"data", &mut pbuf) {
         let mut dbuf = [0u8; 512];
-        let dn = read_file(data_path, &mut dbuf).unwrap_or(0);
+        let Some(dn) = read_file(data_path, &mut dbuf) else {
+            lost = true;
+            break;
+        };
         if dn > 0 {
             write_out(target, &dbuf[..dn]);
-            empties = 0;
+            last_data = ulib::get_ticks();
             continue;
         }
         // Nothing buffered right now - check whether the peer has closed.
@@ -234,7 +254,10 @@ pub extern "C" fn _start() -> ! {
             None => break,
         };
         let mut sbuf = [0u8; 16];
-        let sn = read_file(status_path, &mut sbuf).unwrap_or(0);
+        let Some(sn) = read_file(status_path, &mut sbuf) else {
+            lost = true;
+            break;
+        };
         if sbuf[..sn].starts_with(b"Closed") {
             // The peer's last bytes may have come with its FIN between the
             // empty `data` read above and this one: read `data` dry before
@@ -243,14 +266,36 @@ pub extern "C" fn _start() -> ! {
             drain(base, n, target, &mut pbuf);
             break;
         }
-        empties += 1;
-        if empties > 200 {
-            break; // give up on a server that stays open but sends nothing
+        let quiet = ulib::get_ticks().wrapping_sub(last_data);
+        if quiet > DIAL_SILENT_TICKS {
+            silent = true;
+            break;
+        }
+        // Quiet for a while: wait a tick before asking again, so a silent
+        // connection is not two round trips to netd after another for 10 s
+        // on the core it shares. Not sooner: a nap per empty read would hold
+        // a transfer to one 768-byte buffer a tick.
+        if quiet > DIAL_NAP_AFTER_TICKS {
+            ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + syscall_abi::TICK_MS * 1000);
         }
     }
 
     // 6. close.
+    if lost {
+        // Closed all the same: if the error was passing and netd still holds
+        // the slot, it is given back now, not when this task's end is seen;
+        // a close on a slot already gone is refused and harmless.
+        close(base, n);
+        con_write(b"dial: the connection's files stopped answering (netd restarted, or the slot is gone); giving up (what came is above, and is not the whole of it)\r\n");
+        ulib::end_of_stream(target);
+        exit(1);
+    }
     close(base, n);
+    if silent {
+        con_write(b"dial: nothing from the peer for 10 s and the connection still open; giving up (what came is above, and is not the whole of it)\r\n");
+        ulib::end_of_stream(target);
+        exit(1);
+    }
     ulib::end_of_stream(target);
     exit(0);
 }

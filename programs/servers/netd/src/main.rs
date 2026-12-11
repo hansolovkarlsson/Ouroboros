@@ -31,6 +31,7 @@
 mod held;
 
 use core::arch::asm;
+use core::cell::Cell;
 use core::panic::PanicInfo;
 
 // A slot's state and the rules for when it is freed live in `dialslots`,
@@ -1045,7 +1046,7 @@ fn serve(packed_mac: u64) -> ! {
         let unacked = t.conns
             .iter()
             .any(|c| matches!(c, Some(c) if c.snd_nxt != c.snd_una || c.cpu_child != CPU_NONE))
-            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || (d.state == DialState::Closing && !d.fin_sent)))
+            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || (d.state == DialState::Closing && !d.fin_sent) || d.owes_window()))
             // A remote slot with a request parked needs the timer whatever its
             // state: its SYN and data retransmits, and its deadline, all fire
             // from the pump, and a silent peer sends no frame to wake us.
@@ -2918,7 +2919,7 @@ fn park_rmount(dst_mac: &[u8; 6], ip: [u8; 4], port: u16, verb: u64, caller: u64
 /// here is affordable because this runs at the top level of `serve`, never
 /// from the re-entrant drain (the depth that made parking there over-reach,
 /// see the plan's ledger).
-fn service_remotes<const S: usize, const H: usize, const K: usize>(remotes: &mut [Option<Wire<S, REMOTE_RBUF, H, K>>], auth: &Auth, held: &held::Held, dead: u64, mut pending: Option<&mut PendingRun>) {
+fn service_remotes<const S: usize, const H: usize, const K: usize, const F: bool>(remotes: &mut [Option<Wire<S, REMOTE_RBUF, H, K, F>>], auth: &Auth, held: &held::Held, dead: u64, mut pending: Option<&mut PendingRun>) {
     let t = now();
     // ONE reply buffer for the whole pass, shared by the run arm and the
     // framed-reply arm below. Two arrays here cost ~768 bytes on `serve`'s own
@@ -3191,7 +3192,7 @@ fn close_one_unheld(c: &mut SessionConn) {
 /// what is queued is sent and acked), and one still connecting, which has
 /// nothing to FIN, is Closed outright. The one copy of that rule for the
 /// parked tables (`service_remotes`, `close_unheld`).
-fn close_politely<const S: usize, const R: usize, const H: usize, const K: usize>(c: &mut Wire<S, R, H, K>) {
+fn close_politely<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool>(c: &mut Wire<S, R, H, K, F>) {
     match c.state {
         DialState::Established => c.state = DialState::Closing,
         DialState::Closing | DialState::Closed => {}
@@ -3593,9 +3594,17 @@ const _: () = assert!(dialslots::CLONES_PER_TASK < MAX_DIAL);
 /// Per-connection send buffer: bytes the client has queued (via a /data write)
 /// that are not yet sent-and-acked. One small request's worth (stop-and-wait).
 const DIAL_SBUF: usize = 512;
+/// The window every segment advertised until Pi net step 10b, and still does
+/// but on a `/net/tcp` connection: the server's connections, `fetch`'s, and
+/// the remote and session slots. Their buffers are not drained by a client
+/// that may stop reading, so they keep what they had; the honest window, and
+/// the resend that makes it safe against a peer with no persist timer
+/// (`Wire::owes_window`), were built and checked for `/net/tcp` alone.
+const FIXED_WINDOW: u16 = 64240;
 /// Per-connection receive buffer: bytes received from the peer awaiting a
-/// /data read. The peer is flow-controlled to it (we stop ACKing new data when
-/// it's full); the client should read promptly. Modest to bound stack use.
+/// /data read. The peer is flow-controlled to it: a `/net/tcp` connection
+/// advertises the room left in it, and a read that frees room says so
+/// (`Wire::window`, Pi net step 10b). Modest to bound stack use.
 const DIAL_RBUF: usize = 768;
 /// Ticks (`now()`) before an idle dial connection is reaped (bounded table, so
 /// an abandoned connection can't leak a slot forever).
@@ -3788,7 +3797,7 @@ fn park_raw(sbuf: &mut [u8], np: &[u8]) -> Option<u16> {
 /// `attested` so that it closes when that user's last key goes
 /// (`close_unheld`).
 #[inline(never)]
-fn sign_parked<const S: usize, const R: usize, const H: usize, const K: usize>(c: &mut Wire<S, R, H, K>, auth: &Auth, held: &held::Held) -> bool {
+fn sign_parked<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool>(c: &mut Wire<S, R, H, K, F>, auth: &Auth, held: &held::Held) -> bool {
     let pk = c.parked.as_mut().unwrap();
     if let Some(ka) = c.keys.first_mut() {
         if let KeyState::Keyed { k_c2s, seq, .. } = &mut ka.state {
@@ -3942,8 +3951,8 @@ fn verify_keyed_reply(resp: &[u8], got: usize, k_s2c: &[u8; ninep_abi::NP_SESSIO
 /// `serve`'s (the plan's step 7 note (c): phase two's sign was the one signing
 /// site left in `serve`'s own frame, until this).
 #[inline(never)]
-fn phase_two<const S: usize, const R: usize, const H: usize, const K: usize>(
-    c: &mut Wire<S, R, H, K>,
+fn phase_two<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool>(
+    c: &mut Wire<S, R, H, K, F>,
     auth: &Auth,
     cred: Option<UserCred>,
     who: &[u8; ninep_abi::NP_NAME_LEN],
@@ -4025,17 +4034,21 @@ fn phase_two<const S: usize, const R: usize, const H: usize, const K: usize>(
     Ok((total, nonce))
 }
 
-/// A `/net/tcp` dial connection: the engine at its original sizes.
-type DialConn = Wire<DIAL_SBUF, DIAL_RBUF, 0, 0>;
+/// A `/net/tcp` dial connection: the engine at its original sizes, advertising
+/// its buffer's room (`F`, Pi net step 10b). Its peer may be any TCP, `netd`'s
+/// own server included, which honours the window and has no persist timer:
+/// so the connection does not count on a probe, and resends a window update
+/// until its peer sends again (`Wire::owes_window`).
+type DialConn = Wire<DIAL_SBUF, DIAL_RBUF, 0, 0, true>;
 /// A remote-mount client connection: the same engine, sized for NP frames.
-type RemoteConn = Wire<REMOTE_SBUF, REMOTE_RBUF, 0, 0>;
+type RemoteConn = Wire<REMOTE_SBUF, REMOTE_RBUF, 0, 0, false>;
 /// A held client session (Decision 4 of docs/roadmap/roadmap-fid-verbs.md):
 /// the same engine again, kept `Established` between the fid verbs of one
 /// remote fid's life, plus the room to hold a verb while its `NP_SESSION`
 /// opens (step 2 of docs/roadmap/roadmap-async-rmount.md), and the one slot of
 /// session keys (step 7 of docs/roadmap/roadmap-session-auth.md) that no other
 /// table carries.
-type SessionConn = Wire<SESSION_SBUF, REMOTE_RBUF, REMOTE_NP_MAX, 1>;
+type SessionConn = Wire<SESSION_SBUF, REMOTE_RBUF, REMOTE_NP_MAX, 1, false>;
 
 /// One client TCP connection: a dial-out addressed by its slot index N in the
 /// path `/net/tcp/N/...` (a [`DialConn`]), a remote-mount request parked on
@@ -4045,7 +4058,7 @@ type SessionConn = Wire<SESSION_SBUF, REMOTE_RBUF, REMOTE_NP_MAX, 1>;
 /// send and a receive buffer, whose sizes `S` and `R`, and the size `H` of the
 /// buffer a session holds its first verb in, are the only thing the three uses
 /// differ in; `K` is 1 on a session, 0 elsewhere (see `Wire::keys`).
-struct Wire<const S: usize, const R: usize, const H: usize, const K: usize> {
+struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool> {
     state: DialState,
     peer_ip: [u8; 4],
     peer_mac: [u8; 6],
@@ -4079,6 +4092,18 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize> {
     retries: u8,
     /// Last activity tick, for idle GC.
     last_activity: u64,
+    /// The peer was told this connection's window is 0 and has not shown
+    /// since that it saw the window open (new data taken from it). Set by
+    /// [`Wire::segment`], the one send path, so no send of a 0 can miss it;
+    /// a `Cell` because that method only reads the connection. Only an `F`
+    /// connection ever advertises 0.
+    shut: Cell<bool>,
+    /// How many more times a `shut` connection's update may be resent; set
+    /// to [`WINDOW_RESENDS`] by each 0 advertised.
+    resends_left: Cell<u8>,
+    /// When [`pump_dials`] next resends the window update of a `shut`
+    /// connection whose window has opened (a `now()` tick).
+    wupd_deadline: u64,
     /// Set once the peer's FIN has been received (so a drained read reports EOF
     /// / the connection can finish closing).
     peer_fin: bool,
@@ -4224,7 +4249,59 @@ const DIAL_NO_PARENT: u8 = 0xFF;
 /// A fresh `Idle` connection with the given local (source) port. Shared by the
 /// `clone` allocation and the passive `dial_accept` path (which then fill in
 /// the peer + sequence state) and by the remote-mount and session parks.
-fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize>(src_port: u16) -> Wire<S, R, H, K> {
+impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool> Wire<S, R, H, K, F> {
+    /// The receive window this connection advertises. With `F` (a `/net/tcp`
+    /// connection) the room left in `rbuf`, so its peer never sends what
+    /// cannot be kept: until Pi net step 10b every connection advertised
+    /// [`FIXED_WINDOW`] over a 768-byte buffer, the peer sent a window's worth,
+    /// and all but the first 768 bytes were dropped and waited out on the
+    /// peer's retransmit timer. Without `F`, `FIXED_WINDOW`, as before.
+    ///
+    /// Room under half the buffer is advertised as 0 (receiver silly-window
+    /// avoidance, RFC 1122 4.2.3.3): a BSD-derived sender, SLIRP's and
+    /// likely the Mac's, will not send into a window under half the largest
+    /// it saw, so a small one is shut to it all the same, and only a 0 is
+    /// what `shut` and the resend cover (the second review of step 10b).
+    fn window(&self) -> u16 {
+        if F {
+            let room = R - self.rlen;
+            if room < R / 2 {
+                0
+            } else {
+                room.min(u16::MAX as usize) as u16
+            }
+        } else {
+            FIXED_WINDOW
+        }
+    }
+
+    /// A segment from this connection to its peer, carrying [`Self::window`]:
+    /// the one way the engine sends, so no send site can leave the window out.
+    #[allow(clippy::too_many_arguments)]
+    fn segment(&self, mac: &[u8; 6], seq: u32, ack: u32, flags: u8, with_mss: bool, payload: &[u8], out: &mut [u8]) -> Option<usize> {
+        let window = self.window();
+        if window == 0 {
+            self.shut.set(true);
+            self.resends_left.set(WINDOW_RESENDS);
+        }
+        build_tcp_win(mac, &self.peer_mac, &self.peer_ip, self.src_port, self.peer_port, seq, ack, flags, with_mss, payload, window, out)
+    }
+
+    /// Whether this connection owes its peer a window update: the peer was
+    /// told 0, has not sent since, may still send, and there is room now.
+    /// One update, the read's in `dial_file_op`, is not enough: a peer that
+    /// is another `netd` has no persist timer and would wait on a lost one
+    /// until its idle reap, and a host's probes back off past `dial`'s 10 s
+    /// (the review of step 10b). So [`pump_dials`] resends it every
+    /// [`WINDOW_RESEND`] until the peer sends, [`WINDOW_RESENDS`] times at
+    /// most: a peer with nothing to send would otherwise be sent one for as
+    /// long as its client polls, every read being activity to the idle reap.
+    fn owes_window(&self) -> bool {
+        self.shut.get() && self.resends_left.get() > 0 && !self.peer_fin && self.state == DialState::Established && self.window() > 0
+    }
+}
+
+fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool>(src_port: u16) -> Wire<S, R, H, K, F> {
     Wire {
         state: DialState::Idle,
         peer_ip: [0; 4],
@@ -4244,6 +4321,9 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize>(src_
         retx_deadline: 0,
         retries: 0,
         last_activity: now(),
+        shut: Cell::new(false),
+        resends_left: Cell::new(0),
+        wupd_deadline: 0,
         peer_fin: false,
         announce_port: 0,
         parent: DIAL_NO_PARENT,
@@ -6655,6 +6735,15 @@ const DIAL_READ_MAX: usize = 512;
 const DIAL_SYN_TRIES: u8 = 6;
 const DIAL_DATA_TRIES: u8 = 8;
 const DIAL_RETX_WAIT: u64 = 12; // ticks per (re)try
+/// How often a `/net/tcp` connection resends a window update its peer may
+/// have lost (`Wire::owes_window`): 50 ticks, 1 s, well inside `dial`'s 10 s
+/// of silence.
+const WINDOW_RESEND: u64 = 50;
+/// How many times it does, at most, after each 0 it advertised: ten, about
+/// as long as `dial` waits on a silent peer. Not until the idle reap: a
+/// client polling a peer with nothing to send is activity, and the resends
+/// would never end.
+const WINDOW_RESENDS: u8 = 10;
 
 /// Parse a `connect <a.b.c.d>!<port>` ctl command into an endpoint.
 fn parse_connect(data: &[u8]) -> Option<([u8; 4], u16)> {
@@ -6887,6 +6976,17 @@ fn dial_file_op(
             // Compact the receive buffer.
             c.rbuf.copy_within(take..c.rlen, 0);
             c.rlen -= take;
+            // The room this read freed, said at once (a window update), so a
+            // peer held to a small or shut window goes on now and not at its
+            // next probe (Pi net step 10b). Only while it may still send.
+            if take > 0 && c.state == DialState::Established {
+                let mut seg = [0u8; 64];
+                if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut seg) {
+                    let _ = send(&seg[..nn]);
+                }
+                // If this one is lost, `pump_dials` sends it again.
+                c.wupd_deadline = now() + WINDOW_RESEND;
+            }
             return (take as u64, take);
         }
     }
@@ -6908,7 +7008,7 @@ fn close_dial(dials: &mut [Option<DialConn>; MAX_DIAL], n: usize, mac: &[u8; 6])
                 continue;
             };
             let mut frame = [0u8; 1600];
-            if let Some(nn) = build_tcp(mac, &d.peer_mac, &d.peer_ip, d.src_port, d.peer_port, d.snd_nxt, d.rcv_nxt, TCP_RST | TCP_ACK, false, &[], &mut frame) {
+            if let Some(nn) = d.segment(mac, d.snd_nxt, d.rcv_nxt, TCP_RST | TCP_ACK, false, &[], &mut frame) {
                 let _ = send(&frame[..nn]);
             }
             *slot = None;
@@ -6954,7 +7054,7 @@ fn close_orphans(dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], tasks:
 /// dial or a parked path verb, `CLIENT_SESSION_IDLE_TICKS` for a held session,
 /// which must outlive the far side's own reap (see there).
 #[allow(clippy::needless_range_loop)] // index needed for the reap re-borrow
-fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(mac: &[u8; 6], dials: &mut [Option<Wire<S, R, H, K>>], idle_ticks: u64, when: Reap, tasks: &impl dialslots::Tasks) {
+fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool>(mac: &[u8; 6], dials: &mut [Option<Wire<S, R, H, K, F>>], idle_ticks: u64, when: Reap, tasks: &impl dialslots::Tasks) {
     let mut frame = [0u8; 1600];
     let t = now();
     for i in 0..dials.len() {
@@ -6968,7 +7068,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
                     if c.retx_deadline == 0 || t >= c.retx_deadline {
                         if c.retries >= DIAL_SYN_TRIES {
                             c.state = DialState::Closed;
-                        } else if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.isn, 0, TCP_SYN, true, &[], &mut frame) {
+                        } else if let Some(nn) = c.segment(mac, c.isn, 0, TCP_SYN, true, &[], &mut frame) {
                             let _ = send(&frame[..nn]);
                             c.retries += 1;
                             c.retx_deadline = t + DIAL_RETX_WAIT;
@@ -6994,7 +7094,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
                 DialState::Established | DialState::Closing => {
                     if c.inflight == 0 && c.slen > 0 {
                         let chunk = c.slen.min(DIAL_MSS);
-                        if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..chunk], &mut frame) {
+                        if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..chunk], &mut frame) {
                             let _ = send(&frame[..nn]);
                         }
                         c.inflight = chunk;
@@ -7014,14 +7114,14 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
                     } else if c.inflight > 0 && t >= c.retx_deadline {
                         if c.retries >= DIAL_DATA_TRIES {
                             c.state = DialState::Closed;
-                        } else if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_una, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..c.inflight], &mut frame) {
+                        } else if let Some(nn) = c.segment(mac, c.snd_una, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..c.inflight], &mut frame) {
                             let _ = send(&frame[..nn]);
                             c.retries += 1;
                             c.retx_deadline = t + DIAL_RETX_WAIT;
                         }
                     } else if c.state == DialState::Closing && !c.fin_sent && c.inflight == 0 && c.slen == 0 {
                         // All queued data sent + acked - now the FIN.
-                        if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_FIN | TCP_ACK, false, &[], &mut frame) {
+                        if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_FIN | TCP_ACK, false, &[], &mut frame) {
                             let _ = send(&frame[..nn]);
                         }
                         c.fin_sent = true;
@@ -7030,13 +7130,20 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
                     } else if c.state == DialState::Closing && c.fin_sent && t >= c.retx_deadline {
                         c.state = DialState::Closed; // give up waiting for the FIN-ACK
                     }
+                    if F && c.owes_window() && t >= c.wupd_deadline {
+                        if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut frame) {
+                            let _ = send(&frame[..nn]);
+                        }
+                        c.resends_left.set(c.resends_left.get() - 1);
+                        c.wupd_deadline = t + WINDOW_RESEND;
+                    }
                 }
                 // Passive open (dial-in): retransmit the SYN-ACK until the peer's
                 // final ACK arrives (or give up).
                 DialState::Accepting if t >= c.retx_deadline => {
                     if c.retries >= DIAL_SYN_TRIES {
                         c.state = DialState::Closed;
-                    } else if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.isn, c.rcv_nxt, TCP_SYN | TCP_ACK, true, &[], &mut frame) {
+                    } else if let Some(nn) = c.segment(mac, c.isn, c.rcv_nxt, TCP_SYN | TCP_ACK, true, &[], &mut frame) {
                         let _ = send(&frame[..nn]);
                         c.retries += 1;
                         c.retx_deadline = t + DIAL_RETX_WAIT;
@@ -7076,7 +7183,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize>(ma
 /// data + our ACK, or the peer's FIN). Called from `on_frame` before the
 /// server-connection path.
 #[allow(clippy::needless_range_loop)] // index needed for as_ref/as_mut re-borrow
-fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usize>(mac: &[u8; 6], frame: &[u8], dials: &mut [Option<Wire<S, R, H, K>>]) -> bool {
+fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usize, const F: bool>(mac: &[u8; 6], frame: &[u8], dials: &mut [Option<Wire<S, R, H, K, F>>]) -> bool {
     let mut out = [0u8; 1600];
     let t = now();
     let mut closed_match = false;
@@ -7129,7 +7236,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                     c.state = DialState::Established;
                     c.retx_deadline = 0;
                     c.retries = 0;
-                    if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
+                    if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
                         let _ = send(&out[..nn]);
                     }
                 }
@@ -7149,7 +7256,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                 // (docs/ROADMAP.md). The answer is itself in sequence, so two
                 // ends cannot answer each other for ever.
                 if seq_gt(c.rcv_nxt, s.seq) && s.flags & TCP_SYN == 0 {
-                    if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
+                    if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
                         let _ = send(&out[..nn]);
                     }
                 }
@@ -7168,7 +7275,11 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                         c.retx_deadline = 0;
                     }
                 }
-                // In-order data: buffer it (flow-controlled to rbuf) and ACK.
+                // In-order data: buffer what fits (flow-controlled to rbuf)
+                // and ACK, the ACK carrying the room left. One that finds no
+                // room is ACKed too: on a `/net/tcp` connection that is the
+                // answer to its peer's probe of a shut window, which says the
+                // window is still 0, or open again (Pi net step 10b).
                 if s.data_len > 0 && s.seq == c.rcv_nxt {
                     let room = c.rbuf.len() - c.rlen;
                     let take = s.data_len.min(room).min(frame.len().saturating_sub(s.data_off));
@@ -7176,7 +7287,11 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                         c.rbuf[c.rlen..c.rlen + take].copy_from_slice(&frame[s.data_off..s.data_off + take]);
                         c.rlen += take;
                         c.rcv_nxt = c.rcv_nxt.wrapping_add(take as u32);
-                        if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
+                        // New data: the peer saw the window open.
+                        c.shut.set(false);
+                    }
+                    if take > 0 || F {
+                        if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
                             let _ = send(&out[..nn]);
                         }
                     }
@@ -7186,12 +7301,12 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                 if s.flags & TCP_FIN != 0 && s.seq.wrapping_add(s.data_len as u32) == c.rcv_nxt {
                     c.rcv_nxt = c.rcv_nxt.wrapping_add(1);
                     c.peer_fin = true;
-                    if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
+                    if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut out) {
                         let _ = send(&out[..nn]);
                     }
                     if !c.fin_sent {
                         c.fin_sent = true;
-                        if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_FIN | TCP_ACK, false, &[], &mut out) {
+                        if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_FIN | TCP_ACK, false, &[], &mut out) {
                             let _ = send(&out[..nn]);
                         }
                         c.snd_nxt = c.snd_nxt.wrapping_add(1);
@@ -7264,7 +7379,7 @@ fn dial_accept(mac: &[u8; 6], frame: &[u8], dials: &mut [Option<DialConn>; MAX_D
 
     // Send the SYN-ACK (seq = our ISN, ack = their SYN + 1); it consumes one seq.
     let mut out = [0u8; 1600];
-    if let Some(nn) = build_tcp(mac, &c.peer_mac, &c.peer_ip, c.src_port, c.peer_port, c.isn, c.rcv_nxt, TCP_SYN | TCP_ACK, true, &[], &mut out) {
+    if let Some(nn) = c.segment(mac, c.isn, c.rcv_nxt, TCP_SYN | TCP_ACK, true, &[], &mut out) {
         let _ = send(&out[..nn]);
     }
     c.snd_nxt = isn.wrapping_add(1);
@@ -8972,8 +9087,28 @@ fn build_tcp(
     // in-order-only; SACK is the server's sender-side win - see build_tcp_srv).
     build_tcp_generic(
         mac, dst_mac, dst_ip, src_port, dst_port, seq, ack, flags, with_mss, false, payload,
-        out,
+        FIXED_WINDOW, out,
     )
+}
+
+/// [`build_tcp`] with the window given: what a [`Wire`] sends, always through
+/// [`Wire::segment`], which gives the connection's own (Pi net step 10b).
+#[allow(clippy::too_many_arguments)]
+fn build_tcp_win(
+    mac: &[u8; 6],
+    dst_mac: &[u8; 6],
+    dst_ip: &[u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    with_mss: bool,
+    payload: &[u8],
+    window: u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    build_tcp_generic(mac, dst_mac, dst_ip, src_port, dst_port, seq, ack, flags, with_mss, false, payload, window, out)
 }
 
 /// Server direction: our port 80 to the peer's ephemeral port. Same framing
@@ -8999,7 +9134,7 @@ fn build_tcp_srv(
     // selective retransmit (see sack_retransmit).
     build_tcp_generic(
         mac, peer_mac, peer_ip, src_port, peer_port, seq, ack, flags, with_mss, with_mss, payload,
-        out,
+        FIXED_WINDOW, out,
     )
 }
 
@@ -9020,6 +9155,7 @@ fn build_tcp_generic(
     with_mss: bool,
     sack_perm: bool,
     payload: &[u8],
+    window: u16,
     out: &mut [u8],
 ) -> Option<usize> {
     // SYN options: MSS (4 bytes) plus, on the server's SYN-ACK, SACK-permitted
@@ -9060,7 +9196,7 @@ fn build_tcp_generic(
     out[t + 8..t + 12].copy_from_slice(&ack.to_be_bytes());
     out[t + 12] = ((tcp_hdr / 4) as u8) << 4; // data offset in 32-bit words
     out[t + 13] = flags;
-    out[t + 14..t + 16].copy_from_slice(&64240u16.to_be_bytes()); // window
+    out[t + 14..t + 16].copy_from_slice(&window.to_be_bytes());
     out[t + 16..t + 18].copy_from_slice(&[0, 0]); // checksum placeholder
     out[t + 18..t + 20].copy_from_slice(&[0, 0]); // urgent pointer
     if with_mss {
