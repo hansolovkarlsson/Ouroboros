@@ -11,6 +11,22 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**A file onto the board, whole, and the Pi net arc done (2026-12-08 to
+2026-12-12, Pi net steps 10b and 11, #525).** The board fetches a file from
+a Mac on the switch whole: 4 MiB through `dial ... | wc`, counted exactly,
+and 960 KiB through `dial ... > file`, byte for byte against the Mac's
+copy. Before, the same 4 MiB download kept 969 bytes and `dial` exited 0:
+a `/net/tcp` connection advertised a window of 64240 bytes over a
+768-byte buffer, `netd` dropped what did not fit, and `dial` gave up
+after 200 empty polls. Now a `/net/tcp` connection advertises the room
+it has, room under half the buffer as 0, sends a window update when a
+read frees room, and resends it while its peer may have missed it,
+since `netd`'s own server has no persist timer; `dial` gives up only on
+10 s of silence, with a line and exit 1. New rig: `make
+test-dial-download`, and `make test-net-dial`'s check 11. With step 11's
+records, the Pi net arc is done: the board's GENET carries the cluster,
+and SSH (Pi item 5) is unblocked.
+
 **Two Pi boards on one switch (2026-12-07 and 2026-12-08, Pi net step
 10, #523).** A board now reads, mounts and runs commands on another. Board
 A, on boot 56 then 57, mounted board B with `mount -r`, read a file whole and

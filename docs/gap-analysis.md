@@ -128,7 +128,7 @@ permission enforcement as missing.
 | Dial-out / dial-in over another node's NIC | ✅ | `/net/tcp` connection files (`dial`/`serve`), a Plan 9 resource-sharing capability most Unixes lack. |
 | Sockets as file descriptors (BSD `socket`/`bind`/`connect`) | ✗ | The interface is netd's IPC protocol + path-based `/net/tcp`, closer to Plan 9 than to BSD sockets. A POSIX socket layer would be a libc/`netd` addition. |
 | IPv6 | ✗ | IPv4 only. |
-| Real-hardware NIC (Parallels, Raspberry Pi) | ✗ | Parallels' virtio-net is **PCI**; the kernel has virtio-**mmio** only (QEMU). A virtio-pci transport is the gating sub-project there; the Pi 4's Ethernet (GENET) has no driver either. So the cluster runs on QEMU alone. |
+| Real-hardware NIC (Parallels, Raspberry Pi) | ◐ | **The Pi 4's on-board GENET since 2026-12** (`genet` crate and `kernel/src/genetnic.rs`, the Pi net arc): two boards on one switch ran the two-node cluster (2026-12-08) and fetched a file from a Mac whole (2026-12-12). Parallels' virtio-net is **PCI** and the kernel has virtio-**mmio** only, so a virtio-pci transport is still the gating sub-project there. |
 
 ## 8. Devices, drivers & DMA
 
@@ -138,7 +138,7 @@ permission enforcement as missing.
 | Console / framebuffer | ✅ | GOP framebuffer + UART, owned by `cond`. |
 | USB keyboard (xHCI) | ✅ | From-scratch xHCI + HID; real-hardware confirmed. |
 | USB: hubs / hot-plug / EHCI (USB 2.0) | ◐ | USB 2.0 hubs since 2026-09-27 (for the Raspberry Pi 4/400, where every USB 2.0 device sits behind an on-board hub), checked on QEMU by `make test-usb-hub`, and a full USB session on the Pi 4 since 2026-10-03. No USB 3 hubs, no hot-plug (boot-time scan only), and USB 2.0 sticks on a controller's EHCI companion stay undriven. |
-| NIC | ◐ | virtio-net (QEMU) only; PCI transport missing for Parallels, no driver for the Pi 4's GENET. |
+| NIC | ◐ | virtio-net (QEMU) and the Pi 4's GENET (since 2026-12); PCI transport missing for Parallels. |
 | `/dev` namespace / driver framework | ✗ | Drivers are ad-hoc kernel modules or fixed servers; no uniform device model or dynamic driver loading. |
 | DMA safety without an IOMMU | ◐ | The constraint that keeps DMA-owning drivers *in* the kernel (block/NIC can't safely leave). Shapes the whole architecture; not a "fix," a fact. |
 
@@ -284,9 +284,9 @@ at a roadmap arc:
    a class of "normal Unix program" (multiplexers, job control, daemons):
    medium arcs, and the natural companions to porting real C applications.
    `poll` exists for the keyboard and the clock only (§4).
-5. **A NIC off QEMU.** The cluster, the project's distinctive strength, runs
-   on QEMU alone: Parallels needs a virtio-pci transport, the Pi 4 a GENET
-   driver (§7).
+5. **A NIC on Parallels.** The cluster, the project's distinctive strength,
+   left QEMU in 2026-12, when the Pi 4's GENET driver put it on two boards;
+   Parallels still needs a virtio-pci transport (§7).
 
 **SMP/multicore**, once listed here as further off, was built in 2026-10
 (§10). **Swap/`mmap`/COW** is still deliberately *further off*: large, and
