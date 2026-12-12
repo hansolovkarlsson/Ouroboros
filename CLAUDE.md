@@ -379,8 +379,8 @@ docs/                every document is annotated in full in `docs/README.md` - r
                      and roadmap-boot-log.md (the console's output kept by the board, read with no serial cable: planned 2026-11-20)
   work-journal/      chronological dev-log, one file per day plus an index README - a lighter companion to CHANGELOG.md
   testing/           testing-qemu.md (every `make run-*` target, the test images, the 9P host peers, the two-node
-                     cluster rig), testing-parallels.md and testing-pi4.md (the real-hardware guides, sharing one
-                     caveat: NO NETWORKING, so the whole cluster is QEMU-only), testing-exfat.md
+                     cluster rig), testing-parallels.md and testing-pi4.md (the real-hardware guides: Parallels has
+                     NO NETWORKING; the Pi has had its GENET since 2026-12, two boards a cluster), testing-exfat.md
   gap-analysis.md    per-subsystem have/partial/don't inventory vs mainstream Unixes, capped by a ranked list of the biggest gaps
   archive/           contemporaneous build logs, kept for archaeology only - not the reference
   postmortems/       the thirty-one design/bug/process retrospectives, one file each (see the section above, and docs/README.md)

@@ -47,10 +47,10 @@ This document is the one to update first when direction changes.
 
 > **Released 2026-11-30: v0.26.0, the Pi 4 on the network** (#432 to
 > #506, recorded in [`CHANGELOG.md`](CHANGELOG.md)). Open from the arc:
-> step 11 of [`roadmap/roadmap-pi-net.md`](roadmap/roadmap-pi-net.md), the
-> records (`testing-pi4.md` section 2 still says there is no networking).
-> Step 10, two boards on one switch, was done on the boards on 2026-12-08
-> (#523 made the cards). Done since: netd's
+> nothing: step 10, two boards on one switch, was done on the boards on
+> 2026-12-08 (#523 made the cards), step 10b, a file from the Mac fetched
+> whole, on 2026-12-12 (#525), and step 11, the records, the same day; the
+> arc moved to [`roadmap-completed.md`](roadmap-completed.md). Done since: netd's
 > `/net/tcp` slot rules as the pure, host-tested `dialslots` crate (#508),
 > and a slot's owner, which closed the three slot defects (#509, both
 > merged 2026-12-03; what they left open is under "Open gaps",
@@ -882,21 +882,20 @@ not yet checked on this tree are marked (predicted).
       the plan is [`roadmap-smp.md`](roadmap/roadmap-smp.md). Its open tails
       are under "Remaining follow-ups" (splitting the kernel lock, a
       pipeline's lifetime, the ping timeout for a server mid-call).
-- [ ] **5. SSH, to reach a Pi remotely.** **Needs networking on the Pi
-      first** (item 7 below), which it has none of: the Pi 4's on-board Ethernet is GENET,
-      not virtio (see the Pi test plan note above), so either a GENET driver
-      or a USB-Ethernet adapter through the existing xHCI stack (a CDC-ECM or
-      CDC-NCM class driver; the adapter chip decides which). Then an SSH
-      server in userland beside `netd`. Pieces that exist: Ed25519 for the
+- [ ] **5. SSH, to reach a Pi remotely.** **Unblocked 2026-12-12**: it
+      needed networking on the Pi first, and item 7 gave the board its
+      on-board GENET. What is left is an SSH server in userland beside
+      `netd`. Pieces that exist: Ed25519 for the
       host key, X25519 for `curve25519-sha256` key exchange and HMAC (the
       `ed25519` crate, from session auth), SHA-256 (`accounts`), users and
       passwords (`/etc/passwd`, `login`). Missing: a cipher
       (`chacha20-poly1305@openssh.com` needs ChaCha20 and Poly1305), the SSH
       transport, user-auth and connection protocols, and a channel that
-      carries a shell session the way `cond` carries the console. A nearer
-      step, once there is networking: the cluster's own remote execution
-      (`cpu`, over 9P with signed requests) from the Mac with the host peer
-      `scripts/np9p_client.py`, which already exists.
+      carries a shell session the way `cond` carries the console. The nearer
+      step is already there: the cluster's own remote execution (`cpu`,
+      over 9P with signed requests) from the Mac with the host peer
+      `scripts/np9p_client.py`, which ran `ls /` on both boards on
+      2026-12-08 (`testing-pi4.md`).
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now
@@ -913,73 +912,14 @@ not yet checked on this tree are marked (predicted).
       is a serial-console port with two new drivers before it has a
       keyboard, a disk or a tick. Worth a boot to see how far it gets; not
       worth the drivers before items 2 to 5.
-- [ ] **7. Networking on the Pi 4: a driver for its NIC. Set by Hans on
-      2026-11-10 as the first new work after the outstanding fixes**, ahead
-      of item 3 and the frontier's items 4 and 5. The Pi has no network
-      today (`testing-pi4.md` section 2): `netd` reports no NIC, so `ping`,
-      `resolve`, `fetch`, `mount -r`, `cpu` and the whole cluster are
-      QEMU-only, and a second board is a spare and not a peer. Item 5 (SSH)
-      waits on this, and so does the two-node cluster on real hardware, the
-      north star's first proof off an emulator. **The plan, written
-      2026-11-12, is [`roadmap-pi-net.md`](roadmap/roadmap-pi-net.md)**; its
-      step 1 (the NIC read from the board's saved ACPI tables on the host)
-      is built, and step 2's read-only scan under `\NETDUMP` is built and
-      was run on the board on 2026-11-13: it passed. Steps 3, 4 and 4b
-      are built too (2026-11-13): the NIC enum in the kernel, and on the
-      host the driver's logic and the PHY's set-up, in the `genet` crate.
-      Step 5, the kernel's half (`genetnic.rs`: the device brought up and
-      its link read, the MAC left off), is built and was run on the board
-      in the same three boots: the device comes up, its link follows the
-      cable, and the SD card still mounts. The runs left one question
-      before step 6, worked out the same day: the PHY's transmit clock
-      delay reads on after the reset, where the set-up wrote it off,
-      which is the state U-Boot's pairing with the MAC needs (the plan's
-      step 4b). Step 6, the transmitter alone (the receiver waits for
-      step 7), is built and ran on the board the same day: the device
-      took its first frame. **The frame reached the wire whole, seen on
-      2026-11-14** by `tcpdump` on the Mac over a direct cable to a USB
-      Ethernet adapter: one ARP request from the board's MAC address,
-      60 bytes, no input error counted. **#465 (the barrier before
-      every register write, the stop's line) ran on the board on
-      2026-11-15:** the same frame four times from four pings, and a
-      boot of about 14 minutes with no fault. Step 7, the receive path,
-      was built and ran on the board on 2026-11-15: after one fault
-      found there (the received frame was looked for in the wrong
-      descriptor), `ping` of the Mac answers and 1500 transfers from
-      the board's HTTP server came back whole. Step 8, `netd`'s
-      address from `/etc/net`, was built the same day, passes on
-      QEMU (`make test-net-config`) and ran on the board: with the file
-      written at its shell the board came up at `192.168.77.2` and
-      answered there. Step 9, the receive interrupt (INTID 189), was built and ran on the board on 2026-11-16 and merged as #475: after one change the board asked for (the ack masks receive done, as Linux does; cleared alone it gave 302 interrupts for 257 frames), 158 interrupts for 260 frames, 0 in the control without the unmask, and a soak of 400 fetches clean. Three reviews then moved the rearm to `NET_WAIT`, just before `netd` blocks, made `NET_WAIT` return at once when its condition already holds (100 fetches on QEMU in 0.25 s, 2.78 s without), and set the SPI level-triggered at the GIC; the last of eight boots read 194 interrupts at 256 frames and the firmware's trigger as level. Five of the items steps 6 to 9 had left open were fixed on 2026-11-17 and 2026-11-18, four of them run on the board with a control: `netd`'s load waits by the clock (#477), a cable plugged in after boot is found by `NET_WAIT` (#479), the MAC ignores pause so an undrained ring sends no PAUSE frames (#480), `netd` lives through a 15 s flood (#481), and `NET_RECV` answers `NET_FRAME_CUT` for a frame past the buffer (#482). On 2026-11-18 and 2026-11-19 four more closed: the pause advertisements read at the link line, the link agreeing to none as the MAC does (#485, boot 45); the link read again after a drop, sends refused while it is down (#487, boots 46 and 47); step 6's item in two halves, the counter frequency checked once for every core (#488, boot 48 read 54 MHz) and the TRB flip reachable only through a ring handle (#489, boot 49); and `netd`'s five address parsers made one crate, `netaddr` (#490). On 2026-11-19 and 2026-11-20 `netd` came to answer an echo request (#492), and to answer ARP and echo requests while an op of its own waits (#493); boot 50 answered the Mac's pings, 100 of 100 at 0.2 s apart across seven of its own one-second waits. So the board answers a ping from the Mac and pings it back, the first half of the arc's **Done when**. Step 10, two boards, waited on the boot log (`docs/roadmap/roadmap-boot-log.md`), since one serial port cannot read two boards, and was done on the boards on 2026-12-08: a board mounts, reads and runs commands on the other, and is refused when its key is taken out of the other's `authorized` (#523 made the cards; `testing-pi4.md` has the run). Step 11, the records, is what is left; this item closes with it. What it had to settle first, and what was read:
-      - **Which NIC: decided by Hans on 2026-11-12, the on-board GENET
-        first.** It is Broadcom GENET v5 with a BCM54213PE PHY over MDIO
-        (the PHY (predicted)), plain MMIO, discovered from the firmware's
-        tables as EMMC2 was, never hardcoded. The Pi's DSDT declares it as
-        `ETH0` with `_HID "BCM6E4E"` at CPU address `0xfd580000` (read in
-        `amlscan/testdata/pi4-dsdt.aml`, 2026-11-12), and
-        `amlscan::declared` reads it since the plan's step 1. A
-        USB Ethernet adapter on the xHCI stack (CDC-ECM, CDC-NCM or an
-        ASIX chip), which would also give Parallels a NIC, is wanted too,
-        later and not as part of this item: item 8 below.
-      - **What tests it off the board: no emulator does.** Read on
-        2026-11-12 against QEMU 11.1.3: `raspi4b` is the only machine near
-        it, its device tree holds no GENET (the Ethernet range is among
-        its eleven `unimplemented-device` regions), no GENET device can be
-        added to `virt`, and `raspi4b` does not boot this kernel's UEFI
-        path in any case. So every step that touches the device is a card
-        round trip, and the plan says, step by step, what check can
-        fail without the board: the pure parts (frame and descriptor
-        layout, the MDIO sequences, the `_CRS` read on the Pi's saved
-        tables) host-tested as `parttable` and `amlscan` are, and the
-        first board step a read-only scan under a boot flag, as `sdscan.rs`
-        was for EMMC2.
-      - **Where the driver sits.** `virtio_net.rs` is the DMA-owning half
-        in the kernel behind the `NET_*` syscalls, and `netd` holds the
-        stack. A second NIC wants the shape `block.rs` gave disks: one
-        enum, `netd` unchanged.
-      - **What the firmware leaves behind.** The Pi's UEFI drives the NIC
-        itself for network boot, so the MAC address may be readable from
-        it, and the device may arrive mid-use at the exit, as the xHCI did.
+- [x] **7. Networking on the Pi 4. DONE 2026-12-12, moved to
+      [`roadmap-completed.md`](roadmap-completed.md)** with its sub-items;
+      the plan is [`roadmap-pi-net.md`](roadmap/roadmap-pi-net.md). The
+      on-board GENET carries the cluster between two boards, and the board
+      fetches a file from the Mac whole. Its open tails are under
+      "Remaining follow-ups" (`fetch` by address, `>` past 1 MiB, a reset
+      read as a clean end, `np9p_client`'s default peer) and the persist
+      timer's item under "Review findings".
 - [ ] **8. A USB Ethernet adapter on the xHCI stack.** Wanted by Hans on
       2026-11-12, after item 7 and not before it. A class driver on bulk
       endpoints beside `usb_msd.rs` (CDC-ECM, CDC-NCM or an ASIX chip; the
@@ -1033,6 +973,22 @@ record is in [`CHANGELOG.md`](CHANGELOG.md):
 ## Remaining follow-ups from completed arcs (small, unsequenced)
 
 The small open tails those arcs deliberately left:
+
+- **`fetch` takes a host name only (found 2026-12-08, Pi net step 11).**
+  `fetch` resolves its argument through DNS, asks for `/` on port 80, and
+  prints at most one IPC reply, about 750 bytes of body. A switch of
+  boards has no DNS, so the arc's download went through `dial` with an
+  address. Wanted: `fetch` taking an address (`netaddr::parse_ip` first,
+  DNS when that fails), a path and a port, and streaming its body as
+  `dial` does. Not started.
+
+- **`np9p_client.py` expects `node-a` unless told (found 2026-12-08, Pi
+  net step 10).** A reply's signature is checked against `node-a`'s key
+  unless `--peer=` names another node, so reading board B without
+  `--peer=node-b` fails as "reply was not verified", which reads like an
+  attack and is a missing flag. Wanted: the expected peer looked up by
+  the address dialled (`clusterkeys::find_by_ip`, as `netd` does), the
+  flag kept for an override. Not started.
 
 - **A `/net/tcp` connection's reset reads as its clean end (found
   2026-12-08, the review of Pi net step 10b).** `status` says `Closed`

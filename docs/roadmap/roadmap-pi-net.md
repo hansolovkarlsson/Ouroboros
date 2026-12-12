@@ -7,9 +7,16 @@ should add as well but later on, not right now." This is `ROADMAP.md`'s
 Raspberry Pi item 7, made an arc. The USB adapter is item 8 there and is
 not part of this plan.*
 
+**Done 2026-12-12.** Every step below ran on the boards, and the **Done
+when** is met: a ping each way (2026-11-20), two boards running the
+cluster's proof between them (step 10, 2026-12-08), and a file fetched
+over the LAN whole, its bytes checked against the Mac's copy (step 10b,
+2026-12-12). The item moved to `roadmap-completed.md`; the arc's open
+tails are on `ROADMAP.md`.
+
 ## Why
 
-A Pi 4 has no network today. The kernel's one NIC driver is `virtio_net.rs`,
+*As written on 2026-11-12.* A Pi 4 has no network today. The kernel's one NIC driver is `virtio_net.rs`,
 the Pi has no virtio device of any kind, so `netd` reports no NIC and
 `ping`, `resolve`, `fetch`, `mount -r`, `cpu`, the 9P export and cluster
 auth are all QEMU-only (`testing-pi4.md` section 2). Two things wait on it:
@@ -2275,7 +2282,8 @@ own. The entries below stand as they were put.
     authentication failed`), and served again, at the same boot of A,
     with the file put back. No fault on either board.
 
-10b. **A download onto a board, whole (planned 2026-12-08).** The arc's
+10b. **A download onto a board, whole. Done 2026-12-12, on the board
+    (#525).** Planned 2026-12-08. The arc's
     **Done when** asks for a file of a few megabytes fetched by the board
     and checked against the Mac's copy, and it could not be run: `fetch`
     takes a host name, which a switch with no DNS cannot give, and carries
@@ -2335,12 +2343,25 @@ own. The entries below stand as they were put.
     check 11, whose peer builds its frames itself and ignores the first
     update, as a lost frame would. Then on the board: the 4 MiB file from
     the Mac through `| wc`, its count exact.
+    **On the board, 2026-12-11 and 12 (boot 59, the card staged as
+    `node-b`):** `dial ... GET /big.bin ... | wc` counted 4194505, the
+    4194304-byte file and the server's 201-byte header exactly, with exit
+    0 in about 70 s and no frame dropped; `dial ... GET /mid.bin ... >
+    /mid.out`, read back from the Mac over the export, held a body of
+    983040 bytes equal to the Mac's `mid.bin` byte for byte. The first
+    run against the Mac's TCP and not SLIRP's: no stall. `testing-pi4.md`
+    has both.
 
-11. **The records.** `testing-pi4.md` section 2 rewritten (its headline is
+11. **The records. Done 2026-12-12.** `testing-pi4.md` section 2 rewritten (its headline is
     "still no networking"), `gap-analysis.md`'s network rows,
     `make-targets.md` for any new rig, `source-map.md` and `CLAUDE.md` for
     the new files and crate, Pi item 7 on `ROADMAP.md` closed with a
-    pointer here, and item 5 (SSH) unblocked.
+    pointer here, and item 5 (SSH) unblocked. The rigs, files and crate
+    were entered as each step landed; this step rewrote the Pi guide's
+    section 2 and its table, the gap analysis's two NIC rows and its
+    ranked item 5, the indexes' description of the guide, moved item 7 to
+    `roadmap-completed.md`, unblocked item 5, and put `fetch` by address
+    and `np9p_client.py`'s default peer on `ROADMAP.md`.
 
 ## Out of scope
 

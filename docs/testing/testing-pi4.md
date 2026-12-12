@@ -167,37 +167,34 @@ If the keyboard fails there with the hub up, the endpoint's bandwidth fields
 (Interval, and Max ESIT Payload, both set to the spec since 2026-09-27) are the
 second suspect after the translator fields.
 
-## 2. The one caveat that shapes everything: still no networking
+## 2. Networking: the on-board GENET, since 2026-12
 
-**A Pi 4 has no virtio device of any kind.** Its NIC is Broadcom GENET
-(`bcmgenet`, MMIO at `0xFD58_0000`), not virtio-mmio, not virtio-PCI.
-`init_net()` calls `virtio_net::Device::discover()` (confirmed:
-`kernel/src/main.rs:757`), so the outcome is identical to Parallels for an
-entirely different reason: `NET_MAC` returns `NET_ERROR`, `netd` reports *"no
-NIC this boot,"* and **every network and cluster feature is unreachable**:
-`ping`, `resolve`, `fetch`, `mount -r`, `cpu`, `dial`, the 9P export, cluster
-auth, anything two-node.
+**Until December 2026 this section was the caveat that shaped everything:
+no networking.** A Pi 4 has no virtio device of any kind; its NIC is
+Broadcom GENET (`bcmgenet`, MMIO at `0xFD58_0000`), and the kernel had only
+a virtio-net driver, so `netd` reported *"no NIC this boot"* and every
+network and cluster feature was out of reach on the board: `ping`,
+`resolve`, `fetch`, `mount -r`, `cpu`, `dial`, the 9P export, cluster
+auth, anything two-node. Of the three ways out it listed (USB Ethernet over
+xHCI, a GENET driver, UEFI's `SimpleNetworkProtocol`, which cannot survive
+the exit and was a demo, not a path), the second was taken.
 
-This has a consequence worth stating plainly, because it contradicts the
-optimistic reading of the roadmap entry:
+**The GENET driver is the Pi net arc**
+([`roadmap-pi-net.md`](../roadmap/roadmap-pi-net.md), done 2026-12-12): the
+driver's logic in the `genet` crate, host-tested against a model of the
+device since no emulator has one, and the kernel's half in
+`kernel/src/genetnic.rs`, behind the `Nic` enum `netd` sits on. The board's
+address comes from `/etc/net` (`netconf`), staged by `make bootstick ...
+CLUSTER_NET=board`. On the boards it has done, in order: a ping to the Mac
+through a switch (2026-12-07), the two-node cluster between two Pi 4s
+(`mount -r`, `cpu`, the export and its refusals, 2026-12-08), and a file
+from the Mac fetched whole (2026-12-11 and 12, step 10b): the entries
+under §6.
 
-> **Buying two Pi 4s does not, on its own, deliver the two-node cluster proof.**
-> The boards are the right physical substrate for it, but a NIC driver has to
-> exist first. Until then the second board is a spare, not a peer.
-
-Three ways to close that gap, ranked by how much new ground each breaks:
-
-1. **USB Ethernet over the existing xHCI stack** (CDC-ECM, or an ASIX
-   AX88179 dongle). A bulk-endpoint driver alongside `usb_msd.rs`, on the one
-   bus already confirmed working on real hardware. Cheapest real path, and it
-   would work on Parallels too.
-2. **A GENET driver.** Plain MMIO, discoverable from devicetree, and
-   well-documented by Linux's `bcmgenet` and the U-Boot driver. Native and
-   gigabit, but it is a genuinely new device family for this kernel.
-3. **UEFI `SimpleNetworkProtocol` before `exit_boot_services`.** Tempting and
-   fast, but boot-services-backed: it cannot survive the exit, so it proves
-   packets move and nothing else. A demo, not a path. Noted here so it doesn't
-   get rediscovered as a shortcut later.
+What it does not do yet: `fetch` takes a host name and a switch has no DNS,
+so a download goes through `dial` with an address; `>` holds at most 1 MiB
+of a command's output, so a larger file goes through a pipe; and Parallels
+still has no NIC transport, so the Pi is the one real-hardware network.
 
 ### What each platform can actually validate
 
@@ -207,13 +204,13 @@ Three ways to close that gap, ranked by how much new ground each breaks:
 | USB keyboard (xHCI HID) | ✅ (predicted) **behind a hub**, the translator fields untested, see §1b | ✅ | ✅ |
 | USB storage + disk/FS commands | ✅ **USB stick only** (predicted: any port since hub support; SuperSpeed in a blue port is the safer bet), see §1b and §6 | ✅ (USB-MSD) | ✅ (virtio-blk) |
 | Shell, `/bin`, pipelines, env | ✅ (predicted) | ✅ | ✅ |
-| Networking (`ping`/`resolve`/`fetch`) | ❌ GENET is not virtio | ❌ no NIC transport | ✅ |
-| Cluster (`mount -r`/`cpu`/`dial`/export/auth) | ❌ same | ❌ same | ✅ |
+| Networking (`ping`/`resolve`/`fetch`) | ✅ the on-board GENET since 2026-12 (`fetch` needs DNS; `dial` by address) | ❌ no NIC transport | ✅ |
+| Cluster (`mount -r`/`cpu`/`dial`/export/auth) | ✅ two boards on one switch, 2026-12-08 | ❌ same | ✅ |
 | Graceful no-NIC degradation | ✅ (worth testing) | ✅ | n/a |
 | **Genuinely new coverage vs. Parallels** | **GICv2 via MADT, a third firmware's ACPI, real PCIe DMA** | none | none |
 
-That last row is the honest answer to "what is this hardware *for*, given it
-can't run the cluster." Three things that have never been exercised anywhere
+That last row was the answer to "what is this hardware *for*, given it
+can't run the cluster", written before it could. Three things that have never been exercised anywhere
 else, each one in the exact area that has already produced two hardware crashes.
 
 ---
@@ -1882,6 +1879,27 @@ then 57; B at boots 1 to 4.
   served again: the served runs either side are the refusal's control.
 - No `EXCEPTION`, restart or dropped frame on either board.
 
+**2026-12-11 and 2026-12-12: a file from the Mac, whole (Pi net step
+10b).** Board A's card staged from `main` at `10a9d20d` (#525) as
+`node-b`, so the board answered at `192.168.77.3` and is read with
+`--peer=node-b`; boot 59. The Mac served the files with `python3 -m
+http.server 8000 --bind 192.168.77.1`.
+
+- *The 4 MiB file, counted:* `mount -n /net`, then `dial /net
+  192.168.77.1 8000 GET /big.bin HTTP/1.0 | wc`: `16369 64240 4194505`,
+  the 4194304-byte random file and the server's 201-byte header exactly,
+  `dial` exit 0, in about 70 s. On 2026-12-08, before step 10b, the same
+  download kept 969 bytes and exited 0. `genet: 256 frames received so
+  far; dropped: 0` across it.
+- *A 960 KiB file, byte for byte:* `dial /net 192.168.77.1 8000 GET
+  /mid.bin HTTP/1.0 > /mid.out`, exit 0, then `/mid.out` read from the
+  Mac over the export (`np9p_client.py 192.168.77.3 564 cat /mid.out
+  --peer=node-b`): 983240 bytes, the server's 200-byte header and a body
+  of 983040 equal to the Mac's `mid.bin`, SHA-256 `c301a8edfa74f890...`
+  on both. Under 1 MiB because `>` holds no more (ROADMAP.md).
+- The first time the honest window met the Mac's TCP and not SLIRP's: no
+  stall, no `dial: nothing from the peer` line, no `EXCEPTION`.
+
 **`mount -r` succeeding says nothing about the far board.** The shell's
 mount only adds a binding to this board's namespace
 (`programs/shell/src/main.rs`, `ns_add`) and sends nothing, so with
@@ -2222,8 +2240,9 @@ qemu-system-aarch64 -M raspi4b -kernel kernel8.img -serial stdio -display none
 ```
 
 Caveats: peripheral coverage on the `raspi*` machines is **partial and varies by
-QEMU version** (networking and USB especially, the same "no NIC on this target"
-story as §2), so verify against the version in use. See the QEMU Arm docs
+QEMU version** (networking and USB especially: no `raspi*` machine models
+the Pi 4's GENET, which is why the driver's logic is tested against a model
+of its own, §2), so verify against the version in use. See the QEMU Arm docs
 (<https://www.qemu.org/docs/master/system/arm/raspi.html>) and
 [`resources.md`](../resources.md) for the OSDev-wiki bare-metal-Pi references.
 
