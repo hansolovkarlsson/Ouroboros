@@ -11,6 +11,17 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**A reset connection says so, and the Mac's client knows which board it
+dialled (2026-12-14).** A `/net/tcp` connection cut short (the peer's RST,
+`netd` giving up on it, the idle reap under a live client) now reads
+`Reset` on its `status`, not `Closed`, unless both directions had already
+ended; `dial` answers it with a line and exit 1, where it used to exit 0
+with a short file. `make test-dial-download` gained a reset case.
+`np9p_client.py` now expects the key of the node at the address it
+dials, so reading board B no longer needs `--peer=node-b`. The roadmap
+gained "Networking, after the Pi net arc": DHCP, names, the clock, the
+second NICs, WiFi and the rest, in a recommended order.
+
 **A file onto the board, whole, and the Pi net arc done (2026-12-08 to
 2026-12-12, Pi net steps 10b and 11, #525).** The board fetches a file from
 a Mac on the switch whole: 4 MiB through `dial ... | wc`, counted exactly,

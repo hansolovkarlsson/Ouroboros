@@ -21,6 +21,15 @@ This document is the one to update first when direction changes.
 
 ## What's next (the current frontier)
 
+> **Open next, by Hans's order of 2026-12-14: the fixes first, then SSH.**
+> Two of the three fixes the Pi net arc left were done that day (a reset
+> `/net/tcp` connection reads `Reset`, and `np9p_client.py` finds its peer
+> by address, under "Remaining follow-ups"); the third, the sender's
+> persist timer, is under "Review findings" and wants its rig first. Then
+> SSH, Pi item 5, whose plan opens with Hans's decisions. After it, the
+> list Hans asked for the same day: "Networking, after the Pi net arc",
+> DHCP (N1) first and WiFi (N7) after the second NICs.
+
 > **Fixed 2026-11-04: the kernel faulted on Parallels 27.1, from any
 > disk.** The virtio-mmio scan at QEMU's `0xa000000` was gated on finding a
 > serial console before the exit, which had been true only on QEMU;
@@ -917,8 +926,9 @@ not yet checked on this tree are marked (predicted).
       the plan is [`roadmap-pi-net.md`](roadmap/roadmap-pi-net.md). The
       on-board GENET carries the cluster between two boards, and the board
       fetches a file from the Mac whole. Its open tails are under
-      "Remaining follow-ups" (`fetch` by address, `>` past 1 MiB, a reset
-      read as a clean end, `np9p_client`'s default peer) and the persist
+      "Remaining follow-ups" (`fetch` by address, `>` past 1 MiB; a reset
+      read as a clean end and `np9p_client`'s default peer were done
+      2026-12-14) and the persist
       timer's item under "Review findings".
 - [ ] **8. A USB Ethernet adapter on the xHCI stack.** Wanted by Hans on
       2026-11-12, after item 7 and not before it. A class driver on bulk
@@ -928,6 +938,160 @@ not yet checked on this tree are marked (predicted).
       and QEMU has a `usb-net` device (listed by QEMU 11.1.3, not yet tried
       on the `run-usb-*` rigs), so unlike item 7 it can be tested off the
       board. Not planned yet.
+
+## Networking, after the Pi net arc (asked by Hans, 2026-12-14)
+
+Hans, on 2026-12-14, after the Pi net arc: "We do need to consider to add
+dynamic IP addresses (DHCP) to the net driver at some point as well. Also,
+we should list other and different network related support, like when
+should we start working on WiFi?" This is that list. **Not sequenced
+against the rest of the roadmap yet**; the order below is a recommendation,
+and each item becomes a plan of its own when it is picked up. What the
+network has today is in `gap-analysis.md` section 7: Ethernet, ARP, IPv4,
+ICMP, UDP for DNS only, TCP (client, server, `/net/tcp`), on virtio-net
+and the Pi 4's GENET, with each machine's address fixed by `/etc/net` or
+by its MAC on QEMU.
+
+**The recommended order.** The fixes on `ROADMAP.md` first (the
+persist timer is the last of them), then SSH (Pi item 5, Hans's choice on
+2026-12-14), then DHCP with a name to find a board by, then the clock,
+then the second NICs, and WiFi after all of those. Reasons are under each
+item.
+
+- [ ] **N1. DHCP: an address from the network.** A board plugged into a
+      home router has no address today unless `/etc/net` names one by
+      hand. Wanted: a DHCP client in `netd` (RFC 2131: DISCOVER, OFFER,
+      REQUEST, ACK from `0.0.0.0` to the broadcast address before it has
+      an address, the lease renewed at T1 and rebound at T2), taking the
+      mask, gateway and DNS server from options 1, 3 and 6, chosen by a
+      line in `/etc/net` (`address dhcp`, say) and the static file kept as
+      it is. The message logic belongs in a pure crate beside `netconf`,
+      host-tested. **Testable off the board**: QEMU's user network has a
+      DHCP server (it hands out `10.0.2.15`), so the rig is a QEMU boot,
+      and the board run is the confirmation. **The decision it needs**:
+      the cluster finds a peer's key by its address
+      (`clusterkeys::find_by_ip`, the `authorized` file's second field),
+      so a node whose address can change cannot be a cluster peer as the
+      file stands. Either cluster nodes keep fixed addresses (static
+      `/etc/net`, or a reservation in the router), or the client learns
+      which key to expect some other way (by name through N2, or by the
+      key the export offers, checked against `authorized`). Hans's call
+      before the plan. Also wanted with it: the link's carrier followed,
+      so a cable pulled and put back asks for the lease again (whether
+      `genetnic.rs` sees a link change after boot is to be read first).
+      **Why after SSH**: SSH works on the boards' switch with the static
+      addresses they have; DHCP is what makes SSH useful on a home
+      network, so it comes next.
+
+- [ ] **N2. Names: a hostname, `/etc/hosts`, and mDNS.** With N1 a
+      board's address is whatever the router gave it, so reaching it by
+      SSH needs a name. Wanted: a hostname (`/etc/hostname`), `/etc/hosts`
+      read by `resolve` before DNS, and an mDNS responder in `netd`
+      answering `<hostname>.local` (RFC 6762, UDP 5353 to `224.0.0.251`,
+      which needs the NIC to accept that multicast group: GENET's and
+      virtio-net's receive filters to be checked), so `ssh pi.local` from
+      the Mac finds the board. A resolver for `.local` names on the board
+      is the other half and may wait. Small to medium.
+
+- [ ] **N3. The wall clock, over the network.** The Pi 4 has no
+      real-time clock, so the network is its only source of the date
+      (`gap-analysis.md` section 12, and "There is no wall clock" under
+      "Open gaps" below). Wanted: an SNTP client (RFC 4330, UDP 123)
+      setting a kernel offset from `MONOTONIC_US` to the date, which
+      `gettimeofday` and a `date` command would then read. TLS (N9)
+      needs it to check a certificate's dates, and logs and the cluster's
+      expiries would have one. The NTP server could come from DHCP
+      (option 42). Small to medium; the kernel's half (who may set the
+      clock) is the design question.
+
+- [ ] **N4. Parallels' NIC: a virtio-PCI transport.** Parallels has no
+      network at all: its virtio-net is on PCI and the kernel speaks
+      virtio-mmio only (`gap-analysis.md` section 7, `testing-parallels.md`).
+      A virtio-PCI transport (capabilities in PCI config space, the same
+      queues behind them) gives the development VM the whole network, and
+      `virtio_net.rs` would sit on it unchanged in the parts above the
+      transport. QEMU can test it (`virtio-net-pci`), off Parallels.
+      Medium.
+
+- [ ] **N5. A USB Ethernet adapter**: Pi item 8 above, unchanged. A
+      second NIC on the boards and one Parallels could pass through.
+
+- [ ] **N6. More than one NIC at once.** `netd` drives one `Nic`. With
+      N4, N5 or N7 a machine can have two (GENET and a USB adapter, or a
+      cable and WiFi), and then it needs an interface per NIC, an address
+      each, and a route table choosing which one a packet leaves by.
+      Wanted before WiFi is useful beside a cable; not before a second NIC
+      exists.
+
+- [ ] **N7. WiFi on the Pi 4.** **When**: after N1 (every WiFi network
+      hands out addresses by DHCP) and after SSH, and only once the boards
+      have a reason to leave their cable. It is larger than the Pi net arc
+      was, and it is the first item here that brings code the project did
+      not write onto the device. What it takes, as predicted from the
+      hardware and not yet tried:
+      - **The chip**: a Cypress (Broadcom) CYW43455 on SDIO. The board's
+        tables declare `SDC1`, `_HID "BCM2847"`, the second SD controller,
+        which is the one the chip sits on in Linux's devicetree (read
+        from `amlscan/testdata/pi4-dsdt.aml`, 2026-12-14). Whether the
+        UEFI firmware routes that controller to the chip is to be read on
+        the board, as step 0 of the Pi net arc read the GENET.
+      - **SDIO** on top of `sdhci.rs`: CMD5 to find the card's functions,
+        CMD52 and CMD53 to read and write their registers and blocks,
+        and the card's interrupt. The SD-card arc built the controller
+        half; SDIO is a new layer on it.
+      - **The firmware blob**: the chip runs Cypress's own firmware,
+        loaded by the host at every boot (with an NVRAM file for the
+        board and a CLM file for the country's channels). These are
+        binary files under Cypress's licence, shipped in
+        `linux-firmware` and by Raspberry Pi. **The decision it needs**:
+        whether a binary the project did not write may be carried on the
+        image at all. Hans's call before any code.
+      - **The driver's protocol**: the chip is full-MAC (its firmware
+        does 802.11 itself), so the host speaks Broadcom's SDPCM and BCDC
+        to it, as Linux's `brcmfmac` does: commands to scan and join, and
+        Ethernet frames each way once joined. Above that `netd` sees one
+        more `Nic` arm.
+      - **WPA2-Personal**: a key from the passphrase (PBKDF2-HMAC-SHA1,
+        4096 rounds) and the EAPOL 4-way handshake, unless the chip's
+        firmware does the handshake itself (some of these firmwares offer
+        it; to be read). The passphrase is a secret on disk, root's alone,
+        as `/etc/shadow` is.
+      - **No emulator has it**, so, as with the GENET, the logic is
+        host-tested against a model of the chip and the board is the only
+        foreign observer.
+      A USB WiFi adapter on xHCI is the other way to a wireless link and
+      no easier: each chip family has its own firmware and protocol.
+
+- [ ] **N8. UDP for programs: `/net/udp`.** UDP is `netd`'s own today
+      (DNS). Plan 9's `/net/udp` files, beside `/net/tcp`, would let a
+      program send and receive datagrams, so an NTP or mDNS tool could
+      live in `/bin`. Medium. Wanted by N10.
+
+- [ ] **N9. TLS, for `https`.** A TLS 1.3 client for `fetch`: an AEAD
+      (ChaCha20-Poly1305 is the one SSH needs too, so SSH builds it
+      first), X25519 (there), SHA-256 (there), and certificate checking:
+      X.509 parsing, RSA or ECDSA signature verification, a store of
+      trusted roots, and the date (N3). Large. After SSH and N3.
+
+- [ ] **N10. BSD sockets in the C library.** `socket`, `connect`,
+      `bind`, `send`, `recv` over `/net/tcp` and N8, so C network
+      programs port (`gap-analysis.md` section 7). Medium. After N8.
+
+- [ ] **N11. A loopback address.** `127.0.0.1` answered inside `netd`,
+      so a program reaches a server on its own machine (the HTTP server,
+      the export) with no NIC, which also gives rigs a way to test a
+      server without a peer. Small to medium.
+
+- [ ] **N12. IPv6.** ICMPv6, neighbour discovery and an address by
+      SLAAC, beside IPv4. Large, and of little use on the networks the
+      boards sit on today. Last.
+
+**Smaller network gaps, recorded so they are not lost**: `netd` drops IP
+fragments (a large DNS answer arrives in them); TCP has no keepalive, and
+`/net/tcp`'s idle reap ends a connection after `HELD_IDLE_TICKS` of quiet,
+which an idle SSH session would meet, so the SSH plan has to settle it
+(a keepalive, or an SSH-level ping that counts as activity); ARP has no
+conflict check when an address is taken (RFC 5227), which N1 should do.
 
 ## Completed arcs (moved out)
 
@@ -983,20 +1147,42 @@ The small open tails those arcs deliberately left:
   `dial` does. Not started.
 
 - **`np9p_client.py` expects `node-a` unless told (found 2026-12-08, Pi
-  net step 10).** A reply's signature is checked against `node-a`'s key
+  net step 10). DONE 2026-12-14:** `peer_by_address` finds the node at
+  the address dialled in `mkclusterkeys.py`'s own tables (read, not
+  copied), a loopback address is `node-a` (QEMU's hostfwd), an address
+  with no node or two is refused with a hint, and `--peer=` still
+  overrides. As found: a reply's signature is checked against `node-a`'s key
   unless `--peer=` names another node, so reading board B without
   `--peer=node-b` fails as "reply was not verified", which reads like an
   attack and is a missing flag. Wanted: the expected peer looked up by
   the address dialled (`clusterkeys::find_by_ip`, as `netd` does), the
-  flag kept for an override. Not started.
+  flag kept for an override.
 
 - **A `/net/tcp` connection's reset reads as its clean end (found
-  2026-12-08, the review of Pi net step 10b).** `status` says `Closed`
+  2026-12-08, the review of Pi net step 10b). DONE 2026-12-14:** a
+  connection that ends short of its clean teardown (the peer's RST, `netd`
+  giving up on a handshake or on unacknowledged data, the idle reap under
+  a live client) is marked cut unless both directions had ended
+  (`dialslots::cut`), and a cut `Closed` slot reads `Reset`
+  (`State::status`); `dial` answers it with its own line and exit 1.
+  `make test-dial-download` has a reset case, controlled. The remote and
+  session tables set the flag and do not read it: `service_remotes` takes
+  `peer_fin || Closed` as a `cpu` run's end, so a run whose peer resets
+  mid-output reads, by that line, as one that finished. Not checked on a
+  rig; the item below. As found: `status` says `Closed`
   for a peer's FIN, a peer's RST, and `netd` giving up on the connection
   (`DIAL_DATA_TRIES`, the idle reap) alike, so `dial` ends a download cut
   off by a reset with exit 0 and a short file. The fix is a status of its
-  own for an abort (`Reset`), which `dial` answers with exit 1. Not
-  started.
+  own for an abort (`Reset`), which `dial` answers with exit 1.
+
+- **A `cpu` run cut by a reset may read as finished (found 2026-12-14,
+  while fixing the `/net/tcp` reset above).** `service_remotes` ends a
+  run's output on `c.peer_fin || c.state == DialState::Closed`, and a
+  peer's RST sets `Closed` too, so by reading the code a run whose
+  connection is reset mid-output is answered as if it had ended. Not yet
+  run: the first step is a host peer that RSTs mid-run (`np9p_server.py`
+  has the shape) and a look at what the caller is told. The `cut` flag
+  `Wire` now carries is the likely fix. Not started.
 
 - **`>` cannot hold more than 1 MiB of a command's output (found
   2026-12-08, Pi net step 10b).** The shell collects a redirected
