@@ -149,9 +149,19 @@ bound removed fails it. **Found in the writing:** the shut a full receiver
 makes, which is the board's (a `netd` reader with no room ACKs the old
 sequence number with 0 and keeps none of the segment), leaves the sender
 with bytes in flight, and it retransmitted them as tries into the shut
-window. Taking them back into the send buffer, where they still are (the
-rewind), is part of this step, and run A of the rig now shuts its window
-that way; runs B and C shut it with nothing in flight.
+window. Not retransmitting while the window is 0, and probing instead, is
+part of this step, and run A of the rig now shuts its window that way;
+runs B and C shut it with nothing in flight. (The first version took the
+bytes back into the send buffer, a rewind of `snd_nxt`; the first review
+of #530 showed a later ACK of those bytes could then pass `snd_nxt`, and
+it went. Leaving them in flight moves no sequence number.)
+**The first review of #530 also found** that the idle reap, 12 s on the
+`/net/tcp` table, freed a waiting connection whose client had gone quiet,
+since probes 16 and 30 s apart leave it idler than that; a persisting
+slot is now the timer's to end (`dialslots::Life::persisting`). And the
+give-up RST went at `snd_nxt`, where an RFC 5961 stack only challenges
+it; it now goes at `snd_una`, and the rig reads the RST's sequence number
+and has a run D, a reader that never acknowledges.
 
 **Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume

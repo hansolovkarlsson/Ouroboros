@@ -18,10 +18,14 @@ then 2, 4, 8, 16 and every 30 s, until the peer has room again. Before,
 it sent regardless, counted a shut window as loss, and cut the connection
 about 2 s into a reader's pause, telling it nothing. A reader that answers
 no probe for six in a row, or keeps its window shut five minutes, is
-given up on, and every give-up now sends a RST, so the far end reads
-`Reset` at once instead of waiting out 10 s of silence. New rig: `make
-test-dial-persist`, whose reader is the script itself, holding the window
-shut, losing an update and dying on purpose. `dialprobe` gained `pour`.
+given up on. That give-up, and the two older ones (data unacknowledged
+after eight tries, our FIN unanswered), now send a RST at the sequence
+number the reader expects, so the far end reads `Reset` at once instead
+of waiting out 10 s of silence; the idle reap's close still sends none.
+A connection waiting on its reader's window is no longer reaped as idle.
+New rig: `make test-dial-persist`, whose reader is the script itself,
+holding the window shut, dying, never acknowledging, on purpose.
+`dialprobe` gained `pour`.
 
 **A reset connection says so, and the Mac's client knows which board it
 dialled (2026-12-14).** A `/net/tcp` connection whose bytes did not end

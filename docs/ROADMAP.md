@@ -4385,9 +4385,11 @@ would otherwise silently shrink into looking like nothing was ever found.
       **The `/net/tcp` half built 2026-12-14** (steps 1 to 4): the window
       read and honoured, a shut window probed on a backing-off schedule
       (`dialslots::Persist`), six unanswered probes or five minutes at 0 a
-      give-up, and every give-up a RST; `make test-dial-persist`, failing on
-      the old `netd`, passing on the new, six controls. The board run
-      (step 6) is still to come.
+      give-up, and that give-up and the older two (data tries, our FIN
+      unanswered) a RST at `snd_una`; a persisting slot is not reaped as
+      idle. `make test-dial-persist`, failing on the old `netd`, passing on
+      the new, with controls. The idle reap's own close still sends no RST
+      (a follow-up). The board run (step 6) is still to come.
 
     **Why the fix was abandoned rather than repaired.** Ten review rounds over
     one day found roughly fifty defects in it; six were REGRESSIONS the fix
