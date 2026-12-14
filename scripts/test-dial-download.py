@@ -38,10 +38,18 @@ the OS gives it:
            guest runs `dial` into `/stall.out`; it must give up with its
            line, exit 1, and the STALL_BYTES it got must be in the file,
            right. Before step 10b it exited 0, as if the file were whole.
+  reset    a server that sends a header and RESET_BYTES of data, waits
+           RESET_AFTER_S, and closes with SO_LINGER 0, a RST, which SLIRP
+           relays to the guest as one (its soread drops a connection on
+           ECONNRESET). The guest runs `dial` into `/reset.out`; it must
+           say the connection was reset, exit 1, and what it wrote must be
+           a start of the data, not empty. Before 2026-12-14 a reset read
+           `Closed`, as a clean end does, and `dial` exited 0.
 
 The controls, each run once by hand and failing the rig (recorded in
 make-targets.md): `netd` advertising its fixed window again (the whole
-case), and `dial`'s old loop (both cases).
+case), `dial`'s old loop (both cases), and `netd` answering `Closed` for
+a reset connection again (the reset case).
 
 A firmware stall is INCONCLUSIVE (drive_qemu.boot_stalled). The transcript
 is build/test-dial-download.txt. Needs e2fsprogs. Run it whenever netd's
@@ -56,6 +64,7 @@ import re
 import shutil
 import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
@@ -86,6 +95,11 @@ STALL_BYTES = 65536
 # closes first, and the wait for that line is generous.
 SILENT_WAIT_S = 180
 GIVE_UP = "dial: nothing from the peer for 10 s"
+RESET_BYTES = 65536
+# Long enough for the first of the data to reach the guest before the RST,
+# so the file has something to check; a RST any sooner is still a reset.
+RESET_AFTER_S = 3
+WAS_RESET = "dial: the connection was reset before its end"
 FILE = "dl.bin"
 BIG = "big.bin"
 
@@ -148,6 +162,26 @@ def serve_silent(data, release):
     return lst.getsockname()[1]
 
 
+def serve_reset(data):
+    """Answer one request with a header and `data`, then reset the
+    connection: SO_LINGER on with a zero timeout makes the close a RST."""
+    lst = socket.socket()
+    lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    lst.bind(("127.0.0.1", 0))
+    lst.listen(1)
+
+    def run():
+        conn, _ = lst.accept()
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 1000000\r\n\r\n" + data)
+        time.sleep(RESET_AFTER_S)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        conn.close()
+        lst.close()
+    threading.Thread(target=run, daemon=True).start()
+    return lst.getsockname()[1]
+
+
 def main() -> int:
     shutil.copyfile(SOURCE, IMAGE)
     root_at = bootstick.parse_mbr(open(IMAGE, "rb").read(512))[1][2] * 512
@@ -162,6 +196,8 @@ def main() -> int:
     whole_port = srv.server_address[1]
     release = threading.Event()
     silent_port = serve_silent(stall, release)
+    cutoff = os.urandom(RESET_BYTES)
+    reset_port = serve_reset(cutoff)
     # The header the large case's count includes: its length, from the same
     # server (every field's width is fixed for a given file).
     with socket.create_connection(("127.0.0.1", whole_port)) as c:
@@ -179,7 +215,7 @@ def main() -> int:
     try:
         up = guest.run([("login:", "root"), ("assword", "root"), (PROMPT, "mount -n /net"),
                         ("net mounted at /net", "")])
-        whole_ok = silent_ok = large_ok = False
+        whole_ok = silent_ok = large_ok = reset_ok = False
         took = None
         if up and guest.wait_for(PROMPT):
             start = time.time()
@@ -191,6 +227,9 @@ def main() -> int:
             guest.type_line(f"dial /net 10.0.2.2 {silent_port} GET /x HTTP/1.0 > /stall.out")
             silent_ok = guest.wait_for(r"exited \(code \d+\)[\s\S]*?# ", timeout=SILENT_WAIT_S)
             release.set()
+            guest.wait_for(PROMPT)
+            guest.type_line(f"dial /net 10.0.2.2 {reset_port} GET /x HTTP/1.0 > /reset.out")
+            reset_ok = guest.wait_for(r"exited \(code \d+\)[\s\S]*?# ", timeout=SILENT_WAIT_S)
             guest.type_line("shutdown")
             guest.wait_for("System halted|power|Power", timeout=30)
         out = guest.transcript()
@@ -207,7 +246,8 @@ def main() -> int:
     check(up, "root logs in and `mount -n /net` binds /net")
     whole_part = out.split(f"GET /{FILE}", 1)[-1].split(f"GET /{BIG}", 1)[0]
     large_part = out.split(f"GET /{BIG}", 1)[-1].split(f"{silent_port} GET", 1)[0]
-    silent_part = out.split(f"{silent_port} GET", 1)[-1]
+    silent_part = out.split(f"{silent_port} GET", 1)[-1].split(f"{reset_port} GET", 1)[0]
+    reset_part = out.split(f"{reset_port} GET", 1)[-1]
     check(whole_ok and "exited (code 0)" in whole_part and GIVE_UP not in whole_part
           and "too large to capture" not in whole_part,
           f"exact: `dial` ends, exit 0, and the shell writes its output"
@@ -227,6 +267,12 @@ def main() -> int:
         sgot = body(dump(root_at, "/stall.out", d))
         check(sgot == stall, f"silent: the {STALL_BYTES} bytes sent before the silence are in /stall.out, right "
               f"({len(sgot)} bytes)")
+        check(reset_ok and WAS_RESET in reset_part and "exited (code 1)" in reset_part
+              and GIVE_UP not in reset_part,
+              "reset: `dial` says the connection was reset and exits 1")
+        rgot = body(dump(root_at, "/reset.out", d))
+        check(0 < len(rgot) <= RESET_BYTES and rgot == cutoff[:len(rgot)],
+              f"reset: /reset.out holds a start of the {RESET_BYTES} bytes sent, right ({len(rgot)} bytes)")
     check(faults == 0, f"no fault lines in QEMU's trace ({faults})")
     shutil.rmtree(work, ignore_errors=True)
     print(f"transcript: {os.path.relpath(TRANSCRIPT, ROOT)}")

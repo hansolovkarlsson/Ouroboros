@@ -4107,6 +4107,11 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
     /// Set once the peer's FIN has been received (so a drained read reports EOF
     /// / the connection can finish closing).
     peer_fin: bool,
+    /// Set when the connection ended short of its clean teardown
+    /// (`dialslots::cut`, through [`Wire::cut_short`]): a `Closed` slot with it
+    /// set reads `Reset` on `status`, so `dial` tells a cut-off transfer from a
+    /// whole one. Read on the `/net/tcp` table alone.
+    cut: bool,
     /// For a `Listening` slot (dial-in): the port it accepts inbound connections
     /// on (0 otherwise). `src_port` doubles as this too for an accepted conn -
     /// see `dial_accept`.
@@ -4296,6 +4301,13 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
     /// [`WINDOW_RESEND`] until the peer sends, [`WINDOW_RESENDS`] times at
     /// most: a peer with nothing to send would otherwise be sent one for as
     /// long as its client polls, every read being activity to the idle reap.
+    /// Mark the connection cut short unless both directions had ended
+    /// (`dialslots::cut`): called where it ends any way but its clean
+    /// teardown, before its state is set.
+    fn cut_short(&mut self) {
+        self.cut |= dialslots::cut(self.peer_fin, self.inflight > 0 || self.slen > 0);
+    }
+
     fn owes_window(&self) -> bool {
         self.shut.get() && self.resends_left.get() > 0 && !self.peer_fin && self.state == DialState::Established && self.window() > 0
     }
@@ -4325,6 +4337,7 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
         resends_left: Cell::new(0),
         wupd_deadline: 0,
         peer_fin: false,
+        cut: false,
         announce_port: 0,
         parent: DIAL_NO_PARENT,
         pending: false,
@@ -6877,6 +6890,7 @@ fn dial_file_op(
             };
             let Some(dst_mac) = next_hop(&ip).and_then(|hop| arp_resolve(mac, &hop, backlog)) else {
                 if let Some(c) = dials[n].as_mut() {
+                    c.cut_short();
                     c.state = DialState::Closed;
                 }
                 return (syscall_abi::NO_FS, 0); // unreachable
@@ -6942,7 +6956,8 @@ fn dial_file_op(
     }
 
     if leaf == b"status" && is_read {
-        let s = dials[n].as_ref().unwrap().state.status_line();
+        let c = dials[n].as_ref().unwrap();
+        let s = c.state.status(c.cut);
         let m = s.len().min(want).min(out.len());
         out[..m].copy_from_slice(&s[..m]);
         return (s.len() as u64, m);
@@ -7067,6 +7082,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                 DialState::Connecting => {
                     if c.retx_deadline == 0 || t >= c.retx_deadline {
                         if c.retries >= DIAL_SYN_TRIES {
+                            c.cut_short();
                             c.state = DialState::Closed;
                         } else if let Some(nn) = c.segment(mac, c.isn, 0, TCP_SYN, true, &[], &mut frame) {
                             let _ = send(&frame[..nn]);
@@ -7113,6 +7129,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         }
                     } else if c.inflight > 0 && t >= c.retx_deadline {
                         if c.retries >= DIAL_DATA_TRIES {
+                            c.cut_short();
                             c.state = DialState::Closed;
                         } else if let Some(nn) = c.segment(mac, c.snd_una, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..c.inflight], &mut frame) {
                             let _ = send(&frame[..nn]);
@@ -7142,6 +7159,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                 // final ACK arrives (or give up).
                 DialState::Accepting if t >= c.retx_deadline => {
                     if c.retries >= DIAL_SYN_TRIES {
+                        c.cut_short();
                         c.state = DialState::Closed;
                     } else if let Some(nn) = c.segment(mac, c.isn, c.rcv_nxt, TCP_SYN | TCP_ACK, true, &[], &mut frame) {
                         let _ = send(&frame[..nn]);
@@ -7165,6 +7183,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
             match dialslots::reap(&life, t, idle_ticks, when) {
                 dialslots::Verdict::Keep => false,
                 dialslots::Verdict::Close { release } => {
+                    c.cut_short();
                     c.state = DialState::Closing;
                     c.released |= release;
                     false
@@ -7215,6 +7234,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
         }
         c.last_activity = t;
         if s.flags & TCP_RST != 0 {
+            c.cut_short();
             c.state = DialState::Closed;
             return true;
         }

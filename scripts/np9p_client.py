@@ -250,9 +250,15 @@ def load_ed_reference():
 USER = b"root"
 
 # The public key this client expects the EXPORTER to sign its replies with -
-# i.e. the key for the host being dialled. Defaults to the dev node-a identity,
-# which is what every image stages as its own; `--peer=<label>` picks another,
-# including a wrong one, to prove the check bites.
+# i.e. the key for the host being dialled. `main()` finds it by the ADDRESS
+# dialled (`peer_by_address`), as netd's client does with
+# `clusterkeys::find_by_ip`: a board at 192.168.77.3 is node-b. Before
+# 2026-12-14 it was node-a unless `--peer=` said otherwise, so reading board B
+# without the flag failed as "reply was not verified", which reads like an
+# attack and was a missing flag. A loopback address is a QEMU hostfwd to the
+# one guest, whose image stages node-a. `--peer=<label>` overrides the lookup,
+# including with a wrong key, to prove the check bites. A module importing
+# this file and not calling `main()` gets node-a, as before.
 #
 # Held as a LABEL and derived on demand. Deriving it is a scalar multiplication
 # in pure Python, and loading the reference runs its RFC 8032 self-check first -
@@ -262,6 +268,48 @@ USER = b"root"
 PEER_LABEL = DEV_PEER_LABELS["node-a"]
 _PEER_KEY = None
 
+
+
+def peer_by_address(host):
+    """The dev node whose key a reply from `host` must carry: the one
+    `scripts/mkclusterkeys.py` places at its address, on QEMU's wire or the
+    boards'. Read from that script's own tables (DEV_PEERS, DEV_NETS), not a
+    copy, and parsed rather than imported, which would load and assert the
+    Ed25519 reference on every run. A loopback address is node-a (a QEMU
+    hostfwd). An address with no node, or with more than one, is refused:
+    guessing one is the trap this replaced."""
+    import ast
+    import os.path
+    try:
+        ip = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+    except OSError as exc:
+        sys.exit(f"{host}: cannot resolve ({exc})")
+    if ip.startswith("127."):
+        return "node-a"
+    here = os.path.dirname(os.path.abspath(__file__))
+    tree = ast.parse(open(os.path.join(here, "mkclusterkeys.py")).read())
+    at = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            continue
+        name = node.targets[0].id
+        if name == "DEV_PEERS":
+            for n, a, _, _ in ast.literal_eval(node.value):
+                at.setdefault(a, set()).add(n)
+        elif name == "DEV_NETS":
+            # The QEMU wire's table is built from DEV_PEERS; each other wire
+            # is a literal.
+            for v in node.value.values:
+                if isinstance(v, ast.Dict):
+                    for n, a in ast.literal_eval(v).items():
+                        at.setdefault(a, set()).add(n)
+    names = at.get(ip, set())
+    if len(names) != 1:
+        what = "no dev node" if not names else f"more than one dev node ({', '.join(sorted(names))})"
+        sys.exit(f"{host} ({ip}): {what} at this address in mkclusterkeys.py; "
+                 f"name the node whose key the reply must carry with --peer=<node>")
+    return names.pop()
 
 
 def peer_key():
@@ -2409,6 +2457,7 @@ def main():
     # `--peer-label=` below is the escape hatch for a deliberately-nobody key,
     # where saying so explicitly is the point.
     global PEER_LABEL
+    peer_given = False
     for i, a in enumerate(list(args)):
         if a.startswith("--peer="):
             want = a[len("--peer="):]
@@ -2417,11 +2466,13 @@ def main():
                          f"{', '.join(sorted(DEV_PEER_LABELS))}); "
                          f"use --peer-label=<seed> for a key no machine holds")
             PEER_LABEL = DEV_PEER_LABELS[want]
+            peer_given = True
             del args[i]
             break
     for i, a in enumerate(list(args)):
         if a.startswith("--peer-label="):
             PEER_LABEL = a[len("--peer-label="):]
+            peer_given = True
             del args[i]
             break
     # `--password=<pw>`: credential every request for `--user` (AUTHNP05), with
@@ -2473,6 +2524,8 @@ def main():
         print(__doc__)
         sys.exit(2)
     host, port, op = args[0], int(args[1]), args[2]
+    if not peer_given:
+        PEER_LABEL = DEV_PEER_LABELS[peer_by_address(host)]
 
     if op == "serve":
         # serve <host> <port> serve <announce_port> <extern_hostfwd_port> [response...]

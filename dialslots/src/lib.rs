@@ -122,6 +122,21 @@ impl State {
         }
     }
 
+    /// The line a `status` read answers for a slot `cut` short ([`cut`]):
+    /// `Reset` for a `Closed` one, so a client tells a connection that
+    /// ended from one that was cut off, and its own state's line otherwise.
+    /// Before, both read `Closed`, and `dial` ended a download a peer's RST
+    /// cut short with exit 0 and a short file (the review of Pi net step
+    /// 10b). A slot is only ever `Reset` once it is `Closed`: until then the
+    /// bytes it holds are still to be read.
+    pub fn status(self, cut: bool) -> &'static [u8] {
+        if cut && self == State::Closed {
+            b"Reset\n"
+        } else {
+            self.status_line()
+        }
+    }
+
     /// Whether a segment can belong to a slot in this state: one with a peer.
     /// A `Free` or `Idle` slot has no 4-tuple yet.
     pub fn has_peer(self) -> bool {
@@ -406,6 +421,17 @@ pub fn on_close(state: State) -> OnClose {
 /// review of #504).
 pub fn may_open(state: State) -> bool {
     state == State::Idle
+}
+
+/// Whether a connection that ends anywhere but its clean teardown was cut
+/// short: asked when the peer's RST arrives, when `netd` gives up on its
+/// handshake or on data the peer never acknowledged, and when the idle reap
+/// closes it under a live client. It was not when the peer had sent its FIN
+/// (`peer_fin`) and every byte the client wrote was acknowledged
+/// (`unacked` false): both directions had ended, and a RST after that, which
+/// many servers send in place of answering a FIN, loses nothing.
+pub fn cut(peer_fin: bool, unacked: bool) -> bool {
+    !peer_fin || unacked
 }
 
 /// Whether sequence number `a` is after `b`, modulo 2^32 (RFC 793's
@@ -933,6 +959,23 @@ mod tests {
             assert_eq!(line.last(), Some(&b'\n'));
             assert_eq!(&line[..line.len() - 1], format!("{s:?}").as_bytes());
         }
+    }
+
+    #[test]
+    fn a_cut_slot_reads_reset_once_closed_and_its_state_before() {
+        for s in State::ALL {
+            assert_eq!(s.status(false), s.status_line());
+            let want: &[u8] = if s == State::Closed { b"Reset\n" } else { s.status_line() };
+            assert_eq!(s.status(true), want, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn only_both_directions_ended_is_not_a_cut() {
+        assert!(!cut(true, false));
+        assert!(cut(true, true));
+        assert!(cut(false, false));
+        assert!(cut(false, true));
     }
 
     #[test]
