@@ -301,6 +301,13 @@ pub struct Life {
     /// reader's connection was freed with its unsent tail and nothing said
     /// (the first review of #530).
     pub persisting: bool,
+    /// Its connection was cut, not closed by the peer's FIN: its `status`
+    /// reads `Reset` ([`State::status`]), which its task has yet to learn.
+    /// Something left in it, like bytes unread: an empty slot is freed by
+    /// the idle reap, and a client asleep past the table's idle period
+    /// after a persist give-up found its slot gone and its `status` empty
+    /// (the first review of #530, check 4 of `make test-dial-persist`).
+    pub cut: bool,
 }
 
 /// What [`reap`] decides for a slot.
@@ -341,7 +348,8 @@ pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
 pub const HELD_IDLE_TICKS: u64 = 15_000;
 
 /// Whether a slot has nothing in it for its task: never connected or
-/// announced (`Idle`), or closed with nothing left to read. Held or not, the
+/// announced (`Idle`), or closed by its peer's FIN with nothing left to read
+/// (a cut one still has its `Reset` to tell, [`Life::cut`]). Held or not, the
 /// idle reap frees it: two sleeping programs that each cloned their share
 /// held the whole table until they exited (the second review of #509). Its
 /// task loses nothing, and since the owner its next `ctl`, `data` or
@@ -350,7 +358,7 @@ pub const HELD_IDLE_TICKS: u64 = 15_000;
 /// old handle reaches the new connection (`docs/ROADMAP.md`, a program's
 /// late `close`).
 pub fn empty(life: &Life) -> bool {
-    life.state == State::Idle || (life.state == State::Closed && life.drained)
+    life.state == State::Idle || (life.state == State::Closed && life.drained && !life.cut)
 }
 
 /// Whether a slot stays, starts closing, or is freed, by the rules in the
@@ -557,13 +565,14 @@ mod tests {
             last_activity: 0,
             held: false,
             persisting: false,
+            cut: false,
         }
     }
 
     /// Every combination of state and flag, at activity 0.
     fn every_life() -> impl Iterator<Item = Life> {
         State::ALL.into_iter().flat_map(|state| {
-            (0..64u8).map(move |bits| Life {
+            (0..128u8).map(move |bits| Life {
                 state,
                 released: bits & 1 != 0,
                 pending: bits & 2 != 0,
@@ -572,6 +581,7 @@ mod tests {
                 last_activity: 0,
                 held: bits & 16 != 0,
                 persisting: bits & 32 != 0,
+                cut: bits & 64 != 0,
             })
         })
     }
@@ -596,6 +606,31 @@ mod tests {
                 assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_cut_slot_its_task_holds_waits_for_its_task() {
+        // Idle past the table's period, closed and read: kept while held,
+        // so its `status` can still say Reset; freed once no task holds it,
+        // and by the long backstop in any case.
+        let l = Life {
+            state: State::Closed,
+            released: false,
+            pending: false,
+            drained: true,
+            parked: false,
+            last_activity: 0,
+            held: true,
+            persisting: false,
+            cut: true,
+        };
+        // Its `Reap::WhenReleased` table: a slot not released (a `Closed`
+        // slot is freed by `WhenClosed` once read, whatever it holds).
+        let when = Reap::WhenReleased;
+        assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep);
+        assert_eq!(reap(&Life { held: false, ..l }, LATE, IDLE, when), Verdict::Free);
+        assert_eq!(reap(&l, HELD_IDLE_TICKS + 1, IDLE, when), Verdict::Free);
+        assert_eq!(reap(&Life { cut: false, ..l }, LATE, IDLE, when), Verdict::Free);
     }
 
     #[test]
@@ -772,7 +807,7 @@ mod tests {
                 };
                 let want = match l.state {
                     State::Established => Verdict::Close { release: false },
-                    State::Closed if owed_nothing || l.drained => Verdict::Free,
+                    State::Closed if owed_nothing || (l.drained && !l.cut) => Verdict::Free,
                     State::Idle => Verdict::Free,
                     _ => Verdict::Keep,
                 };
@@ -823,7 +858,11 @@ mod tests {
                 };
                 assert_eq!(reap(&l, past, IDLE, when), want, "{l:?} {when:?}");
                 // Exactly at the period it is still inside it.
-                if !empty(&l) && l.state == State::Closed && !l.released && !(l.pending && l.drained) {
+                let owed_nothing = match when {
+                    Reap::WhenClosed => l.drained,
+                    Reap::WhenReleased => l.released || (l.pending && l.drained),
+                };
+                if !empty(&l) && l.state == State::Closed && !owed_nothing {
                     assert_eq!(reap(&l, HELD_IDLE_TICKS, IDLE, when), Verdict::Keep, "{l:?} {when:?} at");
                 }
             }
