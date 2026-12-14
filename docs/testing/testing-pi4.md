@@ -1868,7 +1868,11 @@ then 57; B at boots 1 to 4.
   `/HELLO.TXT` served, and the same signed with a key no board holds
   (`--sign=nobody`) refused (`AUTH FAILED`, exit 1); a `run` of `ls /`
   returned. The client expects `node-a`'s signature on a reply unless
-  `--peer=` names another, so B is read with `--peer=node-b`.
+  `--peer=` names another, so B is read with `--peer=node-b`. (Since
+  2026-12-14 it expects the node at the address it dials, from
+  `mkclusterkeys.py`'s tables, so `192.168.77.3` is `node-b` with no flag,
+  and a board at an address the tables do not hold needs `--peer=` to
+  say which node it is.)
 - *The refusal:* B's `authorized` moved aside from the Mac and replaced
   by a copy with `node-a` commented out; B power-cycled, boot 2, `3
   authorized peer(s)`. On A, `cat /mnt/b/HELLO.TXT` and `ls /mnt/b`:

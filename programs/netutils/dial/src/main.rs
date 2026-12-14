@@ -177,7 +177,7 @@ pub extern "C" fn _start() -> ! {
         fail_closed(b"dial: connect refused\r\n", target, base, n);
     }
 
-    // 3. poll status until Established (or Closed/error). Each read is a blocking
+    // 3. poll status until Established (or Closed, Reset, or an error). Each read is a blocking
     // IPC round trip, which gives netd's event loop passes to complete the
     // handshake - so this converges in a few polls, no explicit sleep needed.
     let mut established = false;
@@ -192,7 +192,7 @@ pub extern "C" fn _start() -> ! {
             established = true;
             break;
         }
-        if sbuf[..sn].starts_with(b"Closed") {
+        if sbuf[..sn].starts_with(b"Closed") || sbuf[..sn].starts_with(b"Reset") {
             fail_closed(b"dial: connection refused / closed\r\n", target, base, n);
         }
     }
@@ -230,13 +230,15 @@ pub extern "C" fn _start() -> ! {
     // for DIAL_SILENT_S is given up on, on the console and with exit 1, so a
     // silence is not taken for the end (Pi net step 10b: 200 empty polls,
     // well under a second, ended a 4 MiB download after 969 bytes, with exit
-    // 0). Not every short transfer is caught: a peer's reset, or netd giving
-    // up on the connection, reads `Closed` as a clean end does, and ends
-    // with exit 0 (ROADMAP.md). A slot that stops answering is lost, said
-    // at once, with exit 1.
+    // 0). A connection cut short, by the peer's reset or by netd giving up on
+    // it, reads `Reset` and not `Closed` (`dialslots::State::status`), and is
+    // given up on the same way: before, it read as a clean end, with exit 0
+    // and a short file (the review of Pi net step 10b). A slot that stops
+    // answering is lost, said at once, with exit 1.
     let mut last_data = ulib::get_ticks();
     let mut silent = false;
     let mut lost = false;
+    let mut reset = false;
     while let Some(data_path) = join(base, Some(n), b"data", &mut pbuf) {
         let mut dbuf = [0u8; 512];
         let Some(dn) = read_file(data_path, &mut dbuf) else {
@@ -258,11 +260,13 @@ pub extern "C" fn _start() -> ! {
             lost = true;
             break;
         };
-        if sbuf[..sn].starts_with(b"Closed") {
+        if sbuf[..sn].starts_with(b"Closed") || sbuf[..sn].starts_with(b"Reset") {
             // The peer's last bytes may have come with its FIN between the
             // empty `data` read above and this one: read `data` dry before
             // stopping. netd keeps the slot, and its buffer, until our
-            // `close` (the third review of #504).
+            // `close` (the third review of #504). A reset connection's
+            // bytes are read out too: what came is right, only short.
+            reset = sbuf[..sn].starts_with(b"Reset");
             drain(base, n, target, &mut pbuf);
             break;
         }
@@ -291,6 +295,11 @@ pub extern "C" fn _start() -> ! {
         exit(1);
     }
     close(base, n);
+    if reset {
+        con_write(b"dial: the connection was reset, not closed; what came is above, and may not be the whole of it\r\n");
+        ulib::end_of_stream(target);
+        exit(1);
+    }
     if silent {
         con_write(b"dial: nothing from the peer for 10 s and the connection still open; giving up (what came is above, and is not the whole of it)\r\n");
         ulib::end_of_stream(target);

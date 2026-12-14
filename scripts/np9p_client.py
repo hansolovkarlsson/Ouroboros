@@ -21,6 +21,12 @@ Usage:
     python3 scripts/np9p_client.py <host> <port> keyed-gate [data_path] [user]  # session-auth step 6: the export keys a session, and refuses every forgery by closing
     python3 scripts/np9p_client.py <host> <port> impersonate-gate <stage>  # user-keys step 0: an authorized peer claims users it has no credential for (ext2 image)
 
+The key a reply must carry is the dev node's at the address dialled, from
+scripts/mkclusterkeys.py's tables (loopback is node-a, QEMU's hostfwd; a
+two-VM rig's machine B, also on loopback, needs `--peer=node-b`). An
+address no dev node has, a board on a home network say, is refused until
+`--peer=<node>` names the node that is there.
+
 Every request is SIGNED with a per-machine Ed25519 key: the auth header is
 `[magic:8][nonce:16][name:32][pubkey:32][sig:64]` in front of the NP message,
 signed over `domain-tag || nonce || name || np`, where `name` is the user the
@@ -250,9 +256,18 @@ def load_ed_reference():
 USER = b"root"
 
 # The public key this client expects the EXPORTER to sign its replies with -
-# i.e. the key for the host being dialled. Defaults to the dev node-a identity,
-# which is what every image stages as its own; `--peer=<label>` picks another,
-# including a wrong one, to prove the check bites.
+# i.e. the key for the host being dialled. `main()` finds it by the ADDRESS
+# dialled (`peer_by_address`), as netd's client does with
+# `clusterkeys::find_by_ip`: a board at 192.168.77.3 is node-b. Before
+# 2026-12-14 it was node-a unless `--peer=` said otherwise, so reading board B
+# without the flag failed as "reply was not verified", which reads like an
+# attack and was a missing flag. A loopback address is a QEMU hostfwd, taken
+# as node-a, the one guest of every single-guest rig; a two-VM rig's machine B
+# is reached through loopback too and needs `--peer=node-b`. `--peer=<label>`
+# overrides the lookup, including with a wrong key, to prove the check bites.
+# The lookup is made when a signed reply is first checked (`peer_key()`), so
+# an op that checks none (`--legacy-mac`) never needs it. A module importing
+# this file and not calling `main()` gets node-a, as before.
 #
 # Held as a LABEL and derived on demand. Deriving it is a scalar multiplication
 # in pure Python, and loading the reference runs its RFC 8032 self-check first -
@@ -260,14 +275,62 @@ USER = b"root"
 # `np9p_client.py` with no arguments at all. It is only ever needed to verify a
 # SIGNED reply, so an unsigned run (and a usage error) now pays nothing.
 PEER_LABEL = DEV_PEER_LABELS["node-a"]
+# Set by `main()` with PEER_LABEL None when no flag names the peer: the host
+# whose node `peer_key()` looks up.
+DIAL_HOST = None
 _PEER_KEY = None
 
 
 
+def peer_by_address(host):
+    """The dev node whose key a reply from `host` must carry: the one
+    `scripts/mkclusterkeys.py` places at its address, on QEMU's wire or the
+    boards'. Read from that script's own tables (DEV_PEERS, DEV_NETS), not a
+    copy, and parsed rather than imported, which would load and assert the
+    Ed25519 reference on every run. A loopback address is node-a (a QEMU
+    hostfwd; a two-VM rig's B needs --peer). An address with no node, or
+    with more than one, is refused:
+    guessing one is the trap this replaced."""
+    import ast
+    import os.path
+    try:
+        ip = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+    except OSError as exc:
+        sys.exit(f"{host}: cannot resolve ({exc})")
+    if ip.startswith("127."):
+        return "node-a"
+    here = os.path.dirname(os.path.abspath(__file__))
+    tree = ast.parse(open(os.path.join(here, "mkclusterkeys.py")).read())
+    at = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)):
+            continue
+        name = node.targets[0].id
+        if name == "DEV_PEERS":
+            for n, a, _, _ in ast.literal_eval(node.value):
+                at.setdefault(a, set()).add(n)
+        elif name == "DEV_NETS":
+            # The QEMU wire's table is built from DEV_PEERS; each other wire
+            # is a literal.
+            for v in node.value.values:
+                if isinstance(v, ast.Dict):
+                    for n, a in ast.literal_eval(v).items():
+                        at.setdefault(a, set()).add(n)
+    names = at.get(ip, set())
+    if len(names) != 1:
+        what = "no dev node" if not names else f"more than one dev node ({', '.join(sorted(names))})"
+        sys.exit(f"{host} ({ip}): {what} at this address in mkclusterkeys.py; "
+                 f"name the node whose key the reply must carry with --peer=<node>")
+    return names.pop()
+
+
 def peer_key():
     """The expected exporter public key, derived once, on first use."""
-    global _PEER_KEY
+    global _PEER_KEY, PEER_LABEL
     if _PEER_KEY is None:
+        if PEER_LABEL is None:
+            PEER_LABEL = DEV_PEER_LABELS[peer_by_address(DIAL_HOST)]
         _PEER_KEY = load_ed_reference().public_key(dev_seed(PEER_LABEL))
     return _PEER_KEY
 
@@ -2248,8 +2311,8 @@ def do_dial(host, port, dst_ip, dst_port, request):
         s = data.split(b"\n")[0].decode("latin1", "replace")
         if s.startswith("Established"):
             print(f"[status] {s}"); break
-        if s.startswith("Closed"):
-            print("[status] Closed - refused/unreachable"); sys.exit(1)
+        if s.startswith("Closed") or s.startswith("Reset"):
+            print(f"[status] {s} - refused/unreachable"); sys.exit(1)
         time.sleep(0.1)
     else:
         print("connect timed out"); sys.exit(1)
@@ -2258,6 +2321,7 @@ def do_dial(host, port, dst_ip, dst_port, request):
     print("[response]")
     got = b""
     empties = 0
+    reset = False
     for _ in range(400):
         st, data = np_readfile(host, port, f"{base}/{n}/data", want=512)
         if st >= ERR_BAND_FLOOR:
@@ -2266,7 +2330,11 @@ def do_dial(host, port, dst_ip, dst_port, request):
             got += data; empties = 0
             continue
         st, sdata = np_readfile(host, port, f"{base}/{n}/status", want=16)
-        if sdata.split(b"\n")[0].startswith(b"Closed"):
+        line = sdata.split(b"\n")[0]
+        if line.startswith(b"Closed") or line.startswith(b"Reset"):
+            # `Reset`: the connection was cut short (the peer's RST, or netd
+            # giving up), so what came is not the whole of it.
+            reset = line.startswith(b"Reset")
             break
         empties += 1
         if empties > 40:
@@ -2275,6 +2343,9 @@ def do_dial(host, port, dst_ip, dst_port, request):
     np_writefile(host, port, f"{base}/{n}/ctl", b"close")
     sys.stdout.buffer.write(got)
     sys.stdout.flush()
+    if reset:
+        print(f"\n[reset] {len(got)} bytes received before the connection was reset; not the whole response")
+        sys.exit(1)
     print(f"\n[done] {len(got)} bytes received")
 
 
@@ -2408,7 +2479,8 @@ def main():
     # `check_dev_peer_labels` was added to prevent, reachable through a typo.
     # `--peer-label=` below is the escape hatch for a deliberately-nobody key,
     # where saying so explicitly is the point.
-    global PEER_LABEL
+    global PEER_LABEL, DIAL_HOST
+    peer_given = False
     for i, a in enumerate(list(args)):
         if a.startswith("--peer="):
             want = a[len("--peer="):]
@@ -2417,11 +2489,13 @@ def main():
                          f"{', '.join(sorted(DEV_PEER_LABELS))}); "
                          f"use --peer-label=<seed> for a key no machine holds")
             PEER_LABEL = DEV_PEER_LABELS[want]
+            peer_given = True
             del args[i]
             break
     for i, a in enumerate(list(args)):
         if a.startswith("--peer-label="):
             PEER_LABEL = a[len("--peer-label="):]
+            peer_given = True
             del args[i]
             break
     # `--password=<pw>`: credential every request for `--user` (AUTHNP05), with
@@ -2473,6 +2547,8 @@ def main():
         print(__doc__)
         sys.exit(2)
     host, port, op = args[0], int(args[1]), args[2]
+    if not peer_given:
+        PEER_LABEL, DIAL_HOST = None, host
 
     if op == "serve":
         # serve <host> <port> serve <announce_port> <extern_hostfwd_port> [response...]

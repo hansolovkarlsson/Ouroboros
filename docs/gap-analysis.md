@@ -128,6 +128,10 @@ permission enforcement as missing.
 | Dial-out / dial-in over another node's NIC | ✅ | `/net/tcp` connection files (`dial`/`serve`), a Plan 9 resource-sharing capability most Unixes lack. |
 | Sockets as file descriptors (BSD `socket`/`bind`/`connect`) | ✗ | The interface is netd's IPC protocol + path-based `/net/tcp`, closer to Plan 9 than to BSD sockets. A POSIX socket layer would be a libc/`netd` addition. |
 | IPv6 | ✗ | IPv4 only. |
+| An address by DHCP | ✗ | Each machine's address is fixed: by `/etc/net` (the boards) or by its MAC (QEMU). `ROADMAP.md`'s networking list, N1. |
+| Names on the LAN (hostname, `/etc/hosts`, mDNS) | ✗ | `resolve` asks DNS alone. N2 there. |
+| WiFi | ✗ | The Pi 4's CYW43455 on SDIO is undriven, and its firmware is a binary blob, a decision before code. N7 there. |
+| TLS | ✗ | No `https`. N9 there. |
 | Real-hardware NIC (Parallels, Raspberry Pi) | ◐ | **The Pi 4's on-board GENET since 2026-12** (`genet` crate and `kernel/src/genetnic.rs`, the Pi net arc): two boards on one switch ran the two-node cluster (2026-12-08) and fetched a file from a Mac whole (2026-12-12). Parallels' virtio-net is **PCI** and the kernel has virtio-**mmio** only, so a virtio-pci transport is still the gating sub-project there. |
 
 ## 8. Devices, drivers & DMA
