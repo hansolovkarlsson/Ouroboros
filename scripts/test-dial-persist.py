@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""The `/net/tcp` sender against a reader that shuts its window: the persist
+timer's rig (step 1 of docs/roadmap/roadmap-persist-timer.md).
+
+    python3 scripts/test-dial-persist.py   (or `make test-dial-persist`)
+
+`netd`'s `/net/tcp` sender does not read its peer's window: it sends
+whenever nothing is in flight, counts a shut window as loss, and after
+`DIAL_DATA_TRIES` cuts the connection with nothing sent to the peer
+(ROADMAP.md, the persist timer's bullet). No rig reached it: SLIRP never
+holds a window shut for long and never loses an update. This one is the
+reader itself.
+
+One boot of the FAT32 image, its NIC on a QEMU socket netdev whose far end
+is this script, at 10.0.2.2, as in `test-net-dial.py`, whose frame helpers
+it takes. The guest runs `dialprobe pour <port> 65536`, a listener that
+writes 65536 bytes of a pattern to the one connection it accepts; this
+script connects and is the reader, and decides every window the guest
+sees. Three runs:
+
+  A  (checks 1 to 3) a reader that pauses and comes back.
+     1. **The window is honoured.** Advertised 100, no data segment from
+        the guest is longer than 100.
+     2. **A zero window is held, not given up.** Advertised 0 for
+        ZERO_HOLD_S, every probe answered with 0: the guest probes (a
+        segment with no data; the first within FIRST_PROBE_S, none more
+        than MAX_GAP_S after the last), sends no data into the window, no
+        RST, and `pour` is still writing.
+     3. **A lost update is recovered by a probe.** The window is opened
+        only in the answer to a probe, as if the reader's own update had
+        been lost: data must follow within RESUME_S, all 65536 bytes must
+        arrive in order, byte for byte, with the guest's FIN, and `pour`
+        must say `poured 65536 closed`.
+  B  (check 4) a reader that dies. After the window is shut this script
+     sends nothing at all. The guest must give up within DEAD_WAIT_S,
+     after at least DEAD_PROBES unanswered probes (D3), with a RST (D4),
+     and `pour` must read `Reset`.
+  C  (check 5) a reader that never reads. Every probe answered with 0: the
+     guest must give up at the cap, `dialslots::HELD_IDLE_TICKS` (D2, five
+     minutes), no sooner than CAP_S less CAP_EARLY_S and no later than
+     CAP_S plus CAP_LATE_S, with a RST, and `pour` must read `Reset`.
+     About six minutes: it runs last.
+  6. No server called wedged or restarted, the guest alive, no fault line.
+
+The schedule's numbers (D3: 1 s, doubling to 30 s, six unanswered) are
+`netd`'s ticks, which run behind the wall clock on a loaded host, so the
+wall-clock bounds here are loose upward and tight only downward.
+
+**On `main` before step 2 this rig must fail checks 1 to 3** for the
+stated reasons (a 512-byte segment into a window of 100; data sent again
+into the zero window and the connection given up in about 2 s; the bytes
+short), and checks 4 and 5 fail too, on the missing RST. That run is the
+control that comes first, recorded in make-targets.md.
+
+A firmware stall is INCONCLUSIVE (drive_qemu.boot_stalled). The transcript
+is build/dial-persist.txt. About ten minutes. Run it whenever `netd`'s
+`/net/tcp` sender changes: `pump_dials`, `dial_on_segment`'s ACK arm,
+`Wire`'s window, probe or give-ups, `dialslots`'s persist schedule, or
+`dialprobe pour`.
+"""
+import importlib.util
+import os
+import re
+import socket
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, file))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The socket netdev's far end, its ARP answers and the frame helpers, from
+# test-net-dial (which takes its own from test-echo-reply), not copied.
+net_dial = load("net_dial", "test-net-dial.py")
+drive_qemu = net_dial.drive_qemu
+Wire, arp = net_dial.Wire, net_dial.arp
+segment, tcp_of = net_dial.segment, net_dial.tcp_of
+PEER_MAC, PEER_IP = net_dial.PEER_MAC, net_dial.PEER_IP
+SYN, ACK, FIN, PSH, RST = net_dial.SYN, net_dial.ACK, net_dial.FIN, net_dial.PSH, net_dial.RST
+
+RIG = "test-dial-persist"
+IMAGE = os.path.join(ROOT, "build", "esp.img")
+TRANSCRIPT = os.path.join(ROOT, "build", "dial-persist.txt")
+PORT = 5673
+PEER_ISN = 0x30000000
+POUR = 65536
+SMALL_WINDOW = 100
+OPEN_WINDOW = 4096
+ZERO_HOLD_S = 60
+FIRST_PROBE_S = 5
+MAX_GAP_S = 45
+RESUME_S = 10
+DEAD_PROBES = 6
+DEAD_WAIT_S = 240
+TAKE_FIRST = 1024
+
+
+def source_const(path, name):
+    with open(os.path.join(ROOT, path)) as fh:
+        m = re.search(rf"pub const {name}: u64 = ([\d_]+);", fh.read())
+    return int(m.group(1).replace("_", ""))
+
+
+# D2's cap, read off the source rather than restated.
+CAP_S = source_const("dialslots/src/lib.rs", "HELD_IDLE_TICKS") * source_const("syscall-abi/src/lib.rs", "TICK_MS") / 1000
+CAP_EARLY_S = 5
+CAP_LATE_S = 240
+
+
+def pattern(n):
+    return bytes(i % 251 for i in range(n))
+
+
+class Reader:
+    """One connection to the guest's `pour`, this script its reader."""
+
+    def __init__(self, wire, gmac, gip, port, cport):
+        self.wire, self.gmac, self.gip, self.port, self.cport = wire, gmac, gip, port, cport
+        self.rcv_nxt = None
+        self.got = bytearray()
+        self.fin = False
+
+    def mine(self, f):
+        t = tcp_of(f)
+        return t is not None and t[1] == self.port and t[2] == self.cport
+
+    def send(self, flags, window):
+        self.wire.send(segment(self.gmac, self.gip, self.cport, self.port, PEER_ISN + 1,
+                               self.rcv_nxt, flags, b"", window))
+
+    def ack(self, window):
+        self.send(ACK, window)
+
+    def connect(self, window):
+        self.wire.send(segment(self.gmac, self.gip, self.cport, self.port, PEER_ISN, 0, SYN, b"", window))
+        sa = self.wire.wait(lambda f: self.mine(f) and tcp_of(f)[5] & (SYN | ACK) == SYN | ACK, 10)
+        if sa is None:
+            return False
+        self.rcv_nxt = (tcp_of(sa)[3] + 1) & 0xFFFFFFFF
+        self.ack(window)
+        return True
+
+    def next(self, timeout):
+        """The guest's next segment on this connection, as tcp_of gives it."""
+        f = self.wire.wait(self.mine, max(0.01, timeout))
+        return tcp_of(f) if f is not None else None
+
+    def take(self, t):
+        """Keep an in-order segment's bytes and its FIN; True if it moved."""
+        seq, flags, data = t[3], t[5], t[6]
+        if seq != self.rcv_nxt:
+            return False
+        self.got += data
+        self.rcv_nxt = (self.rcv_nxt + len(data)) & 0xFFFFFFFF
+        if flags & FIN:
+            self.rcv_nxt = (self.rcv_nxt + 1) & 0xFFFFFFFF
+            self.fin = True
+        return bool(data) or bool(flags & FIN)
+
+
+def is_probe(t):
+    return not t[6] and not t[5] & (SYN | FIN | RST)
+
+
+def main():
+    checks = []
+
+    def check(ok, what):
+        checks.append((ok, what))
+        print(f"[{'PASS' if ok else 'FAIL'}] {what}", flush=True)
+
+    lst = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        lst.bind(("127.0.0.1", PORT))
+    except OSError as err:
+        print(f"[FAIL] the rig's port 127.0.0.1:{PORT} is free ({err})", flush=True)
+        return drive_qemu.verdict(RIG, 1, 0)
+    lst.listen(1)
+    lst.settimeout(30)
+    g = drive_qemu.Guest(IMAGE, extra_args=(
+        "-netdev", f"socket,id=net0,connect=127.0.0.1:{PORT}",
+        "-device", "virtio-net-device,netdev=net0",
+    ), label="[dial-persist] ")
+    booted = False
+    out, faults = "", 0
+    try:
+        conn, _ = lst.accept()
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        wire = Wire(conn)
+        deadline = time.time() + 120
+        while time.time() < deadline and not all(x in g.transcript() for x in ["netd: network server ready", "login:"]):
+            time.sleep(0.2)
+        text = g.transcript()
+        m = re.search(r"netd: address (\d+)\.(\d+)\.(\d+)\.(\d+)/", text)
+        booted = "netd: network server ready" in text and "login:" in text and m is not None
+        if booted:
+            check(True, "the boot reaches netd and a login")
+            gip = bytes(int(x) for x in m.groups())
+            mark = len(g.transcript())
+            wire.drain()
+            wire.send(arp(1, PEER_MAC, PEER_IP, b"\0" * 6, gip, b"\xff" * 6))
+            a = wire.wait(lambda f: f[12:14] == b"\x08\x06" and f[20:22] == b"\x00\x02" and f[28:32] == gip, 3.0)
+            gmac = a[22:28] if a else b"\xff" * 6
+            up = a is not None and g.run([("login:", "root"), ("assword", "root"), ("# ", "mount -n /net"),
+                                          ("net mounted at /net", "")])
+            up = up and g.wait_for("# ", timeout=20)
+            check(up, "netd answers ARP, root logs in and `mount -n /net` binds /net")
+
+            def start(port, cport, window):
+                """`dialprobe pour` on `port`, and this script connected to it."""
+                g.type_line(f"dialprobe pour {port} {POUR}")
+                if not g.wait_for(r"dialprobe: listening \d", timeout=20):
+                    return None
+                wire.drain()
+                r = Reader(wire, gmac, gip, port, cport)
+                return r if r.connect(window) else None
+
+            def poured(since, timeout):
+                """`pour`'s last line after transcript offset `since`, waited for."""
+                end = time.monotonic() + timeout
+                while time.monotonic() < end:
+                    hit = re.search(r"dialprobe: poured (\d+) (closed|stopped [^\r\n]*)", g.transcript()[since:])
+                    if hit:
+                        return hit.group(0)
+                    time.sleep(0.2)
+                return None
+
+            def fill_first(r, window):
+                """Read TAKE_FIRST bytes at `window`, ACKing each segment."""
+                end = time.monotonic() + 30
+                while len(r.got) < TAKE_FIRST and time.monotonic() < end:
+                    t = r.next(end - time.monotonic())
+                    if t is None:
+                        break
+                    r.take(t)
+                    r.ack(window)
+                return len(r.got) >= TAKE_FIRST
+
+            def shut_and_watch(r, answer, wait_s, since):
+                """Shut the window, then watch for `wait_s`: each probe
+                answered with 0 when `answer`, else nothing sent. Returns
+                (probe times, data segments into the window, RST time),
+                times from the shut. Stops at a RST, or once `pour` has
+                stopped and five quiet seconds passed with no RST."""
+                r.ack(0)
+                t0 = time.monotonic()
+                probes, into, rst, stopped_at = [], 0, None, None
+                while time.monotonic() - t0 < wait_s:
+                    if stopped_at is None and re.search(r"dialprobe: poured \d+ stopped", g.transcript()[since:]):
+                        stopped_at = time.monotonic()
+                    if stopped_at is not None and time.monotonic() - stopped_at > 5:
+                        break
+                    t = r.next(1.0)
+                    if t is None:
+                        continue
+                    now = time.monotonic() - t0
+                    if t[5] & RST:
+                        rst = now
+                        break
+                    if t[6]:
+                        into += 1
+                    elif is_probe(t):
+                        probes.append(now)
+                    if answer:
+                        r.ack(0)
+                return probes, into, rst
+
+            # Run A: a reader that pauses and comes back (checks 1 to 3).
+            since = len(g.transcript())
+            r = start(9400, 44100, SMALL_WINDOW)
+            if r is None:
+                check(False, "run A: `dialprobe pour 9400` listens and this script connects")
+            else:
+                over, end = [], time.monotonic() + 30
+                while len(r.got) < TAKE_FIRST and time.monotonic() < end:
+                    t = r.next(end - time.monotonic())
+                    if t is None:
+                        break
+                    if len(t[6]) > SMALL_WINDOW:
+                        over.append(len(t[6]))
+                    r.take(t)
+                    r.ack(SMALL_WINDOW)
+                check(not over and len(r.got) >= TAKE_FIRST,
+                      f"1. advertised a window of {SMALL_WINDOW}, the guest sends no segment longer"
+                      + (f" (segments of {sorted(set(over))} bytes)" if over else "")
+                      + ("" if len(r.got) >= TAKE_FIRST else f" ({len(r.got)} bytes in 30 s)"))
+                probes, into, rst = shut_and_watch(r, True, ZERO_HOLD_S, since)
+                gaps = [b - a for a, b in zip(probes, probes[1:])]
+                still = poured(since, 0) is None
+                held = (rst is None and into == 0 and still and len(probes) >= 3
+                        and probes[0] <= FIRST_PROBE_S and max(gaps, default=0) <= MAX_GAP_S)
+                check(held, f"2. a zero window held {ZERO_HOLD_S} s: the guest probes, sends no data into it, "
+                      f"no RST, and `pour` still writes ({len(probes)} probes at "
+                      f"{', '.join(f'{p:.1f}' for p in probes[:8])} s, {into} data segments into the window"
+                      + (f", RST at {rst:.1f} s" if rst is not None else "")
+                      + ("" if still else ", `pour` has stopped") + ")")
+                # Opened only in the answer to a probe: the reader's own
+                # update lost.
+                opened = None
+                end = time.monotonic() + MAX_GAP_S + 15
+                while opened is None and time.monotonic() < end:
+                    t = r.next(end - time.monotonic())
+                    if t is None or t[5] & RST:
+                        break
+                    if is_probe(t):
+                        r.ack(OPEN_WINDOW)
+                        opened = time.monotonic()
+                    else:
+                        r.ack(0)
+                resumed = None
+                if opened is not None:
+                    end = time.monotonic() + 180
+                    while not r.fin and time.monotonic() < end:
+                        t = r.next(end - time.monotonic())
+                        if t is None or t[5] & RST:
+                            break
+                        if r.take(t) and resumed is None and t[6]:
+                            resumed = time.monotonic() - opened
+                        r.ack(OPEN_WINDOW)
+                    if r.fin:
+                        r.send(FIN | ACK, OPEN_WINDOW)
+                last = poured(since, 20)
+                whole = bytes(r.got) == pattern(POUR)
+                check(opened is not None and resumed is not None and resumed <= RESUME_S and whole and r.fin
+                      and last == f"dialprobe: poured {POUR} closed",
+                      f"3. opened only in a probe's answer, the guest resumes and all {POUR} bytes arrive in order with its FIN "
+                      f"({'no probe to answer' if opened is None else 'no data after it' if resumed is None else f'data {resumed:.1f} s after'}, "
+                      f"{len(r.got)} bytes, {'right' if whole else 'a right start, short' if bytes(r.got) == pattern(len(r.got)) else 'not the pattern'}, "
+                      f"{'FIN' if r.fin else 'no FIN'}, pour said {last!r})")
+            g.wait_for("# ", timeout=30)
+
+            # Run B: a reader that dies once the window is shut (check 4).
+            since = len(g.transcript())
+            r = start(9401, 44101, 2048)
+            if r is None or not fill_first(r, 2048):
+                check(False, "run B: `dialprobe pour 9401` listens, this script connects and reads its first bytes")
+            else:
+                probes, into, rst = shut_and_watch(r, False, DEAD_WAIT_S, since)
+                last = poured(since, 30)
+                check(rst is not None and len(probes) >= DEAD_PROBES and into == 0
+                      and last is not None and last.endswith("stopped Reset"),
+                      f"4. a reader that answers nothing is given up on after {DEAD_PROBES} probes, with a RST, "
+                      f"and `pour` reads Reset ({len(probes)} probes, {into} data segments into the window, "
+                      + (f"RST at {rst:.1f} s" if rst is not None else "no RST") + f", pour said {last!r})")
+            g.wait_for("# ", timeout=30)
+
+            # Run C: a reader that answers every probe with 0 (check 5).
+            since = len(g.transcript())
+            r = start(9402, 44102, 2048)
+            if r is None or not fill_first(r, 2048):
+                check(False, "run C: `dialprobe pour 9402` listens, this script connects and reads its first bytes")
+            else:
+                probes, into, rst = shut_and_watch(r, True, CAP_S + CAP_LATE_S, since)
+                last = poured(since, 30)
+                check(rst is not None and CAP_S - CAP_EARLY_S <= rst <= CAP_S + CAP_LATE_S and into == 0
+                      and last is not None and last.endswith("stopped Reset"),
+                      f"5. a window held at 0 is given up on at the cap, {CAP_S:.0f} s, with a RST, and `pour` reads Reset "
+                      f"({len(probes)} probes, {into} data segments into the window, "
+                      + (f"RST at {rst:.1f} s" if rst is not None else "no RST") + f", pour said {last!r})")
+            g.wait_for("# ", timeout=30)
+
+            during = g.transcript()[mark:]
+            wedged, restarted = during.count("wedged"), during.count("restarted")
+            check(wedged == 0 and restarted == 0 and g.proc.poll() is None,
+                  f"6. no server called wedged or restarted, the guest alive ({wedged} wedged, {restarted} restarted)")
+        out = g.transcript()
+        faults = g.aborts()
+        with open(TRANSCRIPT, "w") as fh:
+            fh.write(out)
+    except socket.timeout:
+        out, faults = g.transcript(), g.aborts()
+        print("[dial-persist] QEMU never connected to the socket netdev", flush=True)
+    finally:
+        g.stop()
+        lst.close()
+    if drive_qemu.boot_stalled(RIG, "boot", out, faults):
+        return drive_qemu.verdict(RIG, 0, 1)
+    if not booted:
+        check(False, "the boot reaches netd and a login")
+    check(faults == 0, f"no fault lines in QEMU's trace ({faults})")
+    return drive_qemu.verdict(RIG, sum(1 for ok, _ in checks if not ok), 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

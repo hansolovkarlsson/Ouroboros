@@ -7,7 +7,9 @@ is the plan for `ROADMAP.md`'s "No zero-window persist timer" bullet (under
 it concerns the `/net/tcp` sender. Six decisions for Hans are at the end,
 each with a recommendation.*
 
-**Status: planned, not started.** Nothing below has been run.
+**Status: step 1 done, 2026-12-14.** Hans settled D1 to D6 as
+recommended the same day ("Agree. Commence"). The rig fails on `main` as
+predicted (step 1 below); step 2 is next.
 
 ## Why
 
@@ -89,9 +91,17 @@ The decisions below change the details. As recommended:
 Each step has a check that can fail; a step is done when its check passes
 and a control showed the check fail without it.
 
-**Step 0. The decisions.** Hans settles D1 to D6 below.
+**Step 0. The decisions. Done 2026-12-14:** D1 to D6 as recommended.
 
-**Step 1. The rig, failing on `main`.** A new probe mode and a new target.
+**Step 1. The rig, failing on `main`. Done 2026-12-14.** On `main`'s
+`netd`, checks 1 to 5 failed, each for its stated reason: 256-byte
+segments (`pour` writes 256 at a time, and the sender sends each write as
+it comes) into a window of 100; no probe and nine data segments into the
+zero window, the first and `DIAL_DATA_TRIES`' eight, the connection cut at
+about 2 s and `pour` saying `poured 1536 stopped Reset`; nothing to resume;
+no RST in runs B and C. Check 6 and the fault check passed. Checks 4 and
+5 fail on `main` for the RST alone, so they are evidence for D4 and guards
+for the bounds. A new probe mode and a new target.
 
 - `dialprobe pour <port> <bytes>`: clone, `announce <port>`, take one
   connection from `listen`, write `<bytes>` of a known pattern to its

@@ -208,10 +208,11 @@ WINDOW_WAIT_S = 8
 WINDOW_END = b"window-end\n"
 
 
-def segment(guest_mac, guest_ip, sport, dport, seq, ack, flags, data=b""):
-    """A TCP segment from PEER_IP:sport to the guest carrying `data`, its
-    checksum over the pseudo-header computed here."""
-    tcp = struct.pack(">HHIIBBHHH", sport, dport, seq, ack, 5 << 4, flags, 8192, 0, 0) + data
+def segment(guest_mac, guest_ip, sport, dport, seq, ack, flags, data=b"", window=8192):
+    """A TCP segment from PEER_IP:sport to the guest carrying `data` and
+    advertising `window`, its checksum over the pseudo-header computed here.
+    `test-dial-persist.py` takes it from here with its own windows."""
+    tcp = struct.pack(">HHIIBBHHH", sport, dport, seq, ack, 5 << 4, flags, window, 0, 0) + data
     pseudo = PEER_IP + guest_ip + struct.pack(">BBH", 0, 6, len(tcp))
     tcp = tcp[:16] + struct.pack(">H", csum(pseudo + tcp)) + tcp[18:]
     ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 0, 0, 64, 6, 0, PEER_IP, guest_ip)
