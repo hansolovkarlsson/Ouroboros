@@ -62,14 +62,16 @@
 //! until the idle reap, a dead listener's for the boot.
 
 //!
-//! `dialprobe pour <port> <bytes>`: a `/net/tcp` sender for `make
+//! `dialprobe pour <port> <bytes> [nap_ms]`: a `/net/tcp` sender for `make
 //! test-dial-persist` (the persist timer's plan, step 1,
 //! `docs/roadmap/roadmap-persist-timer.md`). Clone, `announce <port>`, print
 //! `dialprobe: listening N`, wait up to two minutes for one connection from
 //! `listen`, and write `<bytes>` of a known pattern to its `data` (byte `i`
 //! is `i % 251`, so an offset is told by its value), 256 at a time: a write
 //! takes what fits in `netd`'s send buffer and says how much, so a full one
-//! is written again a tick later. All written, it `close`s (`netd` sends what
+//! is written again a tick later, or `nap_ms` later when given: a client
+//! that leaves its slot alone past the idle reap while it waits (the first
+//! review of #530). All written, it `close`s (`netd` sends what
 //! is left and then its FIN) and prints `dialprobe: poured <n> closed`, exit
 //! 0; a write refused, it prints `dialprobe: poured <n> stopped <status>`,
 //! the connection's `status` line then, closes and exits 1.
@@ -244,10 +246,11 @@ fn pattern(i: u64) -> u8 {
 fn pour() -> ! {
     let mut port = [0u8; 8];
     let Some(pl) = arg(2, &mut port) else {
-        con_write(b"dialprobe: usage: dialprobe pour <port> <bytes>\r\n");
+        con_write(b"dialprobe: usage: dialprobe pour <port> <bytes> [nap_ms]\r\n");
         exit(1);
     };
     let total = arg_num(3);
+    let nap_ms = if argc() > 4 { arg_num(4) } else { 0 };
     let Some(n) = clone() else {
         con_write(b"dialprobe: listening -\r\n");
         exit(1);
@@ -297,8 +300,10 @@ fn pour() -> ! {
         }
         sent += r.min(k as u64);
         if r == 0 {
-            // The send buffer is full: wait a tick for netd to send some.
-            ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + syscall_abi::TICK_MS * 1000);
+            // The send buffer is full: wait a tick for netd to send some, or
+            // the nap asked for.
+            let nap_us = if nap_ms > 0 { nap_ms * 1000 } else { syscall_abi::TICK_MS * 1000 };
+            ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + nap_us);
         }
     }
     let mut out = [0u8; 80];
@@ -596,7 +601,7 @@ fn other() -> ! {
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share | dialprobe pour <port> <bytes>  (a probe for make test-net-dial and test-dial-persist)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share | dialprobe pour <port> <bytes> [nap_ms]  (a probe for make test-net-dial and test-dial-persist)\r\n");
     let mut mode = [0u8; 8];
     let ml = arg(1, &mut mode).unwrap_or(0);
     if argc() == 4 && &mode[..ml] == b"accept" {
@@ -611,7 +616,7 @@ pub extern "C" fn _start() -> ! {
     if argc() == 2 && &mode[..ml] == b"share" {
         share();
     }
-    if argc() == 4 && &mode[..ml] == b"pour" {
+    if (argc() == 4 || argc() == 5) && &mode[..ml] == b"pour" {
         pour();
     }
     let mut target = [0u8; 32];

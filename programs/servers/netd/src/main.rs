@@ -4314,20 +4314,26 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
     }
 
     /// Whether the connection is waiting on its peer's window with bytes to
-    /// send: a `/net/tcp` connection (`F`, D1), open, nothing in flight, the
-    /// window 0. Its persist timer then probes, and netd's loop keeps its
-    /// timer running for it, since a silent peer sends nothing to wake it.
+    /// send or in flight: a `/net/tcp` connection (`F`, D1), open, the window
+    /// 0. Its persist timer then probes, the idle reap leaves it to the
+    /// timer's bounds (`dialslots::Life::persisting`), and netd's loop keeps
+    /// its timer running for it, since a silent peer sends nothing to wake it.
     fn persisting(&self) -> bool {
-        F && matches!(self.state, DialState::Established | DialState::Closing) && self.inflight == 0 && self.slen > 0 && self.snd_wnd == 0
+        F && matches!(self.state, DialState::Established | DialState::Closing) && self.slen > 0 && self.snd_wnd == 0
     }
 
     /// Give the connection up: a RST to the peer on a `/net/tcp` connection
     /// (D4: before, every give-up was silent and the far reader waited out
     /// its own silence bound), then cut and `Closed`. For the give-ups of a
-    /// connection both ends have opened; the others send nothing.
+    /// connection both ends have opened; the others send nothing. At
+    /// `snd_una`, the next byte the peer expects as far as it has said: a
+    /// stack that follows RFC 5961 takes a RST at exactly that and only
+    /// challenges one elsewhere, and at `snd_nxt`, past bytes in flight or a
+    /// FIN, the peer would have kept the connection (the first review of
+    /// #530).
     fn give_up(&mut self, mac: &[u8; 6], frame: &mut [u8]) {
         if F {
-            if let Some(nn) = self.segment(mac, self.snd_nxt, self.rcv_nxt, TCP_RST | TCP_ACK, false, &[], frame) {
+            if let Some(nn) = self.segment(mac, self.snd_una, self.rcv_nxt, TCP_RST | TCP_ACK, false, &[], frame) {
                 let _ = send(&frame[..nn]);
             }
         }
@@ -7178,7 +7184,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                                 pk.since = t.max(1);
                             }
                         }
-                    } else if c.inflight > 0 && t >= c.retx_deadline {
+                    } else if c.inflight > 0 && t >= c.retx_deadline && room > 0 {
                         if c.retries >= DIAL_DATA_TRIES {
                             c.give_up(mac, &mut frame);
                         } else if let Some(nn) = c.segment(mac, c.snd_una, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..c.inflight], &mut frame) {
@@ -7247,6 +7253,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                 parked: c.parked.is_some(),
                 last_activity: c.last_activity,
                 held: dialslots::held(c.owner, c.pending, tasks),
+                persisting: c.persisting(),
             };
             match dialslots::reap(&life, t, idle_ticks, when) {
                 dialslots::Verdict::Keep => false,
@@ -7368,25 +7375,26 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                 // The peer's window, from any ACK neither old nor past what
                 // was sent: a window update acknowledges nothing new, so it is
                 // not only the ACK above that carries one. Shut with bytes in
-                // flight, which the peer refused (a full receiver ACKs the old
-                // sequence number with 0), they are taken back into the send
-                // buffer, where they still are, unsent: retransmitted into the
-                // shut window, each was a try against DIAL_DATA_TRIES, and
-                // eight cut the connection about 2 s into a reader's pause.
+                // flight (a full receiver ACKs the old sequence number with 0
+                // and keeps none of them), they stay in flight and are not
+                // retransmitted into the shut window, where each was a try
+                // against DIAL_DATA_TRIES and eight cut the connection about
+                // 2 s into a reader's pause: the persist timer probes instead
+                // (`Wire::persisting`), and the retransmit timer starts again
+                // from nothing when the window opens. Not taken back into the
+                // send buffer: moving `snd_nxt` back let a later ACK of those
+                // bytes pass it (the first review of #530).
                 if F && s.flags & TCP_ACK != 0 && !seq_gt(c.snd_una, s.ack) && !seq_gt(s.ack, c.snd_nxt) {
                     c.snd_wnd = s.window;
                     // An answer to the persist timer's probes, and the end of
                     // the timer once the window is open.
                     if c.snd_wnd > 0 {
-                        c.persist = None;
+                        if c.persist.take().is_some() {
+                            c.retries = 0;
+                            c.retx_deadline = 0;
+                        }
                     } else if let Some(p) = c.persist.as_mut() {
                         p.answered();
-                    }
-                    if c.snd_wnd == 0 && c.inflight > 0 {
-                        c.snd_nxt = c.snd_una;
-                        c.inflight = 0;
-                        c.retries = 0;
-                        c.retx_deadline = 0;
                     }
                 }
                 // In-order data: buffer what fits (flow-controlled to rbuf)

@@ -12,6 +12,9 @@
 //!
 //! The rules, each one a line below:
 //!
+//! - **A slot whose persist timer runs is never freed here** ([`Life::persisting`]):
+//!   the timer has bounds of its own, six unanswered probes or five minutes
+//!   at 0 (the first review of #530).
 //! - **A slot with a request parked is never freed here.** It belongs to
 //!   `service_remotes`, which must answer the blocked caller before the slot
 //!   goes (the review of #149).
@@ -290,6 +293,14 @@ pub struct Life {
     /// leaves unreleased for the client, and one closed with bytes unread
     /// it keeps.
     pub held: bool,
+    /// Its peer's window is 0 and it has bytes to send: its persist timer
+    /// ([`Persist`]) is running, with bounds of its own, so the idle reap
+    /// leaves it alone. Its probes are 16 s and then 30 s apart, past the
+    /// `/net/tcp` table's 12 s idle period, and a client that has written
+    /// `close` and gone touches the slot no more: reaped as idle, a paused
+    /// reader's connection was freed with its unsent tail and nothing said
+    /// (the first review of #530).
+    pub persisting: bool,
 }
 
 /// What [`reap`] decides for a slot.
@@ -346,7 +357,7 @@ pub fn empty(life: &Life) -> bool {
 /// module doc. `idle_ticks` is the table's idle reap, `when` its rule for a
 /// `Closed` slot.
 pub fn reap(life: &Life, now: u64, idle_ticks: u64, when: Reap) -> Verdict {
-    if life.parked {
+    if life.parked || life.persisting {
         return Verdict::Keep;
     }
     let idle = idle(life, now, idle_ticks);
@@ -545,13 +556,14 @@ mod tests {
             parked: false,
             last_activity: 0,
             held: false,
+            persisting: false,
         }
     }
 
     /// Every combination of state and flag, at activity 0.
     fn every_life() -> impl Iterator<Item = Life> {
         State::ALL.into_iter().flat_map(|state| {
-            (0..32u8).map(move |bits| Life {
+            (0..64u8).map(move |bits| Life {
                 state,
                 released: bits & 1 != 0,
                 pending: bits & 2 != 0,
@@ -559,6 +571,7 @@ mod tests {
                 parked: bits & 8 != 0,
                 last_activity: 0,
                 held: bits & 16 != 0,
+                persisting: bits & 32 != 0,
             })
         })
     }
@@ -576,8 +589,18 @@ mod tests {
     }
 
     #[test]
+    fn a_persisting_slot_is_never_freed_or_closed() {
+        for l in every_life().filter(|l| l.persisting) {
+            for when in BOTH {
+                assert_eq!(reap(&l, SOON, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+                assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_listener_is_never_idle() {
-        for l in every_life().filter(|l| l.state == State::Listening && !l.parked) {
+        for l in every_life().filter(|l| l.state == State::Listening && !l.parked && !l.persisting) {
             assert!(!idle(&l, LATE, IDLE));
             for when in BOTH {
                 assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
@@ -587,7 +610,7 @@ mod tests {
 
     #[test]
     fn an_idle_open_connection_is_closed_before_it_is_freed() {
-        for l in every_life().filter(|l| l.state == State::Established && !l.parked) {
+        for l in every_life().filter(|l| l.state == State::Established && !l.parked && !l.persisting) {
             for when in BOTH {
                 let release = !l.held;
                 assert_eq!(
@@ -611,7 +634,7 @@ mod tests {
     #[test]
     fn any_other_idle_slot_no_task_holds_is_freed() {
         for l in every_life().filter(|l| {
-            !l.parked && !l.held && !matches!(l.state, State::Listening | State::Established)
+            !l.parked && !l.persisting && !l.held && !matches!(l.state, State::Listening | State::Established)
         }) {
             for when in BOTH {
                 assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Free, "{l:?} {when:?}");
@@ -639,7 +662,7 @@ mod tests {
     /// is closed.
     #[test]
     fn inside_the_period_only_closed_slots_go() {
-        for l in every_life().filter(|l| !l.parked && l.state != State::Closed) {
+        for l in every_life().filter(|l| !l.parked && !l.persisting && l.state != State::Closed) {
             for when in BOTH {
                 assert_eq!(reap(&l, SOON, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
             }
@@ -648,7 +671,7 @@ mod tests {
 
     #[test]
     fn when_closed_frees_a_closed_slot_once_its_buffer_is_read() {
-        for l in every_life().filter(|l| l.state == State::Closed && !l.parked) {
+        for l in every_life().filter(|l| l.state == State::Closed && !l.parked && !l.persisting) {
             let want = if l.drained {
                 Verdict::Free
             } else {
@@ -715,7 +738,7 @@ mod tests {
     /// only when `Closed` and nothing is owed on it.
     #[test]
     fn the_table_inside_the_period() {
-        for l in every_life().filter(|l| !l.parked) {
+        for l in every_life().filter(|l| !l.parked && !l.persisting) {
             for when in BOTH {
                 let owed_nothing = match when {
                     Reap::WhenClosed => l.drained,
@@ -741,7 +764,7 @@ mod tests {
     /// keeps a freed number's old task from reaching its next owner.
     #[test]
     fn the_idle_reap_frees_a_held_slot_only_when_it_is_empty() {
-        for l in every_life().filter(|l| l.held && !l.parked) {
+        for l in every_life().filter(|l| l.held && !l.parked && !l.persisting) {
             for when in BOTH {
                 let owed_nothing = match when {
                     Reap::WhenClosed => l.drained,
@@ -791,7 +814,7 @@ mod tests {
     fn past_the_long_period_even_a_held_slot_goes() {
         let past = HELD_IDLE_TICKS + 1;
         const { assert!(LATE <= HELD_IDLE_TICKS, "the tests above run inside the long period") };
-        for l in every_life().filter(|l| l.held && !l.parked) {
+        for l in every_life().filter(|l| l.held && !l.parked && !l.persisting) {
             for when in BOTH {
                 let want = match l.state {
                     State::Listening => Verdict::Keep,

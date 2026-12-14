@@ -36,13 +36,23 @@ sees. Three runs:
         must say `poured 65536 closed`.
   B  (check 4) a reader that dies. After the window is shut this script
      sends nothing at all. The guest must give up within DEAD_WAIT_S,
-     after at least DEAD_PROBES unanswered probes (D3), with a RST (D4),
-     and `pour` must read `Reset`.
+     after at least DEAD_PROBES unanswered probes (D3), with a RST (D4) at
+     the reader's next sequence number (RFC 5961: a stack takes a RST
+     there and only challenges one elsewhere), and `pour` must read
+     `Reset`. `pour` naps NAP_MS between full writes here and in run C, so
+     the slot sees no client for longer than the idle reap's 12 s while its
+     probes are 16 and 30 s apart: the reap must leave a persisting slot to
+     the timer (the first review of #530).
+  D  (check 7) a reader that never acknowledges. The window open, this
+     script ACKs nothing after the handshake: the guest's data tries run out
+     and it must send its RST at the reader's next sequence number, not
+     past the bytes it had in flight, and `pour` must read `Reset`.
   C  (check 5) a reader that never reads. Every probe answered with 0: the
      guest must give up at the cap, `dialslots::HELD_IDLE_TICKS` (D2, five
      minutes), no sooner than CAP_S less CAP_EARLY_S and no later than
-     CAP_S plus CAP_LATE_S, with a RST, and `pour` must read `Reset`.
-     About six minutes: it runs last.
+     CAP_S plus CAP_LATE_S, with a RST at the reader's next sequence
+     number, and `pour` must read `Reset`. About seven minutes: it runs
+     last.
   6. No server called wedged or restarted, the guest alive, no fault line.
 
 The schedule's numbers (D3: 1 s, doubling to 30 s, six unanswered) are
@@ -55,7 +65,7 @@ into the zero window and the connection given up in about 2 s; the bytes
 short), and checks 4 and 5 fail too, on the missing RST. That run is the
 control that comes first, recorded in make-targets.md.
 
-`DIAL_PERSIST_RUNS=AB` (say) runs only those runs, for a control that
+`DIAL_PERSIST_RUNS=AB` (say; the runs are A, B, C and D) runs only those runs, for a control that
 needs one; a run left out is reported as not run, and the verdict is then
 INCONCLUSIVE, never a pass.
 
@@ -107,7 +117,9 @@ RESUME_S = 10
 DEAD_PROBES = 6
 DEAD_WAIT_S = 240
 TAKE_FIRST = 1024
-RUNS = os.environ.get("DIAL_PERSIST_RUNS", "ABC").upper()
+NAP_MS = 20000
+NEVER_ACK_WAIT_S = 30
+RUNS = os.environ.get("DIAL_PERSIST_RUNS", "ABCD").upper()
 
 
 def source_const(path, name):
@@ -222,9 +234,9 @@ def main():
             up = up and g.wait_for("# ", timeout=20)
             check(up, "netd answers ARP, root logs in and `mount -n /net` binds /net")
 
-            def start(port, cport, window):
+            def start(port, cport, window, nap=""):
                 """`dialprobe pour` on `port`, and this script connected to it."""
-                g.type_line(f"dialprobe pour {port} {POUR}")
+                g.type_line(f"dialprobe pour {port} {POUR} {nap}".rstrip())
                 if not g.wait_for(r"dialprobe: listening \d", timeout=20):
                     return None
                 wire.drain()
@@ -259,12 +271,12 @@ def main():
             def shut_and_watch(r, answer, wait_s, since):
                 """Shut the window, then watch for `wait_s`: each probe
                 answered with 0 when `answer`, else nothing sent. Returns
-                (probe times, data segments into the window, RST time),
-                times from the shut. Stops at a RST, or once `pour` has
+                (probe times, data segments into the window, RST time, RST
+                sequence number), times from the shut. Stops at a RST, or once `pour` has
                 stopped and five quiet seconds passed with no RST."""
                 r.ack(0)
                 t0 = time.monotonic()
-                probes, into, rst, stopped_at = [], 0, None, None
+                probes, into, rst, rst_seq, stopped_at = [], 0, None, None, None
                 while time.monotonic() - t0 < wait_s:
                     if stopped_at is None and re.search(r"dialprobe: poured \d+ stopped", g.transcript()[since:]):
                         stopped_at = time.monotonic()
@@ -275,7 +287,7 @@ def main():
                         continue
                     now = time.monotonic() - t0
                     if t[5] & RST:
-                        rst = now
+                        rst, rst_seq = now, t[3]
                         break
                     if t[6]:
                         into += 1
@@ -283,7 +295,10 @@ def main():
                         probes.append(now)
                     if answer:
                         r.ack(0)
-                return probes, into, rst
+                return probes, into, rst, rst_seq
+
+            def stopped(since):
+                return re.search(r"dialprobe: poured \d+ (closed|stopped)", g.transcript()[since:]) is not None
 
             # Run A: a reader that pauses and comes back (checks 1 to 3).
             since = len(g.transcript())
@@ -311,14 +326,17 @@ def main():
                 # guest has data in flight when it learns the window shut.
                 # Run B and C shut it with nothing in flight.
                 refused = r.next(10)
+                in_flight = refused is not None and len(refused[6]) > 0 and refused[3] == r.rcv_nxt
                 r.ack(0)
-                probes, into, rst = shut_and_watch(r, True, ZERO_HOLD_S, since)
+                probes, into, rst, _ = shut_and_watch(r, True, ZERO_HOLD_S, since)
                 gaps = [b - a for a, b in zip(probes, probes[1:])]
-                still = poured(since, 0) is None
-                held = (rst is None and into == 0 and still and len(probes) >= 3
+                still = not stopped(since)
+                held = (in_flight and rst is None and into == 0 and still and len(probes) >= 3
                         and probes[0] <= FIRST_PROBE_S and max(gaps, default=0) <= MAX_GAP_S)
-                check(held, f"2. a zero window held {ZERO_HOLD_S} s: the guest probes, sends no data into it, "
-                      f"no RST, and `pour` still writes ({len(probes)} probes at "
+                check(held, f"2. a zero window, shut on a segment in flight, held {ZERO_HOLD_S} s: the guest probes, "
+                      f"sends no data into it, no RST, and `pour` still writes ("
+                      + ("" if in_flight else "no segment in flight at the shut, ")
+                      + f"{len(probes)} probes at "
                       f"{', '.join(f'{p:.1f}' for p in probes[:8])} s, {into} data segments into the window"
                       + (f", RST at {rst:.1f} s" if rst is not None else "")
                       + ("" if still else ", `pour` has stopped") + ")")
@@ -359,36 +377,67 @@ def main():
 
             # Run B: a reader that dies once the window is shut (check 4).
             since = len(g.transcript())
-            r = start(9401, 44101, 2048) if "B" in RUNS else None
+            r = start(9401, 44101, 2048, NAP_MS) if "B" in RUNS else None
             if "B" not in RUNS:
                 pass
             elif r is None or not fill_first(r, 2048):
                 check(False, "run B: `dialprobe pour 9401` listens, this script connects and reads its first bytes")
             else:
-                probes, into, rst = shut_and_watch(r, False, DEAD_WAIT_S, since)
+                probes, into, rst, rst_seq = shut_and_watch(r, False, DEAD_WAIT_S, since)
                 last = poured(since, 30)
-                check(rst is not None and len(probes) >= DEAD_PROBES and into == 0
+                check(rst is not None and rst_seq == r.rcv_nxt and len(probes) >= DEAD_PROBES and into == 0
                       and last is not None and last.endswith("stopped Reset"),
-                      f"4. a reader that answers nothing is given up on after {DEAD_PROBES} probes, with a RST, "
-                      f"and `pour` reads Reset ({len(probes)} probes, {into} data segments into the window, "
-                      + (f"RST at {rst:.1f} s" if rst is not None else "no RST") + f", pour said {last!r})")
+                      f"4. a reader that answers nothing, its client quiet past the idle reap, is given up on after "
+                      f"{DEAD_PROBES} probes, with a RST at its next sequence number, and `pour` reads Reset "
+                      f"({len(probes)} probes, {into} data segments into the window, "
+                      + (f"RST at {rst:.1f} s, {'at' if rst_seq == r.rcv_nxt else 'not at'} the reader's next sequence number"
+                         if rst is not None else "no RST") + f", pour said {last!r})")
+            g.wait_for("# ", timeout=30)
+
+            # Run D: a reader that never acknowledges (check 7).
+            since = len(g.transcript())
+            r = start(9403, 44103, 2048) if "D" in RUNS else None
+            if "D" not in RUNS:
+                pass
+            elif r is None:
+                check(False, "run D: `dialprobe pour 9403` listens and this script connects")
+            else:
+                tries, rst_seq, end = 0, None, time.monotonic() + NEVER_ACK_WAIT_S
+                while time.monotonic() < end:
+                    t = r.next(end - time.monotonic())
+                    if t is None:
+                        break
+                    if t[5] & RST:
+                        rst_seq = t[3]
+                        break
+                    if t[6]:
+                        tries += 1
+                last = poured(since, 30)
+                check(rst_seq is not None and rst_seq == r.rcv_nxt and last is not None and last.endswith("stopped Reset"),
+                      f"7. a reader that never acknowledges is given up on with a RST at its next sequence number, "
+                      f"not past the bytes in flight, and `pour` reads Reset ({tries} sends of its data, "
+                      + ("no RST" if rst_seq is None else f"RST at {rst_seq - r.rcv_nxt:+d} from the reader's next")
+                      + f", pour said {last!r})")
             g.wait_for("# ", timeout=30)
 
             # Run C: a reader that answers every probe with 0 (check 5).
             since = len(g.transcript())
-            r = start(9402, 44102, 2048) if "C" in RUNS else None
+            r = start(9402, 44102, 2048, NAP_MS) if "C" in RUNS else None
             if "C" not in RUNS:
                 pass
             elif r is None or not fill_first(r, 2048):
                 check(False, "run C: `dialprobe pour 9402` listens, this script connects and reads its first bytes")
             else:
-                probes, into, rst = shut_and_watch(r, True, CAP_S + CAP_LATE_S, since)
+                probes, into, rst, rst_seq = shut_and_watch(r, True, CAP_S + CAP_LATE_S, since)
                 last = poured(since, 30)
                 check(rst is not None and CAP_S - CAP_EARLY_S <= rst <= CAP_S + CAP_LATE_S and into == 0
+                      and rst_seq == r.rcv_nxt
                       and last is not None and last.endswith("stopped Reset"),
-                      f"5. a window held at 0 is given up on at the cap, {CAP_S:.0f} s, with a RST, and `pour` reads Reset "
+                      f"5. a window held at 0, its client quiet past the idle reap, is given up on at the cap, {CAP_S:.0f} s, "
+                      f"with a RST at the reader's next sequence number, and `pour` reads Reset "
                       f"({len(probes)} probes, {into} data segments into the window, "
-                      + (f"RST at {rst:.1f} s" if rst is not None else "no RST") + f", pour said {last!r})")
+                      + (f"RST at {rst:.1f} s, {'at' if rst_seq == r.rcv_nxt else 'not at'} the reader's next sequence number"
+                         if rst is not None else "no RST") + f", pour said {last!r})")
             g.wait_for("# ", timeout=30)
 
             during = g.transcript()[mark:]
