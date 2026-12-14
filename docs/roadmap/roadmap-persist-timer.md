@@ -7,9 +7,13 @@ is the plan for `ROADMAP.md`'s "No zero-window persist timer" bullet (under
 it concerns the `/net/tcp` sender. Six decisions for Hans are at the end,
 each with a recommendation.*
 
-**Status: step 1 done, 2026-12-14.** Hans settled D1 to D6 as
-recommended the same day ("Agree. Commence"). The rig fails on `main` as
-predicted (step 1 below); step 2 is next.
+**Status: steps 1 to 4 done, 2026-12-14.** Hans settled D1 to D6 as
+recommended the same day ("Agree. Commence"). The rig failed on `main` as
+predicted (step 1 below) and passes on the fix (steps 2 to 4, one commit:
+the window, the probe and the bounds share the sender's few lines).
+Six controls, each part of the fix removed alone, each failed its own
+check (`make-targets.md` has them). Step 5 passed the same day. Step 6,
+the board, is next, and needs the two Pi 4s on the switch.
 
 ## Why
 
@@ -139,22 +143,39 @@ for the bounds. A new probe mode and a new target.
   everything) and are guards for the fix, not evidence of the defect.
 - Recorded in `docs/testing/make-targets.md` and the `CLAUDE.md` list.
 
-**Step 2. Read the window.** `TcpSeg.window`, `Wire::snd_wnd`, the sender
-bounded by it. Check 1 passes; control: the bound removed fails it.
+**Step 2. Read the window. Done 2026-12-14.** `TcpSeg.window`,
+`Wire::snd_wnd`, the sender bounded by it. Check 1 passes; control: the
+bound removed fails it. **Found in the writing:** the shut a full receiver
+makes, which is the board's (a `netd` reader with no room ACKs the old
+sequence number with 0 and keeps none of the segment), leaves the sender
+with bytes in flight, and it retransmitted them as tries into the shut
+window. Taking them back into the send buffer, where they still are (the
+rewind), is part of this step, and run A of the rig now shuts its window
+that way; runs B and C shut it with nothing in flight.
 
-**Step 3. The persist timer.** The persisting state, the probe, the
+**Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume
 on any segment that shows room. Checks 2 and 3 pass; `dialslots`'s host
 tests walk the schedule (every count, every clock, both bounds); controls:
 the probe not sent fails check 3, the tries still counted fails check 2.
+**Found in the writing:** `netd`'s loop blocks in `NET_WAIT` with no
+timeout unless a connection has bytes in flight, and a persisting one has
+none, so the probes would have waited for some other frame to wake it.
+`Wire::persisting` is the one definition, used by the pump and by the
+loop's timer test both.
 
-**Step 4. The bounds and the RST.** Give-up on D3's unanswered probes and
+**Step 4. The bounds and the RST. Done 2026-12-14.** Give-up on D3's unanswered probes and
 on D2's cap, each a cut with a RST, and the RST also on the existing
 give-ups of a synchronized connection (`DIAL_DATA_TRIES`, our FIN
 unanswered). Checks 4 and 5 pass; controls: each bound removed in turn
 fails its check.
 
-**Step 5. Nothing else moved.** `make test`, `make test-net-dial` (check
+**Step 5. Nothing else moved. Done 2026-12-14:** `make test` (32
+`dialslots` tests, 5 of them the schedule's), `test-net-dial` (check 11
+included), `test-dial-download` and `test-async-rmount` (all six boots)
+passed; `check-stack-chains` left `netd`'s margin at 33,392 bytes, as
+before the change, and `check-supervised-images` has `NETD.BIN` at 180 KB,
+2 KB more. `make test`, `make test-net-dial` (check
 11 above all: the receiver's resend stays, for peers that do not probe),
 `make test-dial-download`, `make test-async-rmount` (the remote and
 session tables share `Wire`; they must not change), `make
@@ -207,7 +228,9 @@ coffee.
 **D3. The probe schedule, and a reader that stops answering.**
 *Recommended:* the first probe one second after the window shut, then
 doubling (1, 2, 4, 8, 16 s) up to 30 s apart; given up on after **six
-probes in a row with no answer** (about a minute), a cut with a RST. A
+probes in a row with no answer** (about a minute and a half after the
+window shut, as built: the probes at 1, 3, 7, 15 and 31 s, the sixth at
+61 s, and its 30 s wait), a cut with a RST. A
 reader whose machine died answers nothing, and a minute is well inside the
 five-minute cap and long enough for a peer slowed by its own load.
 *Alternative:* count unanswered probes against `DIAL_DATA_TRIES` as data

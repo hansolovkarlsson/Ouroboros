@@ -4382,6 +4382,12 @@ would otherwise silently shrink into looking like nothing was ever found.
       and lose an update, as no rig could when the fix below was
       abandoned: [`roadmap-persist-timer.md`](roadmap/roadmap-persist-timer.md).
       The server engine's half stays here, for a plan of its own after.
+      **The `/net/tcp` half built 2026-12-14** (steps 1 to 4): the window
+      read and honoured, a shut window probed on a backing-off schedule
+      (`dialslots::Persist`), six unanswered probes or five minutes at 0 a
+      give-up, and every give-up a RST; `make test-dial-persist`, failing on
+      the old `netd`, passing on the new, six controls. The board run
+      (step 6) is still to come.
 
     **Why the fix was abandoned rather than repaired.** Ten review rounds over
     one day found roughly fifty defects in it; six were REGRESSIONS the fix
