@@ -3196,7 +3196,12 @@ fn close_politely<const S: usize, const R: usize, const H: usize, const K: usize
     match c.state {
         DialState::Established => c.state = DialState::Closing,
         DialState::Closing | DialState::Closed => {}
-        _ => c.state = DialState::Closed,
+        _ => {
+            // Not the peer's FIN, so a cut, as on every such way into
+            // `Closed` (`Wire::cut`; the third review of #528).
+            c.cut_short();
+            c.state = DialState::Closed;
+        }
     }
 }
 

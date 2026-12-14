@@ -130,7 +130,12 @@ impl State {
     /// reap). Bytes the client wrote that the peer never acknowledged do not
     /// make a cut: a server that answers and closes without reading its
     /// request sent its whole answer (the second review of #528, after the
-    /// first had counted them).
+    /// first had counted them). A peer that ends with a RST after a whole
+    /// answer reads `Reset` all the same: Linux sends one in place of a FIN
+    /// when it closes with input unread, and so does a server that sets
+    /// SO_LINGER to 0. Without the FIN nothing at this layer tells the two
+    /// apart, so `Reset` says the end was not shown whole, not that bytes
+    /// were lost (the third review of #528).
     /// Before, both read `Closed`, and `dial` ended a download a peer's RST
     /// cut short with exit 0 and a short file (the review of Pi net step
     /// 10b). A slot is only ever `Reset` once it is `Closed`: until then the

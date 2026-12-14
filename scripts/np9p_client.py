@@ -22,7 +22,8 @@ Usage:
     python3 scripts/np9p_client.py <host> <port> impersonate-gate <stage>  # user-keys step 0: an authorized peer claims users it has no credential for (ext2 image)
 
 The key a reply must carry is the dev node's at the address dialled, from
-scripts/mkclusterkeys.py's tables (loopback is node-a, QEMU's hostfwd). An
+scripts/mkclusterkeys.py's tables (loopback is node-a, QEMU's hostfwd; a
+two-VM rig's machine B, also on loopback, needs `--peer=node-b`). An
 address no dev node has, a board on a home network say, is refused until
 `--peer=<node>` names the node that is there.
 
@@ -260,9 +261,12 @@ USER = b"root"
 # `clusterkeys::find_by_ip`: a board at 192.168.77.3 is node-b. Before
 # 2026-12-14 it was node-a unless `--peer=` said otherwise, so reading board B
 # without the flag failed as "reply was not verified", which reads like an
-# attack and was a missing flag. A loopback address is a QEMU hostfwd to the
-# one guest, whose image stages node-a. `--peer=<label>` overrides the lookup,
-# including with a wrong key, to prove the check bites. A module importing
+# attack and was a missing flag. A loopback address is a QEMU hostfwd, taken
+# as node-a, the one guest of every single-guest rig; a two-VM rig's machine B
+# is reached through loopback too and needs `--peer=node-b`. `--peer=<label>`
+# overrides the lookup, including with a wrong key, to prove the check bites.
+# The lookup is made when a signed reply is first checked (`peer_key()`), so
+# an op that checks none (`--legacy-mac`) never needs it. A module importing
 # this file and not calling `main()` gets node-a, as before.
 #
 # Held as a LABEL and derived on demand. Deriving it is a scalar multiplication
@@ -271,6 +275,9 @@ USER = b"root"
 # `np9p_client.py` with no arguments at all. It is only ever needed to verify a
 # SIGNED reply, so an unsigned run (and a usage error) now pays nothing.
 PEER_LABEL = DEV_PEER_LABELS["node-a"]
+# Set by `main()` with PEER_LABEL None when no flag names the peer: the host
+# whose node `peer_key()` looks up.
+DIAL_HOST = None
 _PEER_KEY = None
 
 
@@ -281,7 +288,8 @@ def peer_by_address(host):
     boards'. Read from that script's own tables (DEV_PEERS, DEV_NETS), not a
     copy, and parsed rather than imported, which would load and assert the
     Ed25519 reference on every run. A loopback address is node-a (a QEMU
-    hostfwd). An address with no node, or with more than one, is refused:
+    hostfwd; a two-VM rig's B needs --peer). An address with no node, or
+    with more than one, is refused:
     guessing one is the trap this replaced."""
     import ast
     import os.path
@@ -319,8 +327,10 @@ def peer_by_address(host):
 
 def peer_key():
     """The expected exporter public key, derived once, on first use."""
-    global _PEER_KEY
+    global _PEER_KEY, PEER_LABEL
     if _PEER_KEY is None:
+        if PEER_LABEL is None:
+            PEER_LABEL = DEV_PEER_LABELS[peer_by_address(DIAL_HOST)]
         _PEER_KEY = load_ed_reference().public_key(dev_seed(PEER_LABEL))
     return _PEER_KEY
 
@@ -2469,7 +2479,7 @@ def main():
     # `check_dev_peer_labels` was added to prevent, reachable through a typo.
     # `--peer-label=` below is the escape hatch for a deliberately-nobody key,
     # where saying so explicitly is the point.
-    global PEER_LABEL
+    global PEER_LABEL, DIAL_HOST
     peer_given = False
     for i, a in enumerate(list(args)):
         if a.startswith("--peer="):
@@ -2538,7 +2548,7 @@ def main():
         sys.exit(2)
     host, port, op = args[0], int(args[1]), args[2]
     if not peer_given:
-        PEER_LABEL = DEV_PEER_LABELS[peer_by_address(host)]
+        PEER_LABEL, DIAL_HOST = None, host
 
     if op == "serve":
         # serve <host> <port> serve <announce_port> <extern_hostfwd_port> [response...]

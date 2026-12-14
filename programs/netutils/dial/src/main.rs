@@ -296,7 +296,7 @@ pub extern "C" fn _start() -> ! {
     }
     close(base, n);
     if reset {
-        con_write(b"dial: the connection was reset before its end; giving up (what came is above, and is not the whole of it)\r\n");
+        con_write(b"dial: the connection was reset, not closed; what came is above, and may not be the whole of it\r\n");
         ulib::end_of_stream(target);
         exit(1);
     }

@@ -4369,8 +4369,10 @@ would otherwise silently shrink into looking like nothing was ever found.
       against `DIAL_DATA_TRIES`, so since step 10b, when a `/net/tcp`
       receiver advertises 0, a board's `serve` replying to another board's
       `dial ... | more` paused on a key closes its slot after 8 tries
-      (about 2 s), and the reader's `dial` reads `Closed` and exits 0 with a
-      short file. It was so before, too, by another road: the receiver
+      (about 2 s) and sends the reader nothing to say so, whose `dial`
+      gives up on 10 s of silence with exit 1 and a short file (before
+      step 10b it read the silence as the end and exited 0). It was so
+      before, too, by another road: the receiver
       dropped what did not fit and the tries ran out the same. The fix is
       the sender's persist timer, this bullet's own subject.
 

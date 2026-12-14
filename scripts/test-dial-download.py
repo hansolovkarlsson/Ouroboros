@@ -42,19 +42,21 @@ the OS gives it:
            RESET_AFTER_S, and closes with SO_LINGER 0, a RST, which SLIRP
            relays to the guest as one (its soread drops a connection on
            ECONNRESET). The guest runs `dial` into `/reset.out`; it must
-           say the connection was reset, exit 1, and what it wrote must be
+           say the connection was reset, not closed, exit 1, and what it wrote must be
            a start of the data, not empty. Before 2026-12-14 a reset read
            `Closed`, as a clean end does, and `dial` exited 0.
 
 The controls, each run once by hand and failing the rig (recorded in
 make-targets.md): `netd` advertising its fixed window again (the whole
-case), `dial`'s old loop (both cases), and `netd` answering `Closed` for
-a reset connection again (the reset case).
+case), `dial`'s old loop (both cases), `netd` answering `Closed` for a
+reset connection again (the reset case), and `netd` marking the peer's FIN
+a cut too (the whole case, a whole file with exit 1).
 
 A firmware stall is INCONCLUSIVE (drive_qemu.boot_stalled). The transcript
 is build/test-dial-download.txt. Needs e2fsprogs. Run it whenever netd's
-dial engine (`Wire`, `dial_on_segment`, `dial_file_op`, the window), the
-`dial` program or `build_tcp_generic` changes.
+dial engine (`Wire`, `dial_on_segment`, `dial_file_op`, the window), a
+`/net/tcp` status (`dialslots::State::status`, `Wire::cut_short` and its
+callers), the `dial` program or `build_tcp_generic` changes.
 """
 import hashlib
 import http.server
@@ -99,7 +101,7 @@ RESET_BYTES = 65536
 # Long enough for the first of the data to reach the guest before the RST,
 # so the file has something to check; a RST any sooner is still a reset.
 RESET_AFTER_S = 3
-WAS_RESET = "dial: the connection was reset before its end"
+WAS_RESET = "dial: the connection was reset, not closed"
 FILE = "dl.bin"
 BIG = "big.bin"
 
