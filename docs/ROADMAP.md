@@ -25,7 +25,9 @@ This document is the one to update first when direction changes.
 > Two of the three fixes the Pi net arc left were done that day (a reset
 > `/net/tcp` connection reads `Reset`, and `np9p_client.py` finds its peer
 > by address, under "Remaining follow-ups"); the third, the sender's
-> persist timer, is under "Review findings" and wants its rig first. Then
+> persist timer, is under "Review findings" and wants its rig first: its
+> plan, with the rig as step 1 and six decisions for Hans, is
+> [`roadmap-persist-timer.md`](roadmap/roadmap-persist-timer.md). Then
 > SSH, Pi item 5, whose plan opens with Hans's decisions. After it, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
@@ -4374,7 +4376,12 @@ would otherwise silently shrink into looking like nothing was ever found.
       step 10b it read the silence as the end and exited 0). It was so
       before, too, by another road: the receiver
       dropped what did not fit and the tries ran out the same. The fix is
-      the sender's persist timer, this bullet's own subject.
+      the sender's persist timer, this bullet's own subject. **Planned
+      2026-12-14** for the `/net/tcp` sender, the rig first, on
+      `test-net-dial`'s socket-netdev peer, which can hold a window shut
+      and lose an update, as no rig could when the fix below was
+      abandoned: [`roadmap-persist-timer.md`](roadmap/roadmap-persist-timer.md).
+      The server engine's half stays here, for a plan of its own after.
 
     **Why the fix was abandoned rather than repaired.** Ten review rounds over
     one day found roughly fifty defects in it; six were REGRESSIONS the fix
