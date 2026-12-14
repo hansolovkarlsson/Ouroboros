@@ -12,10 +12,10 @@ here actually works today, see [`architecture.md`](architecture.md) and
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
 **A reset connection says so, and the Mac's client knows which board it
-dialled (2026-12-14).** A `/net/tcp` connection cut short (the peer's RST,
-`netd` giving up on it, the idle reap under a live client) now reads
-`Reset` on its `status`, not `Closed`, unless both directions had already
-ended; `dial` answers it with a line and exit 1, where it used to exit 0
+dialled (2026-12-14).** A `/net/tcp` connection whose bytes did not end
+with the peer's FIN (the peer's RST, `netd` giving up on it, the idle reap
+under a live client) now reads `Reset` on its `status`, not `Closed`;
+`dial` answers it with a line and exit 1, where it used to exit 0
 with a short file. `make test-dial-download` gained a reset case.
 `np9p_client.py` now expects the key of the node at the address it
 dials, so reading board B no longer needs `--peer=node-b`. The roadmap

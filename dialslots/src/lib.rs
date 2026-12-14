@@ -122,9 +122,15 @@ impl State {
         }
     }
 
-    /// The line a `status` read answers for a slot `cut` short ([`cut`]):
-    /// `Reset` for a `Closed` one, so a client tells a connection that
-    /// ended from one that was cut off, and its own state's line otherwise.
+    /// The line a `status` read answers for a slot, `cut` when what its
+    /// client reads did not end with the peer's FIN: `Reset` for a `Closed`
+    /// one, so a client tells a connection that ended from one that was cut
+    /// off, and its own state's line otherwise. `netd` sets `cut` on every
+    /// way into `Closed` but the peer's FIN (its RST, a give-up, the idle
+    /// reap). Bytes the client wrote that the peer never acknowledged do not
+    /// make a cut: a server that answers and closes without reading its
+    /// request sent its whole answer (the second review of #528, after the
+    /// first had counted them).
     /// Before, both read `Closed`, and `dial` ended a download a peer's RST
     /// cut short with exit 0 and a short file (the review of Pi net step
     /// 10b). A slot is only ever `Reset` once it is `Closed`: until then the
@@ -421,19 +427,6 @@ pub fn on_close(state: State) -> OnClose {
 /// review of #504).
 pub fn may_open(state: State) -> bool {
     state == State::Idle
-}
-
-/// Whether a connection that ends anywhere but its clean teardown was cut
-/// short: asked when the peer's RST arrives, when its FIN arrives (`netd`
-/// sends nothing more on a `Closed` slot, so the client's unacknowledged
-/// bytes are lost), when `netd` gives up on its handshake or on data the
-/// peer never acknowledged, and when the idle reap closes it under a live
-/// client. It was not when the peer had sent its FIN
-/// (`peer_fin`) and every byte the client wrote was acknowledged
-/// (`unacked` false): both directions had ended, and a RST after that, which
-/// many servers send in place of answering a FIN, loses nothing.
-pub fn cut(peer_fin: bool, unacked: bool) -> bool {
-    !peer_fin || unacked
 }
 
 /// Whether sequence number `a` is after `b`, modulo 2^32 (RFC 793's
@@ -970,14 +963,6 @@ mod tests {
             let want: &[u8] = if s == State::Closed { b"Reset\n" } else { s.status_line() };
             assert_eq!(s.status(true), want, "{s:?}");
         }
-    }
-
-    #[test]
-    fn only_both_directions_ended_is_not_a_cut() {
-        assert!(!cut(true, false));
-        assert!(cut(true, true));
-        assert!(cut(false, false));
-        assert!(cut(false, true));
     }
 
     #[test]

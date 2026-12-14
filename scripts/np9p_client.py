@@ -21,6 +21,11 @@ Usage:
     python3 scripts/np9p_client.py <host> <port> keyed-gate [data_path] [user]  # session-auth step 6: the export keys a session, and refuses every forgery by closing
     python3 scripts/np9p_client.py <host> <port> impersonate-gate <stage>  # user-keys step 0: an authorized peer claims users it has no credential for (ext2 image)
 
+The key a reply must carry is the dev node's at the address dialled, from
+scripts/mkclusterkeys.py's tables (loopback is node-a, QEMU's hostfwd). An
+address no dev node has, a board on a home network say, is refused until
+`--peer=<node>` names the node that is there.
+
 Every request is SIGNED with a per-machine Ed25519 key: the auth header is
 `[magic:8][nonce:16][name:32][pubkey:32][sig:64]` in front of the NP message,
 signed over `domain-tag || nonce || name || np`, where `name` is the user the

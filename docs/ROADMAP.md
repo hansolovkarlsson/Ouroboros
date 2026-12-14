@@ -1160,11 +1160,15 @@ The small open tails those arcs deliberately left:
 
 - **A `/net/tcp` connection's reset reads as its clean end (found
   2026-12-08, the review of Pi net step 10b). DONE 2026-12-14:** a
-  connection that ends short of its clean teardown (the peer's RST, `netd`
-  giving up on a handshake or on unacknowledged data, the idle reap under
-  a live client) is marked cut unless both directions had ended
-  (`dialslots::cut`), and a cut `Closed` slot reads `Reset`
-  (`State::status`); `dial` answers it with its own line and exit 1.
+  connection whose bytes did not end with the peer's FIN (the peer's RST,
+  `netd` giving up on a handshake, on unacknowledged data or on its own
+  FIN's answer, the idle reap under a live client) is marked cut, and a
+  cut `Closed` slot reads `Reset` (`dialslots::State::status`); `dial`
+  answers it with its own line and exit 1. The first review of #528 had
+  the client's own unacknowledged bytes count as a cut at the peer's FIN;
+  the second found that this failed a whole answer from a server that
+  closes without reading its request, so `Reset` is about what the client
+  reads alone.
   `make test-dial-download` has a reset case, controlled. The remote and
   session tables set the flag and do not read it: `service_remotes` takes
   `peer_fin || Closed` as a `cpu` run's end, so a run whose peer resets
@@ -1174,6 +1178,16 @@ The small open tails those arcs deliberately left:
   (`DIAL_DATA_TRIES`, the idle reap) alike, so `dial` ends a download cut
   off by a reset with exit 0 and a short file. The fix is a status of its
   own for an abort (`Reset`), which `dial` answers with exit 1.
+
+- **`dial` drops an answer that ends before it sees `Established` (found
+  2026-12-14, the second review of #528; from the code, not run).** Step 3
+  of `dial` polls `status` for `Established` and fails on `Closed` or
+  `Reset` without reading `data`, so a server that answers and closes
+  within `netd`'s first pass after the handshake (a banner service, an
+  error page on a fast LAN) is reported as "connection refused / closed"
+  with its bytes, already in `netd`'s buffer, thrown away. Wanted: on
+  `Closed` or `Reset` in step 3, read `data` first, and go on to step 5's
+  drain when there is anything. Not started.
 
 - **A `cpu` run cut by a reset may read as finished (found 2026-12-14,
   while fixing the `/net/tcp` reset above).** `service_remotes` ends a

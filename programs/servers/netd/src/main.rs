@@ -4107,10 +4107,12 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
     /// Set once the peer's FIN has been received (so a drained read reports EOF
     /// / the connection can finish closing).
     peer_fin: bool,
-    /// Set when the connection ended short of its clean teardown
-    /// (`dialslots::cut`, through [`Wire::cut_short`]): a `Closed` slot with it
-    /// set reads `Reset` on `status`, so `dial` tells a cut-off transfer from a
-    /// whole one. Read on the `/net/tcp` table alone.
+    /// Set on every way into `Closed` but the peer's FIN ([`Wire::cut_short`]):
+    /// what the client reads did not end with the peer's FIN, so a `Closed`
+    /// slot with it set reads `Reset` on `status` (`dialslots::State::status`)
+    /// and `dial` tells a cut-off transfer from a whole one. Read on the
+    /// `/net/tcp` table alone. A new way into `Closed` calls `cut_short` first
+    /// unless it is the peer's FIN.
     cut: bool,
     /// For a `Listening` slot (dial-in): the port it accepts inbound connections
     /// on (0 otherwise). `src_port` doubles as this too for an accepted conn -
@@ -4292,11 +4294,13 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
         build_tcp_win(mac, &self.peer_mac, &self.peer_ip, self.src_port, self.peer_port, seq, ack, flags, with_mss, payload, window, out)
     }
 
-    /// Mark the connection cut short unless both directions had ended
-    /// (`dialslots::cut`): called where it ends any way but its clean
-    /// teardown, before its state is set.
+    /// Mark the connection cut short: called on every way into `Closed` (or,
+    /// for the idle reap, into `Closing`) but the peer's FIN, before the
+    /// state is set. The peer's FIN is the one end that says its bytes are
+    /// whole, and it is the only place `peer_fin` is set, so it is the one
+    /// way in that does not call this.
     fn cut_short(&mut self) {
-        self.cut |= dialslots::cut(self.peer_fin, self.inflight > 0 || self.slen > 0);
+        self.cut = true;
     }
 
     /// Whether this connection owes its peer a window update: the peer was
@@ -7145,7 +7149,10 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         c.snd_nxt = c.snd_nxt.wrapping_add(1);
                         c.retx_deadline = t + DIAL_RETX_WAIT;
                     } else if c.state == DialState::Closing && c.fin_sent && t >= c.retx_deadline {
-                        c.state = DialState::Closed; // give up waiting for the FIN-ACK
+                        // Give up waiting for the FIN-ACK: the peer never sent
+                        // its FIN, so a cut, like every give-up.
+                        c.cut_short();
+                        c.state = DialState::Closed;
                     }
                     if F && c.owes_window() && t >= c.wupd_deadline {
                         if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut frame) {
@@ -7331,10 +7338,10 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                         }
                         c.snd_nxt = c.snd_nxt.wrapping_add(1);
                     }
-                    // Ended by the peer, but bytes the client wrote and the
-                    // peer never acknowledged are lost here: a Closed slot
-                    // sends nothing more. That is a cut (the review of #528).
-                    c.cut_short();
+                    // The peer's FIN: its bytes are whole, so not a cut, even
+                    // with the client's own bytes unacknowledged (a server
+                    // that answers without reading its request; the second
+                    // review of #528).
                     c.state = DialState::Closed;
                 }
             }
