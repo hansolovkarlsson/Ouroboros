@@ -424,9 +424,11 @@ pub fn may_open(state: State) -> bool {
 }
 
 /// Whether a connection that ends anywhere but its clean teardown was cut
-/// short: asked when the peer's RST arrives, when `netd` gives up on its
-/// handshake or on data the peer never acknowledged, and when the idle reap
-/// closes it under a live client. It was not when the peer had sent its FIN
+/// short: asked when the peer's RST arrives, when its FIN arrives (`netd`
+/// sends nothing more on a `Closed` slot, so the client's unacknowledged
+/// bytes are lost), when `netd` gives up on its handshake or on data the
+/// peer never acknowledged, and when the idle reap closes it under a live
+/// client. It was not when the peer had sent its FIN
 /// (`peer_fin`) and every byte the client wrote was acknowledged
 /// (`unacked` false): both directions had ended, and a RST after that, which
 /// many servers send in place of answering a FIN, loses nothing.

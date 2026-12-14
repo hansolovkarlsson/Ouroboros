@@ -4292,6 +4292,13 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
         build_tcp_win(mac, &self.peer_mac, &self.peer_ip, self.src_port, self.peer_port, seq, ack, flags, with_mss, payload, window, out)
     }
 
+    /// Mark the connection cut short unless both directions had ended
+    /// (`dialslots::cut`): called where it ends any way but its clean
+    /// teardown, before its state is set.
+    fn cut_short(&mut self) {
+        self.cut |= dialslots::cut(self.peer_fin, self.inflight > 0 || self.slen > 0);
+    }
+
     /// Whether this connection owes its peer a window update: the peer was
     /// told 0, has not sent since, may still send, and there is room now.
     /// One update, the read's in `dial_file_op`, is not enough: a peer that
@@ -4301,13 +4308,6 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
     /// [`WINDOW_RESEND`] until the peer sends, [`WINDOW_RESENDS`] times at
     /// most: a peer with nothing to send would otherwise be sent one for as
     /// long as its client polls, every read being activity to the idle reap.
-    /// Mark the connection cut short unless both directions had ended
-    /// (`dialslots::cut`): called where it ends any way but its clean
-    /// teardown, before its state is set.
-    fn cut_short(&mut self) {
-        self.cut |= dialslots::cut(self.peer_fin, self.inflight > 0 || self.slen > 0);
-    }
-
     fn owes_window(&self) -> bool {
         self.shut.get() && self.resends_left.get() > 0 && !self.peer_fin && self.state == DialState::Established && self.window() > 0
     }
@@ -7331,6 +7331,10 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                         }
                         c.snd_nxt = c.snd_nxt.wrapping_add(1);
                     }
+                    // Ended by the peer, but bytes the client wrote and the
+                    // peer never acknowledged are lost here: a Closed slot
+                    // sends nothing more. That is a cut (the review of #528).
+                    c.cut_short();
                     c.state = DialState::Closed;
                 }
             }

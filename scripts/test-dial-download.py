@@ -227,7 +227,6 @@ def main() -> int:
             guest.type_line(f"dial /net 10.0.2.2 {silent_port} GET /x HTTP/1.0 > /stall.out")
             silent_ok = guest.wait_for(r"exited \(code \d+\)[\s\S]*?# ", timeout=SILENT_WAIT_S)
             release.set()
-            guest.wait_for(PROMPT)
             guest.type_line(f"dial /net 10.0.2.2 {reset_port} GET /x HTTP/1.0 > /reset.out")
             reset_ok = guest.wait_for(r"exited \(code \d+\)[\s\S]*?# ", timeout=SILENT_WAIT_S)
             guest.type_line("shutdown")

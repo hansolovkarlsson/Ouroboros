@@ -4239,7 +4239,10 @@ would otherwise silently shrink into looking like nothing was ever found.
       and through the go-back-N fast-forward moves the file cursor - a hole in
       the served body rather than an error.
     - **No segment is sequence-checked.** A RST frees a slot on the 4-tuple
-      alone; a FIN closes on the 4-tuple alone; `find_conn` ignores the local
+      alone (on a `/net/tcp` connection, since 2026-12-14, a RST read on
+      the 4-tuple alone also makes its `status` read `Reset` and `dial`
+      exit 1: a louder effect for a stale or spoofed one, the review of
+      #528); a FIN closes on the 4-tuple alone; `find_conn` ignores the local
       port, so one peer's two connections to 80 and 564 are one slot to netd.
       RFC 5961's three protections (challenge on an unacceptable ACK, on an
       out-of-window RST, on a SYN into an established connection) are all

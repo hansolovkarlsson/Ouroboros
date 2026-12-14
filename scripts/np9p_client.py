@@ -2296,8 +2296,8 @@ def do_dial(host, port, dst_ip, dst_port, request):
         s = data.split(b"\n")[0].decode("latin1", "replace")
         if s.startswith("Established"):
             print(f"[status] {s}"); break
-        if s.startswith("Closed"):
-            print("[status] Closed - refused/unreachable"); sys.exit(1)
+        if s.startswith("Closed") or s.startswith("Reset"):
+            print(f"[status] {s} - refused/unreachable"); sys.exit(1)
         time.sleep(0.1)
     else:
         print("connect timed out"); sys.exit(1)
@@ -2306,6 +2306,7 @@ def do_dial(host, port, dst_ip, dst_port, request):
     print("[response]")
     got = b""
     empties = 0
+    reset = False
     for _ in range(400):
         st, data = np_readfile(host, port, f"{base}/{n}/data", want=512)
         if st >= ERR_BAND_FLOOR:
@@ -2314,7 +2315,11 @@ def do_dial(host, port, dst_ip, dst_port, request):
             got += data; empties = 0
             continue
         st, sdata = np_readfile(host, port, f"{base}/{n}/status", want=16)
-        if sdata.split(b"\n")[0].startswith(b"Closed"):
+        line = sdata.split(b"\n")[0]
+        if line.startswith(b"Closed") or line.startswith(b"Reset"):
+            # `Reset`: the connection was cut short (the peer's RST, or netd
+            # giving up), so what came is not the whole of it.
+            reset = line.startswith(b"Reset")
             break
         empties += 1
         if empties > 40:
@@ -2323,6 +2328,9 @@ def do_dial(host, port, dst_ip, dst_port, request):
     np_writefile(host, port, f"{base}/{n}/ctl", b"close")
     sys.stdout.buffer.write(got)
     sys.stdout.flush()
+    if reset:
+        print(f"\n[reset] {len(got)} bytes received before the connection was reset; not the whole response")
+        sys.exit(1)
     print(f"\n[done] {len(got)} bytes received")
 
 
