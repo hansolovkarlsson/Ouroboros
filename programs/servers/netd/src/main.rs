@@ -1046,7 +1046,7 @@ fn serve(packed_mac: u64) -> ! {
         let unacked = t.conns
             .iter()
             .any(|c| matches!(c, Some(c) if c.snd_nxt != c.snd_una || c.cpu_child != CPU_NONE))
-            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || (d.state == DialState::Closing && !d.fin_sent) || d.owes_window()))
+            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || (d.state == DialState::Closing && !d.fin_sent) || d.owes_window() || d.persisting()))
             // A remote slot with a request parked needs the timer whatever its
             // state: its SYN and data retransmits, and its deadline, all fire
             // from the pump, and a silent peer sends no frame to wake us.
@@ -2092,6 +2092,10 @@ struct TcpSeg {
     seq: u32,
     ack: u32,
     flags: u8,
+    /// The window the peer advertises: the room it has past `ack`. Read by
+    /// the `/net/tcp` sender alone (the persist timer's step 2); the others
+    /// send stop-and-wait into a peer that advertises a fixed window.
+    window: u16,
     data_off: usize, // byte offset of the payload within the frame
     data_len: usize,
 }
@@ -4119,6 +4123,16 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
     /// `/net/tcp` table alone. A new way into `Closed` calls `cut_short` first
     /// unless it is the peer's FIN.
     cut: bool,
+    /// The peer's window, from its last segment whose ACK was neither older
+    /// than `snd_una` nor past `snd_nxt` (the persist timer's step 2,
+    /// `docs/roadmap/roadmap-persist-timer.md`). On the `/net/tcp` table (`F`)
+    /// the sender sends no more than it, and nothing while it is 0; the other
+    /// tables do not read it (D1).
+    snd_wnd: u16,
+    /// The persist timer while [`Wire::persisting`] (step 3 of the same
+    /// plan): made when the window shuts with bytes to send, dropped when it
+    /// opens. Its schedule and bounds are `dialslots::Persist`'s.
+    persist: Option<dialslots::Persist>,
     /// For a `Listening` slot (dial-in): the port it accepts inbound connections
     /// on (0 otherwise). `src_port` doubles as this too for an accepted conn -
     /// see `dial_accept`.
@@ -4299,6 +4313,28 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
         build_tcp_win(mac, &self.peer_mac, &self.peer_ip, self.src_port, self.peer_port, seq, ack, flags, with_mss, payload, window, out)
     }
 
+    /// Whether the connection is waiting on its peer's window with bytes to
+    /// send: a `/net/tcp` connection (`F`, D1), open, nothing in flight, the
+    /// window 0. Its persist timer then probes, and netd's loop keeps its
+    /// timer running for it, since a silent peer sends nothing to wake it.
+    fn persisting(&self) -> bool {
+        F && matches!(self.state, DialState::Established | DialState::Closing) && self.inflight == 0 && self.slen > 0 && self.snd_wnd == 0
+    }
+
+    /// Give the connection up: a RST to the peer on a `/net/tcp` connection
+    /// (D4: before, every give-up was silent and the far reader waited out
+    /// its own silence bound), then cut and `Closed`. For the give-ups of a
+    /// connection both ends have opened; the others send nothing.
+    fn give_up(&mut self, mac: &[u8; 6], frame: &mut [u8]) {
+        if F {
+            if let Some(nn) = self.segment(mac, self.snd_nxt, self.rcv_nxt, TCP_RST | TCP_ACK, false, &[], frame) {
+                let _ = send(&frame[..nn]);
+            }
+        }
+        self.cut_short();
+        self.state = DialState::Closed;
+    }
+
     /// Mark the connection cut short: called on every way into `Closed` (or,
     /// for the idle reap, into `Closing`) but the peer's FIN, before the
     /// state is set. The peer's FIN is the one end that says its bytes are
@@ -4347,6 +4383,8 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
         wupd_deadline: 0,
         peer_fin: false,
         cut: false,
+        snd_wnd: 0,
+        persist: None,
         announce_port: 0,
         parent: DIAL_NO_PARENT,
         pending: false,
@@ -7117,8 +7155,12 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                 // draining (Closing) - queued send data must FLUSH before the FIN,
                 // or a response written just before `close` would be stranded.
                 DialState::Established | DialState::Closing => {
-                    if c.inflight == 0 && c.slen > 0 {
-                        let chunk = c.slen.min(DIAL_MSS);
+                    // On `/net/tcp` no more than the peer's window, and nothing
+                    // while it is 0 (the persist timer's step 2; D6: however
+                    // little it is, with no sender-side silly-window rule).
+                    let room = if F { c.snd_wnd as usize } else { usize::MAX };
+                    if c.inflight == 0 && c.slen > 0 && room > 0 {
+                        let chunk = c.slen.min(DIAL_MSS).min(room);
                         if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..chunk], &mut frame) {
                             let _ = send(&frame[..nn]);
                         }
@@ -7138,8 +7180,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         }
                     } else if c.inflight > 0 && t >= c.retx_deadline {
                         if c.retries >= DIAL_DATA_TRIES {
-                            c.cut_short();
-                            c.state = DialState::Closed;
+                            c.give_up(mac, &mut frame);
                         } else if let Some(nn) = c.segment(mac, c.snd_una, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..c.inflight], &mut frame) {
                             let _ = send(&frame[..nn]);
                             c.retries += 1;
@@ -7156,8 +7197,23 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                     } else if c.state == DialState::Closing && c.fin_sent && t >= c.retx_deadline {
                         // Give up waiting for the FIN-ACK: the peer never sent
                         // its FIN, so a cut, like every give-up.
-                        c.cut_short();
-                        c.state = DialState::Closed;
+                        c.give_up(mac, &mut frame);
+                    } else if c.persisting() {
+                        // The peer's window is 0 and there is more to send:
+                        // probe it on the persist timer's schedule, and give
+                        // up only on its bounds (step 3; D2, D3, D5).
+                        let what = c.persist.get_or_insert_with(|| dialslots::Persist::start(t)).poll(t);
+                        match what {
+                            dialslots::Probe::Wait => {}
+                            dialslots::Probe::Send => {
+                                // No data, one before what the peer has: it
+                                // must answer with an ACK carrying its window.
+                                if let Some(nn) = c.segment(mac, c.snd_una.wrapping_sub(1), c.rcv_nxt, TCP_ACK, false, &[], &mut frame) {
+                                    let _ = send(&frame[..nn]);
+                                }
+                            }
+                            dialslots::Probe::GiveUp => c.give_up(mac, &mut frame),
+                        }
                     }
                     if F && c.owes_window() && t >= c.wupd_deadline {
                         if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_ACK, false, &[], &mut frame) {
@@ -7255,6 +7311,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
         // bytes both establishes the conn and buffers the data in one pass.
         if c.state == DialState::Accepting && s.flags & TCP_ACK != 0 && s.ack == c.isn.wrapping_add(1) {
             c.snd_una = c.isn.wrapping_add(1);
+            c.snd_wnd = s.window;
             c.state = DialState::Established;
             c.retx_deadline = 0;
             c.retries = 0;
@@ -7265,6 +7322,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                     c.snd_nxt = c.isn.wrapping_add(1);
                     c.snd_una = c.snd_nxt;
                     c.rcv_nxt = s.seq.wrapping_add(1);
+                    c.snd_wnd = s.window;
                     c.state = DialState::Established;
                     c.retx_deadline = 0;
                     c.retries = 0;
@@ -7304,6 +7362,30 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                     c.snd_una = s.ack;
                     c.retries = 0;
                     if c.inflight == 0 {
+                        c.retx_deadline = 0;
+                    }
+                }
+                // The peer's window, from any ACK neither old nor past what
+                // was sent: a window update acknowledges nothing new, so it is
+                // not only the ACK above that carries one. Shut with bytes in
+                // flight, which the peer refused (a full receiver ACKs the old
+                // sequence number with 0), they are taken back into the send
+                // buffer, where they still are, unsent: retransmitted into the
+                // shut window, each was a try against DIAL_DATA_TRIES, and
+                // eight cut the connection about 2 s into a reader's pause.
+                if F && s.flags & TCP_ACK != 0 && !seq_gt(c.snd_una, s.ack) && !seq_gt(s.ack, c.snd_nxt) {
+                    c.snd_wnd = s.window;
+                    // An answer to the persist timer's probes, and the end of
+                    // the timer once the window is open.
+                    if c.snd_wnd > 0 {
+                        c.persist = None;
+                    } else if let Some(p) = c.persist.as_mut() {
+                        p.answered();
+                    }
+                    if c.snd_wnd == 0 && c.inflight > 0 {
+                        c.snd_nxt = c.snd_una;
+                        c.inflight = 0;
+                        c.retries = 0;
                         c.retx_deadline = 0;
                     }
                 }
@@ -9277,6 +9359,7 @@ fn parse_tcp(frame: &[u8], peer: &[u8; 4], peer_port: u16, our_port: u16) -> Opt
         seq: u32be(frame, t + 4),
         ack: u32be(frame, t + 8),
         flags: frame[t + 13],
+        window: u16be(frame, t + 14),
         data_off,
         data_len,
     })

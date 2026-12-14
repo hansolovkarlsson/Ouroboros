@@ -434,6 +434,92 @@ pub fn may_open(state: State) -> bool {
     state == State::Idle
 }
 
+/// The first probe of a shut window, a second after it shut: 50 of the
+/// kernel's 20 ms ticks (D3 of `docs/roadmap/roadmap-persist-timer.md`).
+pub const PROBE_FIRST_TICKS: u64 = 50;
+/// The longest wait between two probes, 30 s; each wait doubles up to it.
+pub const PROBE_MAX_TICKS: u64 = 1_500;
+/// How many probes in a row may go unanswered: past the sixth's wait the
+/// peer is taken for gone (D3).
+pub const PROBE_UNANSWERED: u8 = 6;
+
+/// What the persist timer asks of the sender ([`Persist::poll`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Probe {
+    /// Nothing yet.
+    Wait,
+    /// Send a probe now (a segment with no data at `snd_una - 1`, D5, which
+    /// the peer must answer with its window).
+    Send,
+    /// Give the connection up: cut it and tell the peer (D4).
+    GiveUp,
+}
+
+/// **The persist timer** of a `/net/tcp` connection whose peer's window is 0
+/// and that has bytes to send (RFC 1122 4.2.2.17; the persist timer's plan,
+/// `docs/roadmap/roadmap-persist-timer.md`). Before it, `netd` counted a shut
+/// window as loss and cut the connection about 2 s into a reader's pause.
+///
+/// - **Probes back off** (D3): the first [`PROBE_FIRST_TICKS`] after the
+///   window shut, each wait after it twice the last, up to
+///   [`PROBE_MAX_TICKS`]: 1, 2, 4, 8, 16, then 30 s apart.
+/// - **A peer that answers none is gone** (D3): once [`PROBE_UNANSWERED`]
+///   probes in a row have had no answer and the last one's wait is over, the
+///   connection is given up on, about a minute and a half after the window
+///   shut. Any segment from the peer is an answer ([`Persist::answered`]);
+///   the waits keep their length, so a peer that answers each with 0 is
+///   asked every 30 s.
+/// - **A window held at 0 has a cap** (D2): [`HELD_IDLE_TICKS`] after it
+///   shut, five minutes, the connection is given up on, answered or not. A
+///   peer that answers and never reads would otherwise hold one of the
+///   table's three slots for the boot, which is the bound the abandoned
+///   persist timer removed (`docs/ROADMAP.md`).
+///
+/// It is made when the window shuts with bytes to send, and dropped when the
+/// window opens; `netd` holds it in the connection, and the clock is passed
+/// in, so every answer is walked on the host.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Persist {
+    /// When the window shut (a tick).
+    since: u64,
+    /// When the next probe is due, or the give-up after the last one.
+    next: u64,
+    /// The wait after the next probe.
+    wait: u64,
+    /// Probes in a row with no answer.
+    unanswered: u8,
+}
+
+impl Persist {
+    /// The timer of a window that shut at `now`.
+    pub fn start(now: u64) -> Persist {
+        Persist { since: now, next: now + PROBE_FIRST_TICKS, wait: PROBE_FIRST_TICKS * 2, unanswered: 0 }
+    }
+
+    /// What to do at `now`. A [`Probe::Send`] counts the probe as
+    /// unanswered until [`Persist::answered`] says otherwise.
+    pub fn poll(&mut self, now: u64) -> Probe {
+        if now.saturating_sub(self.since) >= HELD_IDLE_TICKS {
+            return Probe::GiveUp;
+        }
+        if now < self.next {
+            return Probe::Wait;
+        }
+        if self.unanswered >= PROBE_UNANSWERED {
+            return Probe::GiveUp;
+        }
+        self.unanswered += 1;
+        self.next = now + self.wait;
+        self.wait = (self.wait * 2).min(PROBE_MAX_TICKS);
+        Probe::Send
+    }
+
+    /// The peer sent a segment: the probes so far are answered.
+    pub fn answered(&mut self) {
+        self.unanswered = 0;
+    }
+}
+
 /// Whether sequence number `a` is after `b`, modulo 2^32 (RFC 793's
 /// comparison): `netd`'s one copy.
 pub fn seq_gt(a: u32, b: u32) -> bool {
@@ -968,6 +1054,89 @@ mod tests {
             let want: &[u8] = if s == State::Closed { b"Reset\n" } else { s.status_line() };
             assert_eq!(s.status(true), want, "{s:?}");
         }
+    }
+
+    /// Drive a timer from `start` to `end`, a tick at a time; the ticks a
+    /// probe was sent at, and the tick it gave up at, if it did. `answer`
+    /// says whether each probe is answered.
+    fn drive(start: u64, end: u64, answer: bool) -> (Vec<u64>, Option<u64>) {
+        let mut p = Persist::start(start);
+        let mut sent = Vec::new();
+        for t in start..end {
+            match p.poll(t) {
+                Probe::Wait => {}
+                Probe::Send => {
+                    sent.push(t - start);
+                    if answer {
+                        p.answered();
+                    }
+                }
+                Probe::GiveUp => return (sent, Some(t - start)),
+            }
+        }
+        (sent, None)
+    }
+
+    #[test]
+    fn probes_back_off_from_a_second_to_thirty() {
+        let (sent, gave_up) = drive(1_000, 1_000 + 6_000, true);
+        assert_eq!(&sent[..7], &[50, 150, 350, 750, 1_550, 3_050, 4_550]);
+        assert!(sent.windows(2).all(|w| w[1] - w[0] <= PROBE_MAX_TICKS));
+        assert_eq!(gave_up, None, "answered, it holds until the cap");
+    }
+
+    #[test]
+    fn six_unanswered_probes_give_up_after_the_last_ones_wait() {
+        let (sent, gave_up) = drive(0, HELD_IDLE_TICKS, false);
+        assert_eq!(sent.len(), PROBE_UNANSWERED as usize);
+        assert_eq!(gave_up, Some(3_050 + PROBE_MAX_TICKS));
+        assert!(gave_up.unwrap() < HELD_IDLE_TICKS);
+    }
+
+    #[test]
+    fn an_answer_resets_the_count_and_not_the_wait() {
+        let mut p = Persist::start(0);
+        let mut t = 0;
+        for _ in 0..5 {
+            while p.poll(t) != Probe::Send {
+                t += 1;
+            }
+        }
+        p.answered();
+        // Five more unanswered are allowed again, each 30 s apart.
+        let at = t;
+        let mut sends = 0;
+        loop {
+            t += 1;
+            match p.poll(t) {
+                Probe::Send => sends += 1,
+                Probe::GiveUp => break,
+                Probe::Wait => {}
+            }
+        }
+        assert_eq!(sends, PROBE_UNANSWERED as usize);
+        // The wait the answer came in, then one after each of the six.
+        assert_eq!(t - at, (PROBE_UNANSWERED as u64 + 1) * PROBE_MAX_TICKS);
+    }
+
+    #[test]
+    fn a_window_held_at_zero_is_given_up_at_the_cap() {
+        let (sent, gave_up) = drive(7, 7 + HELD_IDLE_TICKS + 10, true);
+        assert_eq!(gave_up, Some(HELD_IDLE_TICKS));
+        assert!(sent.len() > 8);
+        // A cap is a cap even past a probe that was due.
+        let mut p = Persist::start(0);
+        assert_eq!(p.poll(HELD_IDLE_TICKS), Probe::GiveUp);
+        assert_eq!(p.poll(HELD_IDLE_TICKS - 1), Probe::Send);
+    }
+
+    #[test]
+    fn nothing_before_the_first_probe() {
+        let mut p = Persist::start(100);
+        for t in 100..100 + PROBE_FIRST_TICKS {
+            assert_eq!(p.poll(t), Probe::Wait);
+        }
+        assert_eq!(p.poll(100 + PROBE_FIRST_TICKS), Probe::Send);
     }
 
     #[test]
