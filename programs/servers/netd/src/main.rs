@@ -4134,6 +4134,12 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
     /// or sent again, does not set it back, so a stale window of 0 cannot
     /// shut an open window (the second review of #530).
     snd_wl: (u32, u32),
+    /// The idle reap closed it (`dialslots::Verdict::Close`). Its status
+    /// still reads Reset, but the reap does not keep it for its task as it
+    /// keeps a slot cut by a give-up or the peer's RST: a sleeping program
+    /// would hold its slot five minutes (the third review of #530, the
+    /// second of #509).
+    reaped: bool,
     /// The persist timer while [`Wire::persisting`] (step 3 of the same
     /// plan): made when the window shuts with bytes to send, dropped when it
     /// opens. Its schedule and bounds are `dialslots::Persist`'s.
@@ -4396,6 +4402,7 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
         cut: false,
         snd_wnd: 0,
         snd_wl: (0, 0),
+        reaped: false,
         persist: None,
         announce_port: 0,
         parent: DIAL_NO_PARENT,
@@ -7217,6 +7224,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         c.fin_sent = true;
                         c.snd_nxt = c.snd_nxt.wrapping_add(1);
                         c.retx_deadline = t + DIAL_RETX_WAIT;
+                        c.retries = 0;
                     } else if c.state == DialState::Closing && c.fin_sent && t >= c.retx_deadline {
                         // Give up waiting for the FIN-ACK: the peer never sent
                         // its FIN, so a cut, like every give-up. A RST only
@@ -7224,9 +7232,19 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         // ACKed it has everything, and is only slow to close
                         // its own half; a RST would turn its clean end of file
                         // into a reset (the second review of #530).
+                        // Unacknowledged, the FIN is sent again, as data is,
+                        // before any RST: an ACK lost or slow on the LAN must
+                        // not reset a peer that has everything (the third
+                        // review of #530).
                         if c.snd_una == c.snd_nxt {
                             c.cut_short();
                             c.state = DialState::Closed;
+                        } else if c.retries < DIAL_DATA_TRIES {
+                            if let Some(nn) = c.segment(mac, c.snd_nxt.wrapping_sub(1), c.rcv_nxt, TCP_FIN | TCP_ACK, false, &[], &mut frame) {
+                                let _ = send(&frame[..nn]);
+                            }
+                            c.retries += 1;
+                            c.retx_deadline = t + DIAL_RETX_WAIT;
                         } else {
                             c.give_up(mac, &mut frame);
                         }
@@ -7280,12 +7298,13 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                 last_activity: c.last_activity,
                 held: dialslots::held(c.owner, c.pending, tasks),
                 persisting: c.persisting(),
-                cut: c.cut,
+                cut: c.cut && !c.reaped,
             };
             match dialslots::reap(&life, t, idle_ticks, when) {
                 dialslots::Verdict::Keep => false,
                 dialslots::Verdict::Close { release } => {
                     c.cut_short();
+                    c.reaped = true;
                     c.state = DialState::Closing;
                     c.released |= release;
                     false
@@ -7397,7 +7416,10 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                     }
                     c.snd_una = s.ack;
                     c.retries = 0;
-                    if c.inflight == 0 {
+                    // On `/net/tcp` a part ACKed with bytes still in flight is
+                    // a retransmit the window cut short: the rest goes at
+                    // once, not a timeout later (the third review of #530).
+                    if c.inflight == 0 || F {
                         c.retx_deadline = 0;
                     }
                 }
@@ -7419,9 +7441,12 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                     c.snd_wl = (s.seq, s.ack);
                     // An answer to the persist timer's probes, and the end of
                     // the timer once the window is open.
+                    // The tries are not reset here: only an ACK that moves
+                    // `snd_una` resets them, so a peer that reopens its window
+                    // and then refuses what is sent into it, again and again,
+                    // runs them out (the third review of #530).
                     if c.snd_wnd > 0 {
                         if c.persist.take().is_some() {
-                            c.retries = 0;
                             c.retx_deadline = 0;
                         }
                     } else if let Some(p) = c.persist.as_mut() {

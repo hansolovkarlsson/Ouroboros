@@ -307,6 +307,10 @@ pub struct Life {
     /// the idle reap, and a client asleep past the table's idle period
     /// after a persist give-up found its slot gone and its `status` empty
     /// (the first review of #530, check 4 of `make test-dial-persist`).
+    /// Only a cut its task has to learn: a give-up or the peer's RST. A
+    /// slot the idle reap closed itself is passed as not cut, or every
+    /// sleeping program's slot would be held five minutes (the third review
+    /// of #530).
     pub cut: bool,
 }
 
@@ -485,7 +489,9 @@ pub enum Probe {
 /// - **A peer that answers none is gone** (D3): once [`PROBE_UNANSWERED`]
 ///   probes in a row have had no answer and the last one's wait is over, the
 ///   connection is given up on, about a minute and a half after the window
-///   shut. Any segment from the peer is an answer ([`Persist::answered`]);
+///   shut. netd counts as an answer ([`Persist::answered`]) the peer's ACK
+///   of what was sent, no older than the segment that last set the window
+///   and still showing 0 (one that shows room ends the timer);
 ///   the waits keep their length, so a peer that answers each with 0 is
 ///   asked every 30 s.
 /// - **A window held at 0 has a cap** (D2): [`HELD_IDLE_TICKS`] after it

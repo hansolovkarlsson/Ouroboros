@@ -16,14 +16,15 @@ is this script, at 10.0.2.2, as in `test-net-dial.py`, whose frame helpers
 it takes. The guest runs `dialprobe pour <port> 65536`, a listener that
 writes 65536 bytes of a pattern to the one connection it accepts; this
 script connects and is the reader, and decides every window the guest
-sees. Four runs:
+sees. Five runs:
 
   A  (checks 1 to 3) a reader that pauses and comes back.
      1. **The window is honoured.** Advertised 100, no data segment from
         the guest is longer than 100.
      2. **A zero window is held, not given up.** Shut as a full receiver
         shuts it: the segment in flight refused, its ACK the old one with a
-        window of 0, so the guest must take back what it sent (runs B and C
+        window of 0, so the guest has bytes in flight it must not send into
+        the window again, and probes instead (runs B and C
         shut it with nothing in flight). Held at 0 for ZERO_HOLD_S, every
         probe answered with 0: the guest probes (a
         segment with no data; the first within FIRST_PROBE_S, none more
@@ -32,7 +33,8 @@ sees. Four runs:
      3. **A lost update is recovered by a probe.** The window is opened
         only in the answer to a probe, as if the reader's own update had
         been lost: data must follow within RESUME_S, all 65536 bytes must
-        arrive in order, byte for byte, with the guest's FIN, no RST while
+        arrive in order, byte for byte, with the guest's FIN (its first copy
+        ignored, so it must be sent again with no RST first), no RST while
         the reader, its FIN ACKed, holds its own half open HALF_CLOSE_S, and `pour`
         must say `poured 65536 closed`.
   B  (check 4) a reader that dies. After the window is shut this script
@@ -48,6 +50,10 @@ sees. Four runs:
      script ACKs nothing after the handshake: the guest's data tries run out
      and it must send its RST at the reader's next sequence number, not
      past the bytes it had in flight, and `pour` must read `Reset`.
+  E  (check 8) a reader that teases: every probe answered with a window of
+     1, the byte sent into it refused. No progress, so the guest's tries
+     must run out within TEASE_WAIT_S, a RST at the reader's next sequence
+     number, and `pour` must read `Reset`.
   C  (check 5) a reader that never reads. Every probe answered with 0: the
      guest must give up at the cap, `dialslots::HELD_IDLE_TICKS` (D2, five
      minutes), no sooner than CAP_S less CAP_EARLY_S and no later than
@@ -66,7 +72,7 @@ into the zero window and the connection given up in about 2 s; the bytes
 short), and checks 4 and 5 fail too, on the missing RST. That run is the
 control that comes first, recorded in make-targets.md.
 
-`DIAL_PERSIST_RUNS=AB` (say; the runs are A, B, C and D) runs only those runs, for a control that
+`DIAL_PERSIST_RUNS=AB` (say; the runs are A, B, C, D and E) runs only those runs, for a control that
 needs one; a run left out is reported as not run, and the verdict is then
 INCONCLUSIVE, never a pass.
 
@@ -120,8 +126,9 @@ DEAD_WAIT_S = 240
 TAKE_FIRST = 1024
 NAP_MS = 20000
 HALF_CLOSE_S = 5
+TEASE_WAIT_S = 120
 NEVER_ACK_WAIT_S = 30
-RUNS = os.environ.get("DIAL_PERSIST_RUNS", "ABCD").upper()
+RUNS = os.environ.get("DIAL_PERSIST_RUNS", "ABCDE").upper()
 
 
 def source_const(path, name):
@@ -355,13 +362,18 @@ def main():
                         opened = time.monotonic()
                     else:
                         r.ack(0)
-                resumed, half_rst = None, False
+                resumed, half_rst, fin_dropped = None, False, False
                 if opened is not None:
                     end = time.monotonic() + 180
                     while not r.fin and time.monotonic() < end:
                         t = r.next(end - time.monotonic())
                         if t is None or t[5] & RST:
                             break
+                        if t[5] & FIN and not fin_dropped:
+                            # Its first FIN lost: it must come again, with no
+                            # RST first (the third review of #530).
+                            fin_dropped = True
+                            continue
                         if r.take(t) and resumed is None and t[6]:
                             resumed = time.monotonic() - opened
                         r.ack(OPEN_WINDOW)
@@ -382,6 +394,7 @@ def main():
                 check(opened is not None and resumed is not None and resumed <= RESUME_S and whole and r.fin
                       and not half_rst and last == f"dialprobe: poured {POUR} closed",
                       f"3. opened only in a probe's answer, the guest resumes and all {POUR} bytes arrive in order with its FIN, "
+                      f"sent again when the first is lost, "
                       f"and no RST while the reader holds its half open {HALF_CLOSE_S} s "
                       f"({'no probe to answer' if opened is None else 'no data after it' if resumed is None else f'data {resumed:.1f} s after'}, "
                       f"{len(r.got)} bytes, {'right' if whole else 'a right start, short' if bytes(r.got) == pattern(len(r.got)) else 'not the pattern'}, "
@@ -433,6 +446,40 @@ def main():
                       + f", pour said {last!r})")
             g.wait_for("# ", timeout=30)
 
+            # Run E: a reader that teases (check 8). Every probe answered
+            # with a window of 1, every byte sent into it refused (its ACK
+            # the old one, the window 0): no progress, so the tries must run
+            # out and the guest give up with a RST, where resetting them at
+            # each reopen held the slot for ever (the third review of #530).
+            since = len(g.transcript())
+            r = start(9404, 44104, 2048) if "E" in RUNS else None
+            if "E" not in RUNS:
+                pass
+            elif r is None or not fill_first(r, 2048):
+                check(False, "run E: `dialprobe pour 9404` listens, this script connects, and data comes")
+            else:
+                r.ack(0)
+                teases, rst_seq, end = 0, None, time.monotonic() + TEASE_WAIT_S
+                while time.monotonic() < end:
+                    t = r.next(end - time.monotonic())
+                    if t is None:
+                        break
+                    if t[5] & RST:
+                        rst_seq = t[3]
+                        break
+                    if is_probe(t):
+                        r.ack(1)
+                        teases += 1
+                    elif t[6]:
+                        r.ack(0)
+                last = poured(since, 30)
+                check(rst_seq is not None and rst_seq == r.rcv_nxt and last is not None and last.endswith("stopped Reset"),
+                      f"8. a reader that reopens by a byte and refuses it is given up on within {TEASE_WAIT_S} s, with a RST at its "
+                      f"next sequence number, and `pour` reads Reset ({teases} reopenings, "
+                      + ("no RST" if rst_seq is None else f"RST at {rst_seq - r.rcv_nxt:+d} from the reader's next")
+                      + f", pour said {last!r})")
+            g.wait_for("# ", timeout=30)
+
             # Run C: a reader that answers every probe with 0 (check 5).
             since = len(g.transcript())
             r = start(9402, 44102, 2048, NAP_MS) if "C" in RUNS else None
@@ -473,7 +520,7 @@ def main():
         check(False, "the boot reaches netd and a login")
     check(faults == 0, f"no fault lines in QEMU's trace ({faults})")
     failed = sum(1 for ok, _ in checks if not ok)
-    left = "".join(x for x in "ABCD" if x not in RUNS)
+    left = "".join(x for x in "ABCDE" if x not in RUNS)
     if left and not failed:
         print(f"{RIG}: INCONCLUSIVE, run(s) {left} not run (DIAL_PERSIST_RUNS={RUNS})")
         return drive_qemu.INCONCLUSIVE
