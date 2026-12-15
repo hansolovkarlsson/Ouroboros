@@ -170,8 +170,14 @@ the FIN give-up resetting a peer that had ACKed our FIN and was only
 slow to close its own half (a RST now only while our FIN is
 unacknowledged, and check 3 holds the half open 5 s), a retransmit not
 bounded by the window, a persist timer surviving between two waits, and
-no SND.WL1/WL2 order on the window; the last three no run reaches. Ten
-controls, all failing their own check; step 5's rigs passed again.
+no SND.WL1/WL2 order on the window; the last three no run reaches. **The
+third review of #530** found a lost ACK of our FIN reset a peer that had
+everything (the FIN is now resent first, and netd's loop keeps its timer
+while it is unacknowledged, which it did not), a reader reopening by a
+byte and refusing it held its slot for ever (the tries now reset only on
+progress; run E), and the reap's own close kept slots five minutes (only
+a give-up's or the peer's cut now does). Twelve controls, all failing
+their own check; step 5's rigs passed again.
 
 **Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume
