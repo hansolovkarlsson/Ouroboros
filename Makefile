@@ -2538,7 +2538,7 @@ test-dial-download: disk
 # The /net/tcp sender against a reader that shuts its window
 # (scripts/test-dial-persist.py, the persist timer's step 1,
 # docs/roadmap/roadmap-persist-timer.md): one boot on a socket netdev whose
-# far end is the script, the reader of `dialprobe pour`. About ten minutes.
+# far end is the script, the reader of `dialprobe pour`. About twelve minutes.
 test-dial-persist: image
 	python3 scripts/test-dial-persist.py
 

@@ -4129,6 +4129,11 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
     /// the sender sends no more than it, and nothing while it is 0; the other
     /// tables do not read it (D1).
     snd_wnd: u16,
+    /// The sequence and acknowledgment numbers of the segment that last set
+    /// `snd_wnd` (RFC 793's SND.WL1 and SND.WL2): an older segment, reordered
+    /// or sent again, does not set it back, so a stale window of 0 cannot
+    /// shut an open window (the second review of #530).
+    snd_wl: (u32, u32),
     /// The persist timer while [`Wire::persisting`] (step 3 of the same
     /// plan): made when the window shuts with bytes to send, dropped when it
     /// opens. Its schedule and bounds are `dialslots::Persist`'s.
@@ -4390,6 +4395,7 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
         peer_fin: false,
         cut: false,
         snd_wnd: 0,
+        snd_wl: (0, 0),
         persist: None,
         announce_port: 0,
         parent: DIAL_NO_PARENT,
@@ -7165,6 +7171,13 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                     // while it is 0 (the persist timer's step 2; D6: however
                     // little it is, with no sender-side silly-window rule).
                     let room = if F { c.snd_wnd as usize } else { usize::MAX };
+                    // A timer outlives no wait: one left from a wait that
+                    // ended with everything ACKed and the window still 0
+                    // would start the next wait with its old clock and count
+                    // (the second review of #530).
+                    if !c.persisting() {
+                        c.persist = None;
+                    }
                     if c.inflight == 0 && c.slen > 0 && room > 0 {
                         let chunk = c.slen.min(DIAL_MSS).min(room);
                         if let Some(nn) = c.segment(mac, c.snd_nxt, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..chunk], &mut frame) {
@@ -7187,7 +7200,11 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                     } else if c.inflight > 0 && t >= c.retx_deadline && room > 0 {
                         if c.retries >= DIAL_DATA_TRIES {
                             c.give_up(mac, &mut frame);
-                        } else if let Some(nn) = c.segment(mac, c.snd_una, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..c.inflight], &mut frame) {
+                        } else if let Some(nn) = c.segment(mac, c.snd_una, c.rcv_nxt, TCP_PSH | TCP_ACK, false, &c.sbuf[..c.inflight.min(room)], &mut frame) {
+                            // No more than the window again: bytes past it
+                            // stay in flight for the next try (the second
+                            // review of #530: a window reopened smaller than
+                            // what was in flight took it all at once).
                             let _ = send(&frame[..nn]);
                             c.retries += 1;
                             c.retx_deadline = t + DIAL_RETX_WAIT;
@@ -7202,8 +7219,17 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         c.retx_deadline = t + DIAL_RETX_WAIT;
                     } else if c.state == DialState::Closing && c.fin_sent && t >= c.retx_deadline {
                         // Give up waiting for the FIN-ACK: the peer never sent
-                        // its FIN, so a cut, like every give-up.
-                        c.give_up(mac, &mut frame);
+                        // its FIN, so a cut, like every give-up. A RST only
+                        // while our FIN is unacknowledged: a peer that has
+                        // ACKed it has everything, and is only slow to close
+                        // its own half; a RST would turn its clean end of file
+                        // into a reset (the second review of #530).
+                        if c.snd_una == c.snd_nxt {
+                            c.cut_short();
+                            c.state = DialState::Closed;
+                        } else {
+                            c.give_up(mac, &mut frame);
+                        }
                     } else if c.persisting() {
                         // The peer's window is 0 and there is more to send:
                         // probe it on the persist timer's schedule, and give
@@ -7320,6 +7346,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
         if c.state == DialState::Accepting && s.flags & TCP_ACK != 0 && s.ack == c.isn.wrapping_add(1) {
             c.snd_una = c.isn.wrapping_add(1);
             c.snd_wnd = s.window;
+            c.snd_wl = (s.seq, s.ack);
             c.state = DialState::Established;
             c.retx_deadline = 0;
             c.retries = 0;
@@ -7331,6 +7358,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                     c.snd_una = c.snd_nxt;
                     c.rcv_nxt = s.seq.wrapping_add(1);
                     c.snd_wnd = s.window;
+                    c.snd_wl = (s.seq, s.ack);
                     c.state = DialState::Established;
                     c.retx_deadline = 0;
                     c.retries = 0;
@@ -7385,8 +7413,10 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
                 // from nothing when the window opens. Not taken back into the
                 // send buffer: moving `snd_nxt` back let a later ACK of those
                 // bytes pass it (the first review of #530).
-                if F && s.flags & TCP_ACK != 0 && !seq_gt(c.snd_una, s.ack) && !seq_gt(s.ack, c.snd_nxt) {
+                let newer = seq_gt(s.seq, c.snd_wl.0) || (s.seq == c.snd_wl.0 && !seq_gt(c.snd_wl.1, s.ack));
+                if F && s.flags & TCP_ACK != 0 && !seq_gt(c.snd_una, s.ack) && !seq_gt(s.ack, c.snd_nxt) && newer {
                     c.snd_wnd = s.window;
+                    c.snd_wl = (s.seq, s.ack);
                     // An answer to the persist timer's probes, and the end of
                     // the timer once the window is open.
                     if c.snd_wnd > 0 {

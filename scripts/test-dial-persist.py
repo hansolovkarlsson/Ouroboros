@@ -16,7 +16,7 @@ is this script, at 10.0.2.2, as in `test-net-dial.py`, whose frame helpers
 it takes. The guest runs `dialprobe pour <port> 65536`, a listener that
 writes 65536 bytes of a pattern to the one connection it accepts; this
 script connects and is the reader, and decides every window the guest
-sees. Three runs:
+sees. Four runs:
 
   A  (checks 1 to 3) a reader that pauses and comes back.
      1. **The window is honoured.** Advertised 100, no data segment from
@@ -32,7 +32,8 @@ sees. Three runs:
      3. **A lost update is recovered by a probe.** The window is opened
         only in the answer to a probe, as if the reader's own update had
         been lost: data must follow within RESUME_S, all 65536 bytes must
-        arrive in order, byte for byte, with the guest's FIN, and `pour`
+        arrive in order, byte for byte, with the guest's FIN, no RST while
+        the reader, its FIN ACKed, holds its own half open HALF_CLOSE_S, and `pour`
         must say `poured 65536 closed`.
   B  (check 4) a reader that dies. After the window is shut this script
      sends nothing at all. The guest must give up within DEAD_WAIT_S,
@@ -60,7 +61,7 @@ The schedule's numbers (D3: 1 s, doubling to 30 s, six unanswered) are
 wall-clock bounds here are loose upward and tight only downward.
 
 **On `main` before step 2 this rig must fail checks 1 to 3** for the
-stated reasons (a 512-byte segment into a window of 100; data sent again
+stated reasons (256-byte segments, pour's writes, into a window of 100; data sent again
 into the zero window and the connection given up in about 2 s; the bytes
 short), and checks 4 and 5 fail too, on the missing RST. That run is the
 control that comes first, recorded in make-targets.md.
@@ -70,7 +71,7 @@ needs one; a run left out is reported as not run, and the verdict is then
 INCONCLUSIVE, never a pass.
 
 A firmware stall is INCONCLUSIVE (drive_qemu.boot_stalled). The transcript
-is build/dial-persist.txt. About ten minutes. Run it whenever `netd`'s
+is build/dial-persist.txt. About twelve minutes. Run it whenever `netd`'s
 `/net/tcp` sender changes: `pump_dials`, `dial_on_segment`'s ACK arm,
 `Wire`'s window, probe or give-ups, `dialslots`'s persist schedule, or
 `dialprobe pour`.
@@ -118,6 +119,7 @@ DEAD_PROBES = 6
 DEAD_WAIT_S = 240
 TAKE_FIRST = 1024
 NAP_MS = 20000
+HALF_CLOSE_S = 5
 NEVER_ACK_WAIT_S = 30
 RUNS = os.environ.get("DIAL_PERSIST_RUNS", "ABCD").upper()
 
@@ -353,7 +355,7 @@ def main():
                         opened = time.monotonic()
                     else:
                         r.ack(0)
-                resumed = None
+                resumed, half_rst = None, False
                 if opened is not None:
                     end = time.monotonic() + 180
                     while not r.fin and time.monotonic() < end:
@@ -364,15 +366,26 @@ def main():
                             resumed = time.monotonic() - opened
                         r.ack(OPEN_WINDOW)
                     if r.fin:
+                        # Its FIN ACKed above, the reader keeps its own half
+                        # open a while, as an application slow to close does:
+                        # the guest must wait, not reset a peer that has
+                        # everything (the second review of #530).
+                        end = time.monotonic() + HALF_CLOSE_S
+                        while time.monotonic() < end:
+                            t = r.next(end - time.monotonic())
+                            if t is not None and t[5] & RST:
+                                half_rst = True
+                                break
                         r.send(FIN | ACK, OPEN_WINDOW)
                 last = poured(since, 20)
                 whole = bytes(r.got) == pattern(POUR)
                 check(opened is not None and resumed is not None and resumed <= RESUME_S and whole and r.fin
-                      and last == f"dialprobe: poured {POUR} closed",
-                      f"3. opened only in a probe's answer, the guest resumes and all {POUR} bytes arrive in order with its FIN "
+                      and not half_rst and last == f"dialprobe: poured {POUR} closed",
+                      f"3. opened only in a probe's answer, the guest resumes and all {POUR} bytes arrive in order with its FIN, "
+                      f"and no RST while the reader holds its half open {HALF_CLOSE_S} s "
                       f"({'no probe to answer' if opened is None else 'no data after it' if resumed is None else f'data {resumed:.1f} s after'}, "
                       f"{len(r.got)} bytes, {'right' if whole else 'a right start, short' if bytes(r.got) == pattern(len(r.got)) else 'not the pattern'}, "
-                      f"{'FIN' if r.fin else 'no FIN'}, pour said {last!r})")
+                      f"{'FIN' if r.fin else 'no FIN'}{', a RST after it' if half_rst else ''}, pour said {last!r})")
             g.wait_for("# ", timeout=30)
 
             # Run B: a reader that dies once the window is shut (check 4).
@@ -460,7 +473,7 @@ def main():
         check(False, "the boot reaches netd and a login")
     check(faults == 0, f"no fault lines in QEMU's trace ({faults})")
     failed = sum(1 for ok, _ in checks if not ok)
-    left = "".join(x for x in "ABC" if x not in RUNS)
+    left = "".join(x for x in "ABCD" if x not in RUNS)
     if left and not failed:
         print(f"{RIG}: INCONCLUSIVE, run(s) {left} not run (DIAL_PERSIST_RUNS={RUNS})")
         return drive_qemu.INCONCLUSIVE

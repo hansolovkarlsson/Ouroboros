@@ -1165,7 +1165,7 @@ mod tests {
             }
         }
         p.answered();
-        // Five more unanswered are allowed again, each 30 s apart.
+        // Six more unanswered are allowed again, each 30 s apart.
         let at = t;
         let mut sends = 0;
         loop {
