@@ -12,6 +12,12 @@
 //!
 //! The rules, each one a line below:
 //!
+//! - **A slot whose persist timer runs is never freed here** ([`Life::persisting`]):
+//!   the timer has bounds of its own, six unanswered probes or five minutes
+//!   at 0 (the first review of #530). Released or orphaned too: its client
+//!   wrote its answer and closed or exited, and a reader paused on it still
+//!   gets the tail; so a peer holding its window at 0 holds the slot up to
+//!   the cap, by design (the fourth review of #530 asked).
 //! - **A slot with a request parked is never freed here.** It belongs to
 //!   `service_remotes`, which must answer the blocked caller before the slot
 //!   goes (the review of #149).
@@ -290,6 +296,26 @@ pub struct Life {
     /// leaves unreleased for the client, and one closed with bytes unread
     /// it keeps.
     pub held: bool,
+    /// Its peer's window is 0 and it has bytes to send: its persist timer
+    /// ([`Persist`]) is running, with bounds of its own, so the idle reap
+    /// leaves it alone. Its probes are 16 s and then 30 s apart, past the
+    /// `/net/tcp` table's 12 s idle period, and a client that has written
+    /// `close` and gone touches the slot no more: reaped as idle, a paused
+    /// reader's connection was freed with its unsent tail and nothing said
+    /// (the first review of #530).
+    pub persisting: bool,
+    /// Its connection was cut, not closed by the peer's FIN: its `status`
+    /// reads `Reset` ([`State::status`]), which its task has yet to learn.
+    /// Something left in it, like bytes unread: an empty slot is freed by
+    /// the idle reap, and a client asleep past the table's idle period
+    /// after a persist give-up found its slot gone and its `status` empty
+    /// (the first review of #530, check 4 of `make test-dial-persist`).
+    /// Only a cut its task has to learn: a give-up or the peer's RST. A
+    /// slot the idle reap closed itself, or one whose connect failed (its
+    /// caller was told), is passed as not cut, or every sleeping program's
+    /// slot would be held five minutes (the third and fourth reviews of
+    /// #530).
+    pub cut: bool,
 }
 
 /// What [`reap`] decides for a slot.
@@ -330,7 +356,8 @@ pub fn idle(life: &Life, now: u64, idle_ticks: u64) -> bool {
 pub const HELD_IDLE_TICKS: u64 = 15_000;
 
 /// Whether a slot has nothing in it for its task: never connected or
-/// announced (`Idle`), or closed with nothing left to read. Held or not, the
+/// announced (`Idle`), or closed by its peer's FIN with nothing left to read
+/// (a cut one still has its `Reset` to tell, [`Life::cut`]). Held or not, the
 /// idle reap frees it: two sleeping programs that each cloned their share
 /// held the whole table until they exited (the second review of #509). Its
 /// task loses nothing, and since the owner its next `ctl`, `data` or
@@ -339,14 +366,14 @@ pub const HELD_IDLE_TICKS: u64 = 15_000;
 /// old handle reaches the new connection (`docs/ROADMAP.md`, a program's
 /// late `close`).
 pub fn empty(life: &Life) -> bool {
-    life.state == State::Idle || (life.state == State::Closed && life.drained)
+    life.state == State::Idle || (life.state == State::Closed && life.drained && !life.cut)
 }
 
 /// Whether a slot stays, starts closing, or is freed, by the rules in the
 /// module doc. `idle_ticks` is the table's idle reap, `when` its rule for a
 /// `Closed` slot.
 pub fn reap(life: &Life, now: u64, idle_ticks: u64, when: Reap) -> Verdict {
-    if life.parked {
+    if life.parked || life.persisting {
         return Verdict::Keep;
     }
     let idle = idle(life, now, idle_ticks);
@@ -434,6 +461,94 @@ pub fn may_open(state: State) -> bool {
     state == State::Idle
 }
 
+/// The first probe of a shut window, a second after it shut: 50 of the
+/// kernel's 20 ms ticks (D3 of `docs/roadmap/roadmap-persist-timer.md`).
+pub const PROBE_FIRST_TICKS: u64 = 50;
+/// The longest wait between two probes, 30 s; each wait doubles up to it.
+pub const PROBE_MAX_TICKS: u64 = 1_500;
+/// How many probes in a row may go unanswered: past the sixth's wait the
+/// peer is taken for gone (D3).
+pub const PROBE_UNANSWERED: u8 = 6;
+
+/// What the persist timer asks of the sender ([`Persist::poll`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Probe {
+    /// Nothing yet.
+    Wait,
+    /// Send a probe now (a segment with no data at `snd_una - 1`, D5, which
+    /// the peer must answer with its window).
+    Send,
+    /// Give the connection up: cut it and tell the peer (D4).
+    GiveUp,
+}
+
+/// **The persist timer** of a `/net/tcp` connection whose peer's window is 0
+/// and that has bytes to send (RFC 1122 4.2.2.17; the persist timer's plan,
+/// `docs/roadmap/roadmap-persist-timer.md`). Before it, `netd` counted a shut
+/// window as loss and cut the connection about 2 s into a reader's pause.
+///
+/// - **Probes back off** (D3): the first [`PROBE_FIRST_TICKS`] after the
+///   window shut, each wait after it twice the last, up to
+///   [`PROBE_MAX_TICKS`]: 1, 2, 4, 8, 16, then 30 s apart.
+/// - **A peer that answers none is gone** (D3): once [`PROBE_UNANSWERED`]
+///   probes in a row have had no answer and the last one's wait is over, the
+///   connection is given up on, about a minute and a half after the window
+///   shut. netd counts as an answer ([`Persist::answered`]) the peer's ACK
+///   of what was sent, no older than the segment that last set the window
+///   and still showing 0 (one that shows room ends the timer);
+///   the waits keep their length, so a peer that answers each with 0 is
+///   asked every 30 s.
+/// - **A window held at 0 has a cap** (D2): [`HELD_IDLE_TICKS`] after it
+///   shut, five minutes, the connection is given up on, answered or not. A
+///   peer that answers and never reads would otherwise hold one of the
+///   table's three slots for the boot, which is the bound the abandoned
+///   persist timer removed (`docs/ROADMAP.md`).
+///
+/// It is made when the window shuts with bytes to send, and dropped when the
+/// window opens; `netd` holds it in the connection, and the clock is passed
+/// in, so every answer is walked on the host.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Persist {
+    /// When the window shut (a tick).
+    since: u64,
+    /// When the next probe is due, or the give-up after the last one.
+    next: u64,
+    /// The wait after the next probe.
+    wait: u64,
+    /// Probes in a row with no answer.
+    unanswered: u8,
+}
+
+impl Persist {
+    /// The timer of a window that shut at `now`.
+    pub fn start(now: u64) -> Persist {
+        Persist { since: now, next: now + PROBE_FIRST_TICKS, wait: PROBE_FIRST_TICKS * 2, unanswered: 0 }
+    }
+
+    /// What to do at `now`. A [`Probe::Send`] counts the probe as
+    /// unanswered until [`Persist::answered`] says otherwise.
+    pub fn poll(&mut self, now: u64) -> Probe {
+        if now.saturating_sub(self.since) >= HELD_IDLE_TICKS {
+            return Probe::GiveUp;
+        }
+        if now < self.next {
+            return Probe::Wait;
+        }
+        if self.unanswered >= PROBE_UNANSWERED {
+            return Probe::GiveUp;
+        }
+        self.unanswered += 1;
+        self.next = now + self.wait;
+        self.wait = (self.wait * 2).min(PROBE_MAX_TICKS);
+        Probe::Send
+    }
+
+    /// The peer sent a segment: the probes so far are answered.
+    pub fn answered(&mut self) {
+        self.unanswered = 0;
+    }
+}
+
 /// Whether sequence number `a` is after `b`, modulo 2^32 (RFC 793's
 /// comparison): `netd`'s one copy.
 pub fn seq_gt(a: u32, b: u32) -> bool {
@@ -459,13 +574,15 @@ mod tests {
             parked: false,
             last_activity: 0,
             held: false,
+            persisting: false,
+            cut: false,
         }
     }
 
     /// Every combination of state and flag, at activity 0.
     fn every_life() -> impl Iterator<Item = Life> {
         State::ALL.into_iter().flat_map(|state| {
-            (0..32u8).map(move |bits| Life {
+            (0..128u8).map(move |bits| Life {
                 state,
                 released: bits & 1 != 0,
                 pending: bits & 2 != 0,
@@ -473,6 +590,8 @@ mod tests {
                 parked: bits & 8 != 0,
                 last_activity: 0,
                 held: bits & 16 != 0,
+                persisting: bits & 32 != 0,
+                cut: bits & 64 != 0,
             })
         })
     }
@@ -490,8 +609,43 @@ mod tests {
     }
 
     #[test]
+    fn a_persisting_slot_is_never_freed_or_closed() {
+        for l in every_life().filter(|l| l.persisting) {
+            for when in BOTH {
+                assert_eq!(reap(&l, SOON, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+                assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_slot_its_task_holds_waits_for_its_task() {
+        // Idle past the table's period, closed and read: kept while held,
+        // so its `status` can still say Reset; freed once no task holds it,
+        // and by the long backstop in any case.
+        let l = Life {
+            state: State::Closed,
+            released: false,
+            pending: false,
+            drained: true,
+            parked: false,
+            last_activity: 0,
+            held: true,
+            persisting: false,
+            cut: true,
+        };
+        // Its `Reap::WhenReleased` table: a slot not released (a `Closed`
+        // slot is freed by `WhenClosed` once read, whatever it holds).
+        let when = Reap::WhenReleased;
+        assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep);
+        assert_eq!(reap(&Life { held: false, ..l }, LATE, IDLE, when), Verdict::Free);
+        assert_eq!(reap(&l, HELD_IDLE_TICKS + 1, IDLE, when), Verdict::Free);
+        assert_eq!(reap(&Life { cut: false, ..l }, LATE, IDLE, when), Verdict::Free);
+    }
+
+    #[test]
     fn a_listener_is_never_idle() {
-        for l in every_life().filter(|l| l.state == State::Listening && !l.parked) {
+        for l in every_life().filter(|l| l.state == State::Listening && !l.parked && !l.persisting) {
             assert!(!idle(&l, LATE, IDLE));
             for when in BOTH {
                 assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
@@ -501,7 +655,7 @@ mod tests {
 
     #[test]
     fn an_idle_open_connection_is_closed_before_it_is_freed() {
-        for l in every_life().filter(|l| l.state == State::Established && !l.parked) {
+        for l in every_life().filter(|l| l.state == State::Established && !l.parked && !l.persisting) {
             for when in BOTH {
                 let release = !l.held;
                 assert_eq!(
@@ -525,7 +679,7 @@ mod tests {
     #[test]
     fn any_other_idle_slot_no_task_holds_is_freed() {
         for l in every_life().filter(|l| {
-            !l.parked && !l.held && !matches!(l.state, State::Listening | State::Established)
+            !l.parked && !l.persisting && !l.held && !matches!(l.state, State::Listening | State::Established)
         }) {
             for when in BOTH {
                 assert_eq!(reap(&l, LATE, IDLE, when), Verdict::Free, "{l:?} {when:?}");
@@ -553,7 +707,7 @@ mod tests {
     /// is closed.
     #[test]
     fn inside_the_period_only_closed_slots_go() {
-        for l in every_life().filter(|l| !l.parked && l.state != State::Closed) {
+        for l in every_life().filter(|l| !l.parked && !l.persisting && l.state != State::Closed) {
             for when in BOTH {
                 assert_eq!(reap(&l, SOON, IDLE, when), Verdict::Keep, "{l:?} {when:?}");
             }
@@ -562,7 +716,7 @@ mod tests {
 
     #[test]
     fn when_closed_frees_a_closed_slot_once_its_buffer_is_read() {
-        for l in every_life().filter(|l| l.state == State::Closed && !l.parked) {
+        for l in every_life().filter(|l| l.state == State::Closed && !l.parked && !l.persisting) {
             let want = if l.drained {
                 Verdict::Free
             } else {
@@ -629,7 +783,7 @@ mod tests {
     /// only when `Closed` and nothing is owed on it.
     #[test]
     fn the_table_inside_the_period() {
-        for l in every_life().filter(|l| !l.parked) {
+        for l in every_life().filter(|l| !l.parked && !l.persisting) {
             for when in BOTH {
                 let owed_nothing = match when {
                     Reap::WhenClosed => l.drained,
@@ -655,7 +809,7 @@ mod tests {
     /// keeps a freed number's old task from reaching its next owner.
     #[test]
     fn the_idle_reap_frees_a_held_slot_only_when_it_is_empty() {
-        for l in every_life().filter(|l| l.held && !l.parked) {
+        for l in every_life().filter(|l| l.held && !l.parked && !l.persisting) {
             for when in BOTH {
                 let owed_nothing = match when {
                     Reap::WhenClosed => l.drained,
@@ -663,7 +817,7 @@ mod tests {
                 };
                 let want = match l.state {
                     State::Established => Verdict::Close { release: false },
-                    State::Closed if owed_nothing || l.drained => Verdict::Free,
+                    State::Closed if owed_nothing || (l.drained && !l.cut) => Verdict::Free,
                     State::Idle => Verdict::Free,
                     _ => Verdict::Keep,
                 };
@@ -705,7 +859,7 @@ mod tests {
     fn past_the_long_period_even_a_held_slot_goes() {
         let past = HELD_IDLE_TICKS + 1;
         const { assert!(LATE <= HELD_IDLE_TICKS, "the tests above run inside the long period") };
-        for l in every_life().filter(|l| l.held && !l.parked) {
+        for l in every_life().filter(|l| l.held && !l.parked && !l.persisting) {
             for when in BOTH {
                 let want = match l.state {
                     State::Listening => Verdict::Keep,
@@ -714,7 +868,11 @@ mod tests {
                 };
                 assert_eq!(reap(&l, past, IDLE, when), want, "{l:?} {when:?}");
                 // Exactly at the period it is still inside it.
-                if !empty(&l) && l.state == State::Closed && !l.released && !(l.pending && l.drained) {
+                let owed_nothing = match when {
+                    Reap::WhenClosed => l.drained,
+                    Reap::WhenReleased => l.released || (l.pending && l.drained),
+                };
+                if !empty(&l) && l.state == State::Closed && !owed_nothing {
                     assert_eq!(reap(&l, HELD_IDLE_TICKS, IDLE, when), Verdict::Keep, "{l:?} {when:?} at");
                 }
             }
@@ -968,6 +1126,89 @@ mod tests {
             let want: &[u8] = if s == State::Closed { b"Reset\n" } else { s.status_line() };
             assert_eq!(s.status(true), want, "{s:?}");
         }
+    }
+
+    /// Drive a timer from `start` to `end`, a tick at a time; the ticks a
+    /// probe was sent at, and the tick it gave up at, if it did. `answer`
+    /// says whether each probe is answered.
+    fn drive(start: u64, end: u64, answer: bool) -> (Vec<u64>, Option<u64>) {
+        let mut p = Persist::start(start);
+        let mut sent = Vec::new();
+        for t in start..end {
+            match p.poll(t) {
+                Probe::Wait => {}
+                Probe::Send => {
+                    sent.push(t - start);
+                    if answer {
+                        p.answered();
+                    }
+                }
+                Probe::GiveUp => return (sent, Some(t - start)),
+            }
+        }
+        (sent, None)
+    }
+
+    #[test]
+    fn probes_back_off_from_a_second_to_thirty() {
+        let (sent, gave_up) = drive(1_000, 1_000 + 6_000, true);
+        assert_eq!(&sent[..7], &[50, 150, 350, 750, 1_550, 3_050, 4_550]);
+        assert!(sent.windows(2).all(|w| w[1] - w[0] <= PROBE_MAX_TICKS));
+        assert_eq!(gave_up, None, "answered, it holds until the cap");
+    }
+
+    #[test]
+    fn six_unanswered_probes_give_up_after_the_last_ones_wait() {
+        let (sent, gave_up) = drive(0, HELD_IDLE_TICKS, false);
+        assert_eq!(sent.len(), PROBE_UNANSWERED as usize);
+        assert_eq!(gave_up, Some(3_050 + PROBE_MAX_TICKS));
+        assert!(gave_up.unwrap() < HELD_IDLE_TICKS);
+    }
+
+    #[test]
+    fn an_answer_resets_the_count_and_not_the_wait() {
+        let mut p = Persist::start(0);
+        let mut t = 0;
+        for _ in 0..5 {
+            while p.poll(t) != Probe::Send {
+                t += 1;
+            }
+        }
+        p.answered();
+        // Six more unanswered are allowed again, each 30 s apart.
+        let at = t;
+        let mut sends = 0;
+        loop {
+            t += 1;
+            match p.poll(t) {
+                Probe::Send => sends += 1,
+                Probe::GiveUp => break,
+                Probe::Wait => {}
+            }
+        }
+        assert_eq!(sends, PROBE_UNANSWERED as usize);
+        // The wait the answer came in, then one after each of the six.
+        assert_eq!(t - at, (PROBE_UNANSWERED as u64 + 1) * PROBE_MAX_TICKS);
+    }
+
+    #[test]
+    fn a_window_held_at_zero_is_given_up_at_the_cap() {
+        let (sent, gave_up) = drive(7, 7 + HELD_IDLE_TICKS + 10, true);
+        assert_eq!(gave_up, Some(HELD_IDLE_TICKS));
+        assert!(sent.len() > 8);
+        // A cap is a cap even past a probe that was due.
+        let mut p = Persist::start(0);
+        assert_eq!(p.poll(HELD_IDLE_TICKS), Probe::GiveUp);
+        assert_eq!(p.poll(HELD_IDLE_TICKS - 1), Probe::Send);
+    }
+
+    #[test]
+    fn nothing_before_the_first_probe() {
+        let mut p = Persist::start(100);
+        for t in 100..100 + PROBE_FIRST_TICKS {
+            assert_eq!(p.poll(t), Probe::Wait);
+        }
+        assert_eq!(p.poll(100 + PROBE_FIRST_TICKS), Probe::Send);
     }
 
     #[test]

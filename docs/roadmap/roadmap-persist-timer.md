@@ -7,7 +7,15 @@ is the plan for `ROADMAP.md`'s "No zero-window persist timer" bullet (under
 it concerns the `/net/tcp` sender. Six decisions for Hans are at the end,
 each with a recommendation.*
 
-**Status: planned, not started.** Nothing below has been run.
+**Status: done for `/net/tcp`, 2026-12-15 (#530), the board-to-board
+run excepted.** Hans settled D1 to D6 as recommended on 2026-12-14
+("Agree. Commence"). The rig failed on `main` as predicted (step 1) and
+passes on the fix (steps 2 to 4); controls, each part of the fix removed
+alone and each failing its own check, are listed in `make-targets.md`;
+step 5 passed after every review round; step 6 ran on board A with the
+Mac as the reader (board B had no shell with `/net`); step 7's records
+are written. Five review rounds of #530 reshaped the close path; each
+step below says what they changed.
 
 ## Why
 
@@ -89,9 +97,17 @@ The decisions below change the details. As recommended:
 Each step has a check that can fail; a step is done when its check passes
 and a control showed the check fail without it.
 
-**Step 0. The decisions.** Hans settles D1 to D6 below.
+**Step 0. The decisions. Done 2026-12-14:** D1 to D6 as recommended.
 
-**Step 1. The rig, failing on `main`.** A new probe mode and a new target.
+**Step 1. The rig, failing on `main`. Done 2026-12-14.** On `main`'s
+`netd`, checks 1 to 5 failed, each for its stated reason: 256-byte
+segments (`pour` writes 256 at a time, and the sender sends each write as
+it comes) into a window of 100; no probe and nine data segments into the
+zero window, the first and `DIAL_DATA_TRIES`' eight, the connection cut at
+about 2 s and `pour` saying `poured 1536 stopped Reset`; nothing to resume;
+no RST in runs B and C. Check 6 and the fault check passed. Checks 4 and
+5 fail on `main` for the RST alone, so they are evidence for D4 and guards
+for the bounds. A new probe mode and a new target.
 
 - `dialprobe pour <port> <bytes>`: clone, `announce <port>`, take one
   connection from `listen`, write `<bytes>` of a known pattern to its
@@ -129,22 +145,76 @@ and a control showed the check fail without it.
   everything) and are guards for the fix, not evidence of the defect.
 - Recorded in `docs/testing/make-targets.md` and the `CLAUDE.md` list.
 
-**Step 2. Read the window.** `TcpSeg.window`, `Wire::snd_wnd`, the sender
-bounded by it. Check 1 passes; control: the bound removed fails it.
+**Step 2. Read the window. Done 2026-12-14.** `TcpSeg.window`,
+`Wire::snd_wnd`, the sender bounded by it. Check 1 passes; control: the
+bound removed fails it. **Found in the writing:** the shut a full receiver
+makes, which is the board's (a `netd` reader with no room ACKs the old
+sequence number with 0 and keeps none of the segment), leaves the sender
+with bytes in flight, and it retransmitted them as tries into the shut
+window. Not retransmitting while the window is 0, and probing instead, is
+part of this step, and run A of the rig now shuts its window that way;
+runs B and C shut it with nothing in flight. (The first version took the
+bytes back into the send buffer, a rewind of `snd_nxt`; the first review
+of #530 showed a later ACK of those bytes could then pass `snd_nxt`, and
+it went. Leaving them in flight moves no sequence number.)
+**The first review of #530 also found** that the idle reap, 12 s on the
+`/net/tcp` table, freed a waiting connection whose client had gone quiet,
+since probes 16 and 30 s apart leave it idler than that; a persisting
+slot is now the timer's to end (`dialslots::Life::persisting`). And the
+give-up RST went at `snd_nxt`, where an RFC 5961 stack only challenges
+it; it now goes at `snd_una`, and the rig reads the RST's sequence number
+and has a run D, a reader that never acknowledges. Run with `pour` napping,
+the rig then found a cut slot freed by the idle reap before its sleeping
+client could read `Reset`: a cut slot is now not empty to the reap while
+a task holds it (`dialslots::Life::cut`), kept until the task closes it,
+exits, or the five-minute backstop. **The second review of #530** found
+the FIN give-up resetting a peer that had ACKed our FIN and was only
+slow to close its own half (a RST now only while our FIN is
+unacknowledged, and check 3 holds the half open 5 s), a retransmit not
+bounded by the window, a persist timer surviving between two waits, and
+no SND.WL1/WL2 order on the window; the last three no run reaches. **The
+third review of #530** found a lost ACK of our FIN reset a peer that had
+everything (the FIN is now resent first, and netd's loop keeps its timer
+while it is unacknowledged, which it did not), a reader reopening by a
+byte and refusing it held its slot for ever (the tries now reset only on
+progress; run E), and the reap's own close kept slots five minutes (only
+a give-up's or the peer's cut now does). **The fourth review** found a
+failed connect's slot also kept five minutes (now only a give-up or the
+peer's RST owes a `Reset`, `Wire::owes_reset`) and no FIN-WAIT-2: the
+peer's FIN, after ours was ACKed, was never ACKed (now `DIAL_FIN_WAIT`,
+10 s; check 3 requires it). **The fifth review** found the reap's close
+still kept five minutes when the dead peer's FIN went unanswered (a
+give-up owes a `Reset` only if it is the cut), the FIN resend reaching
+the remote and session tables (now `/net/tcp`'s alone, D1), and no RST
+at the FIN wait's end with the peer's bytes unread; none of the three is
+reached by a run. It also found, older than this plan, that a peer's FIN
+with bytes still queued loses them: on `docs/ROADMAP.md`'s ledger.
+Thirteen controls, all failing their own check; step 5's rigs passed
+again.
 
-**Step 3. The persist timer.** The persisting state, the probe, the
+**Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume
 on any segment that shows room. Checks 2 and 3 pass; `dialslots`'s host
 tests walk the schedule (every count, every clock, both bounds); controls:
 the probe not sent fails check 3, the tries still counted fails check 2.
+**Found in the writing:** `netd`'s loop blocks in `NET_WAIT` with no
+timeout unless a connection has bytes in flight, and a persisting one has
+none, so the probes would have waited for some other frame to wake it.
+`Wire::persisting` is the one definition, used by the pump and by the
+loop's timer test both.
 
-**Step 4. The bounds and the RST.** Give-up on D3's unanswered probes and
+**Step 4. The bounds and the RST. Done 2026-12-14.** Give-up on D3's unanswered probes and
 on D2's cap, each a cut with a RST, and the RST also on the existing
 give-ups of a synchronized connection (`DIAL_DATA_TRIES`, our FIN
 unanswered). Checks 4 and 5 pass; controls: each bound removed in turn
 fails its check.
 
-**Step 5. Nothing else moved.** `make test`, `make test-net-dial` (check
+**Step 5. Nothing else moved. Done 2026-12-14, and again after each
+review of #530:** `make test`, `test-net-dial` (check 11 included),
+`test-dial-download` and `test-async-rmount` (all six boots) passed;
+`check-stack-chains` left `netd`'s margin at 33,392 bytes, as before the
+change, and `check-supervised-images` passed. The plan, as written:
+`make test`, `make test-net-dial` (check
 11 above all: the receiver's resend stays, for peers that do not probe),
 `make test-dial-download`, `make test-async-rmount` (the remote and
 session tables share `Wire`; they must not change), `make
@@ -152,7 +222,13 @@ check-stack-chains` and `make check-supervised-images`: `netd` has
 overflowed its stack twice, and the abandoned branch took `fetch`'s path
 to 32,272 of 32,768 bytes, so the frame is measured, not assumed.
 
-**Step 6. The board.** Two Pi 4s on the switch. Board A runs `dialprobe
+**Step 6. The board. Run 2026-12-15, the Mac as the reader** (`testing-pi4.md`
+has the record): a reader paused 60 s on board A's `pour` got all
+1048576 bytes right after it; a reader made dead by pulling the Mac's
+cable was given up on with a RST 3 min 14 s after the pull, the time the
+schedule gives, and A's slot came back. **Board to board not run:** a
+remote run on B has no `/net`, and B had no shell of its own; a keyboard
+and screen on B would run it. The plan as written: two Pi 4s on the switch. Board A runs `dialprobe
 pour 9400 1048576`; board B runs `dial /net 192.168.77.2 9400 | more`,
 pauses on the first screen for a minute, then reads to the end, and a
 second run through `| wc -c` counts it. Then B's reader killed mid-pause:
@@ -160,7 +236,7 @@ A's slot must come back within D3's bound. The board is the only peer
 here that is not our own code at both ends: the Mac's TCP is the other
 foreign observer, and a Mac reader paused on `nc` is worth a run too.
 
-**Step 7. The records.** `ROADMAP.md`'s bullet closed (the `/net/tcp`
+**Step 7. The records. Done 2026-12-15.** `ROADMAP.md`'s bullet closed (the `/net/tcp`
 half; the server engine's stays, D1), the changelog, the journal,
 `testing-pi4.md`.
 
@@ -197,7 +273,9 @@ coffee.
 **D3. The probe schedule, and a reader that stops answering.**
 *Recommended:* the first probe one second after the window shut, then
 doubling (1, 2, 4, 8, 16 s) up to 30 s apart; given up on after **six
-probes in a row with no answer** (about a minute), a cut with a RST. A
+probes in a row with no answer** (about a minute and a half after the
+window shut, as built: the probes at 1, 3, 7, 15 and 31 s, the sixth at
+61 s, and its 30 s wait), a cut with a RST. A
 reader whose machine died answers nothing, and a minute is well inside the
 five-minute cap and long enough for a peer slowed by its own load.
 *Alternative:* count unanswered probes against `DIAL_DATA_TRIES` as data

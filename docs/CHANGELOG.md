@@ -11,6 +11,29 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**A paused reader keeps its connection (2026-12-14 and 15, the persist
+timer, #530).** A `/net/tcp` connection now sends no more than its peer's
+window, and when the window is 0 it waits and asks: a probe after 1 s,
+then 2, 4, 8, 16 and every 30 s, until the peer has room again. Before,
+it sent regardless, counted a shut window as loss, and cut the connection
+about 2 s into a reader's pause, telling it nothing. A reader that answers
+no probe for six in a row, or keeps its window shut five minutes, is
+given up on. That give-up, and the two older ones (data unacknowledged
+after eight tries, our FIN unanswered), now send a RST at the sequence
+number the reader expects, so the far end reads `Reset` at once instead
+of waiting out 10 s of silence; the idle reap's close still sends none.
+A connection waiting on its reader's window is no longer reaped as idle.
+Closing, a connection resends its FIN before any RST, and once its FIN
+is acknowledged waits 10 s for the peer's and acknowledges it, where it
+used to cut the slot at once. A connection reset under a sleeping client
+keeps its slot until the client has read `Reset`, closed it or exited.
+New rig: `make test-dial-persist`, whose reader is the script itself,
+holding the window shut, dying, never acknowledging, teasing the window
+open by a byte and losing a FIN, on purpose; thirteen controls.
+`dialprobe` gained `pour`. On a Pi 4 against the Mac, a reader paused a
+minute received every byte of 1 MiB, and a reader cut off by pulling the
+Mac's cable was given up on in 3 min 14 s.
+
 **A reset connection says so, and the Mac's client knows which board it
 dialled (2026-12-14).** A `/net/tcp` connection whose bytes did not end
 with the peer's FIN (the peer's RST, `netd` giving up on it, the idle reap

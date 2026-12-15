@@ -61,6 +61,21 @@
 //! slot went to the next clone after 12 s; and a dead client's slot stayed
 //! until the idle reap, a dead listener's for the boot.
 
+//!
+//! `dialprobe pour <port> <bytes> [nap_ms]`: a `/net/tcp` sender for `make
+//! test-dial-persist` (the persist timer's plan, step 1,
+//! `docs/roadmap/roadmap-persist-timer.md`). Clone, `announce <port>`, print
+//! `dialprobe: listening N`, wait up to two minutes for one connection from
+//! `listen`, and write `<bytes>` of a known pattern to its `data` (byte `i`
+//! is `i % 251`, so an offset is told by its value), 256 at a time: a write
+//! takes what fits in `netd`'s send buffer and says how much, so a full one
+//! is written again a tick later, or `nap_ms` later when given: a client
+//! that leaves its slot alone past the idle reap while it waits (the first
+//! review of #530). All written, it `close`s (`netd` sends what
+//! is left and then its FIN) and prints `dialprobe: poured <n> closed`, exit
+//! 0; a write refused, it prints `dialprobe: poured <n> stopped <status>`,
+//! the connection's `status` line then, closes and exits 1.
+
 #![no_std]
 #![no_main]
 
@@ -219,6 +234,110 @@ fn accept() -> ! {
     }
     ctl(n, b"close");
     exit(0);
+}
+
+/// The pattern byte at offset `i`: `i % 251`, a prime period, so a byte out
+/// of place shows where it came from.
+fn pattern(i: u64) -> u8 {
+    (i % 251) as u8
+}
+
+/// `dialprobe pour <port> <bytes>`; see the module doc.
+fn pour() -> ! {
+    let mut port = [0u8; 8];
+    let Some(pl) = arg(2, &mut port) else {
+        con_write(b"dialprobe: usage: dialprobe pour <port> <bytes> [nap_ms]\r\n");
+        exit(1);
+    };
+    let total = arg_num(3);
+    let nap_ms = if argc() > 4 { arg_num(4) } else { 0 };
+    let Some(n) = clone() else {
+        con_write(b"dialprobe: listening -\r\n");
+        exit(1);
+    };
+    let mut announce = [0u8; 24];
+    let head = b"announce ";
+    announce[..head.len()].copy_from_slice(head);
+    announce[head.len()..head.len() + pl].copy_from_slice(&port[..pl]);
+    if ctl(n, &announce[..head.len() + pl]) != 0 {
+        ctl(n, b"close");
+        con_write(b"dialprobe: announce refused\r\n");
+        exit(1);
+    }
+    con_write(b"dialprobe: listening ");
+    con_write(&[b'0' + n]);
+    con_write(b"\r\n");
+    let mut m = None;
+    for _ in 0..1200 {
+        let mut lbuf = [0u8; 16];
+        let ln = read_leaf(n, b"listen", &mut lbuf);
+        if ln > 0 && lbuf[0].is_ascii_digit() {
+            m = Some(lbuf[0] - b'0');
+            break;
+        }
+        sleep_ms(100);
+    }
+    let Some(m) = m else {
+        ctl(n, b"close");
+        con_write(b"dialprobe: poured 0 stopped no connection\r\n");
+        exit(1);
+    };
+    let mut path = *b"/net/tcp/0/data";
+    path[9] = b'0' + m;
+    let data = core::str::from_utf8(&path).unwrap_or("");
+    let mut sent = 0u64;
+    let mut refused = false;
+    let mut chunk = [0u8; 256];
+    while sent < total {
+        let k = (total - sent).min(chunk.len() as u64) as usize;
+        for (j, b) in chunk[..k].iter_mut().enumerate() {
+            *b = pattern(sent + j as u64);
+        }
+        let r = fs_write_inline(data, &chunk[..k]);
+        if r >= syscall_abi::FS_ERR_MIN {
+            refused = true;
+            break;
+        }
+        sent += r.min(k as u64);
+        if r == 0 {
+            // The send buffer is full: wait a tick for netd to send some, or
+            // the nap asked for.
+            let nap_us = if nap_ms > 0 { nap_ms * 1000 } else { syscall_abi::TICK_MS * 1000 };
+            ulib::syscall(syscall_abi::SLEEP_UNTIL, ulib::monotonic_us() + nap_us);
+        }
+    }
+    let mut out = [0u8; 80];
+    let mut w = 0usize;
+    for &b in b"dialprobe: poured " {
+        out[w] = b;
+        w += 1;
+    }
+    put_status(&mut out, &mut w, sent);
+    if refused {
+        for &b in b" stopped " {
+            out[w] = b;
+            w += 1;
+        }
+        let mut sbuf = [0u8; 16];
+        let sn = read_leaf(m, b"status", &mut sbuf);
+        for &b in &sbuf[..sn] {
+            if b != b'\n' && b != b'\r' && w < out.len() - 2 {
+                out[w] = b;
+                w += 1;
+            }
+        }
+    } else {
+        for &b in b" closed" {
+            out[w] = b;
+            w += 1;
+        }
+    }
+    ctl(m, b"close");
+    ctl(n, b"close");
+    out[w] = b'\r';
+    out[w + 1] = b'\n';
+    con_write(&out[..w + 2]);
+    exit(if refused { 1 } else { 0 });
 }
 
 /// A decimal argument, or 0.
@@ -482,7 +601,7 @@ fn other() -> ! {
 #[no_mangle]
 #[link_section = ".text.start"]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share  (a probe for make test-net-dial)\r\n");
+    ulib::usage_if_requested(b"usage: dialprobe <ip!port> | dialprobe accept <port> <ms> | dialprobe hold <ms> [port|ip!port] | dialprobe other <ms> | dialprobe share | dialprobe pour <port> <bytes> [nap_ms]  (a probe for make test-net-dial and test-dial-persist)\r\n");
     let mut mode = [0u8; 8];
     let ml = arg(1, &mut mode).unwrap_or(0);
     if argc() == 4 && &mode[..ml] == b"accept" {
@@ -496,6 +615,9 @@ pub extern "C" fn _start() -> ! {
     }
     if argc() == 2 && &mode[..ml] == b"share" {
         share();
+    }
+    if (argc() == 4 || argc() == 5) && &mode[..ml] == b"pour" {
+        pour();
     }
     let mut target = [0u8; 32];
     let Some(tlen) = arg(1, &mut target) else {

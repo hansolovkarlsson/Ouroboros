@@ -1910,6 +1910,38 @@ mount only adds a binding to this board's namespace
 `node-a` refused it still printed `remote-mounted at /mnt/b2`; the refusal
 came at the first request through it. Read a mount's success that way.
 
+**2026-12-15: the `/net/tcp` sender's persist timer (its step 6,
+`docs/roadmap/roadmap-persist-timer.md`; PR #530).** Both cards staged from
+#530's head, `73235932`, by `make bootstick PI=1 CARRY=0
+CLUSTER_NODE=node-a|node-b CLUSTER_NET=board` (the write through `sudo dd`,
+so typed by Hans); each kernel named build `732359323a27`. A at boot 60,
+B at boot 6. A typed on over serial (`screen -X stuff`, a character at a
+time), the Mac as the reader: the foreign TCP the plan asked for.
+
+- *A paused reader keeps its connection:* `dialprobe pour 9400 1048576` on
+  A; on the Mac a Python reader with an 8 KiB `SO_RCVBUF` read 4096 bytes,
+  stopped reading 60 s, then read to the end: all 1048576 bytes, every one
+  equal to the pattern, and `pour` said `poured 1048576 closed`. Before
+  the plan a shut window cut the connection about 2 s in. After the pause
+  the rest came at about 13 KB/s, `netd` sending one segment at a time
+  into the 8 KiB buffer: slow, and not this change's. No capture was taken,
+  so the probes were seen by their effect alone.
+- *A dead reader is given up on, with a RST, and its slot comes back:* the
+  same, the reader paused 600 s, and the Mac's Ethernet cable pulled 21 s
+  after the window shut (14:16:11 shut, 14:16:32 link down, polled each
+  second). `pour` said `poured 55992 stopped Reset` at 14:19:46, 3 min 14 s
+  after the pull: the probes answered until the pull, then six unanswered
+  30 s apart and a last wait, which the schedule puts at 14:19:42. Inside
+  D2's five-minute cap. A's `cat /net/tcp/clone` was then handed slot 0.
+  In an earlier, untimed pull the Mac's reader, reading again with the
+  cable back, got `ECONNRESET` after 55480 bytes, all of them right.
+- *Not run: board to board.* The writer or the reader on B needs a shell
+  on B with `/net` bound, and B had none: a remote run (`np9p_client.py
+  run`, `cpu`) takes `netd`'s own namespace, which binds `/host` and not
+  `/net`, so `dialprobe` there found no `/net/tcp` (and wrote its words to
+  B's console, which nobody saw). A keyboard and screen on B, or the
+  serial cable moved, would run it.
+
 ---
 
 ## 7. Risks, ranked
