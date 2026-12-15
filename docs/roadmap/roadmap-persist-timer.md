@@ -161,7 +161,12 @@ since probes 16 and 30 s apart leave it idler than that; a persisting
 slot is now the timer's to end (`dialslots::Life::persisting`). And the
 give-up RST went at `snd_nxt`, where an RFC 5961 stack only challenges
 it; it now goes at `snd_una`, and the rig reads the RST's sequence number
-and has a run D, a reader that never acknowledges.
+and has a run D, a reader that never acknowledges. Run with `pour` napping,
+the rig then found a cut slot freed by the idle reap before its sleeping
+client could read `Reset`: a cut slot is now not empty to the reap while
+a task holds it (`dialslots::Life::cut`), kept until the task closes it,
+exits, or the five-minute backstop. Nine controls, all failing their own
+check; step 5's rigs passed again.
 
 **Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume
