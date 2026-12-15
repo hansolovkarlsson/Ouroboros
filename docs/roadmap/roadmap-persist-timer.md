@@ -176,8 +176,12 @@ everything (the FIN is now resent first, and netd's loop keeps its timer
 while it is unacknowledged, which it did not), a reader reopening by a
 byte and refusing it held its slot for ever (the tries now reset only on
 progress; run E), and the reap's own close kept slots five minutes (only
-a give-up's or the peer's cut now does). Twelve controls, all failing
-their own check; step 5's rigs passed again.
+a give-up's or the peer's cut now does). **The fourth review** found a
+failed connect's slot also kept five minutes (now only a give-up or the
+peer's RST owes a `Reset`, `Wire::owes_reset`) and no FIN-WAIT-2: the
+peer's FIN, after ours was ACKed, was never ACKed (now `DIAL_FIN_WAIT`,
+10 s; check 3 requires it). Thirteen controls, all failing their own
+check; step 5's rigs passed again.
 
 **Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume
