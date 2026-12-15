@@ -11,7 +11,7 @@ each with a recommendation.*
 recommended the same day ("Agree. Commence"). The rig failed on `main` as
 predicted (step 1 below) and passes on the fix (steps 2 to 4, one commit:
 the window, the probe and the bounds share the sender's few lines).
-Controls (twelve by the third review), each part of the fix removed alone, each failed its own
+Controls (`make-targets.md` lists them), each part of the fix removed alone, each failed its own
 check (`make-targets.md` has them). Step 5 passed the same day. Step 6,
 the board, is next, and needs the two Pi 4s on the switch.
 
@@ -200,12 +200,12 @@ give-ups of a synchronized connection (`DIAL_DATA_TRIES`, our FIN
 unanswered). Checks 4 and 5 pass; controls: each bound removed in turn
 fails its check.
 
-**Step 5. Nothing else moved. Done 2026-12-14:** `make test` (32
-`dialslots` tests, 5 of them the schedule's), `test-net-dial` (check 11
-included), `test-dial-download` and `test-async-rmount` (all six boots)
-passed; `check-stack-chains` left `netd`'s margin at 33,392 bytes, as
-before the change, and `check-supervised-images` has `NETD.BIN` at 180 KB,
-2 KB more. `make test`, `make test-net-dial` (check
+**Step 5. Nothing else moved. Done 2026-12-14, and again after each
+review of #530:** `make test`, `test-net-dial` (check 11 included),
+`test-dial-download` and `test-async-rmount` (all six boots) passed;
+`check-stack-chains` left `netd`'s margin at 33,392 bytes, as before the
+change, and `check-supervised-images` passed. The plan, as written:
+`make test`, `make test-net-dial` (check
 11 above all: the receiver's resend stays, for peers that do not probe),
 `make test-dial-download`, `make test-async-rmount` (the remote and
 session tables share `Wire`; they must not change), `make

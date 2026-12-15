@@ -4357,8 +4357,12 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
                 let _ = send(&frame[..nn]);
             }
         }
+        // Owed to its task only if this is the cut: a slot the idle reap
+        // already closed (and cut) whose FIN then went unanswered owes
+        // nothing, or the reap's own close would keep it five minutes after
+        // all (the fifth review of #530).
+        self.owes_reset = !self.cut;
         self.cut_short();
-        self.owes_reset = true;
         self.state = DialState::Closed;
     }
 
@@ -7258,9 +7262,20 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                             c.fin_wait = true;
                             c.retx_deadline = t + DIAL_FIN_WAIT;
                         } else if c.snd_una == c.snd_nxt {
-                            c.cut_short();
-                            c.state = DialState::Closed;
-                        } else if c.retries < DIAL_DATA_TRIES {
+                            // The wait over and the peer's FIN not come. With
+                            // bytes of the peer's unread on a released slot,
+                            // a RST, as TCP closes a connection with data
+                            // unread: the peer learns now, not by its own
+                            // timeout (the fifth review of #530).
+                            if F && c.released && c.rlen > 0 {
+                                c.give_up(mac, &mut frame);
+                            } else {
+                                c.cut_short();
+                                c.state = DialState::Closed;
+                            }
+                        } else if F && c.retries < DIAL_DATA_TRIES {
+                            // `/net/tcp` alone (D1): the remote and session
+                            // tables give up on the first timeout, as before.
                             if let Some(nn) = c.segment(mac, c.snd_nxt.wrapping_sub(1), c.rcv_nxt, TCP_FIN | TCP_ACK, false, &[], &mut frame) {
                                 let _ = send(&frame[..nn]);
                             }
@@ -7319,7 +7334,7 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                 last_activity: c.last_activity,
                 held: dialslots::held(c.owner, c.pending, tasks),
                 persisting: c.persisting(),
-                cut: c.owes_reset,
+                cut: F && c.owes_reset,
             };
             match dialslots::reap(&life, t, idle_ticks, when) {
                 dialslots::Verdict::Keep => false,

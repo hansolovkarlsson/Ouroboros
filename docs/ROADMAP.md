@@ -1200,6 +1200,18 @@ The small open tails those arcs deliberately left:
   has the shape) and a look at what the caller is told. The `cut` flag
   `Wire` now carries is the likely fix. Not started.
 
+- **A peer's FIN with bytes still queued loses them (found 2026-12-15,
+  the fifth review of #530; from the code, not run).** `dial_on_segment`'s
+  peer-FIN arm sends `netd`'s own FIN at once and sets the slot `Closed`,
+  whatever is still in the send buffer, so a reader that half-closes its
+  write side (`shutdown(SHUT_WR)` after its request) while the sender has
+  bytes queued, behind a shut window most likely now that the persist
+  timer holds them, gets a clean end of file and a short answer, and the
+  writer's `status` says `Closed`, not cut. The dial engine has no
+  CLOSE-WAIT: wanted, on a peer's FIN with `slen > 0`, ACK and record it,
+  keep sending until the buffer drains, then FIN; a rig whose reader
+  half-closes behind a zero window first. Not started.
+
 - **`>` cannot hold more than 1 MiB of a command's output (found
   2026-12-08, Pi net step 10b).** The shell collects a redirected
   command's whole output in its heap and writes the file at the end
