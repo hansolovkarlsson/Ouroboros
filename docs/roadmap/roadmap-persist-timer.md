@@ -180,8 +180,15 @@ a give-up's or the peer's cut now does). **The fourth review** found a
 failed connect's slot also kept five minutes (now only a give-up or the
 peer's RST owes a `Reset`, `Wire::owes_reset`) and no FIN-WAIT-2: the
 peer's FIN, after ours was ACKed, was never ACKed (now `DIAL_FIN_WAIT`,
-10 s; check 3 requires it). Thirteen controls, all failing their own
-check; step 5's rigs passed again.
+10 s; check 3 requires it). **The fifth review** found the reap's close
+still kept five minutes when the dead peer's FIN went unanswered (a
+give-up owes a `Reset` only if it is the cut), the FIN resend reaching
+the remote and session tables (now `/net/tcp`'s alone, D1), and no RST
+at the FIN wait's end with the peer's bytes unread; none of the three is
+reached by a run. It also found, older than this plan, that a peer's FIN
+with bytes still queued loses them: on `docs/ROADMAP.md`'s ledger.
+Thirteen controls, all failing their own check; step 5's rigs passed
+again.
 
 **Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume
