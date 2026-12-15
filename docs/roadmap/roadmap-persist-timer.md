@@ -165,8 +165,13 @@ and has a run D, a reader that never acknowledges. Run with `pour` napping,
 the rig then found a cut slot freed by the idle reap before its sleeping
 client could read `Reset`: a cut slot is now not empty to the reap while
 a task holds it (`dialslots::Life::cut`), kept until the task closes it,
-exits, or the five-minute backstop. Nine controls, all failing their own
-check; step 5's rigs passed again.
+exits, or the five-minute backstop. **The second review of #530** found
+the FIN give-up resetting a peer that had ACKed our FIN and was only
+slow to close its own half (a RST now only while our FIN is
+unacknowledged, and check 3 holds the half open 5 s), a retransmit not
+bounded by the window, a persist timer surviving between two waits, and
+no SND.WL1/WL2 order on the window; the last three no run reaches. Ten
+controls, all failing their own check; step 5's rigs passed again.
 
 **Step 3. The persist timer. Done 2026-12-14.** The persisting state, the probe, the
 schedule from `dialslots`, no tries counted while the window is 0, resume
