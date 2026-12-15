@@ -11,7 +11,7 @@ each with a recommendation.*
 recommended the same day ("Agree. Commence"). The rig failed on `main` as
 predicted (step 1 below) and passes on the fix (steps 2 to 4, one commit:
 the window, the probe and the bounds share the sender's few lines).
-Controls (ten by the second review), each part of the fix removed alone, each failed its own
+Controls (twelve by the third review), each part of the fix removed alone, each failed its own
 check (`make-targets.md` has them). Step 5 passed the same day. Step 6,
 the board, is next, and needs the two Pi 4s on the switch.
 

@@ -1046,9 +1046,10 @@ fn serve(packed_mac: u64) -> ! {
         let unacked = t.conns
             .iter()
             .any(|c| matches!(c, Some(c) if c.snd_nxt != c.snd_una || c.cpu_child != CPU_NONE))
-            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || (d.state == DialState::Closing && (!d.fin_sent || d.snd_una != d.snd_nxt)) || d.owes_window() || d.persisting()))
-            // A FIN unacknowledged is resent from the pump too: a silent peer
-            // sends nothing to wake us (the third review of #530).
+            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || d.state == DialState::Closing || d.owes_window() || d.persisting()))
+            // A closing connection's FIN, its resends and the wait for the
+            // peer's all fire from the pump: a silent peer sends nothing to
+            // wake us (the third and fourth reviews of #530).
             // A remote slot with a request parked needs the timer whatever its
             // state: its SYN and data retransmits, and its deadline, all fire
             // from the pump, and a silent peer sends no frame to wake us.
@@ -4136,12 +4137,18 @@ struct Wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
     /// or sent again, does not set it back, so a stale window of 0 cannot
     /// shut an open window (the second review of #530).
     snd_wl: (u32, u32),
-    /// The idle reap closed it (`dialslots::Verdict::Close`). Its status
-    /// still reads Reset, but the reap does not keep it for its task as it
-    /// keeps a slot cut by a give-up or the peer's RST: a sleeping program
-    /// would hold its slot five minutes (the third review of #530, the
-    /// second of #509).
-    reaped: bool,
+    /// Cut by a give-up (`Wire::give_up`) or the peer's RST: a cut its task
+    /// has yet to learn, so the idle reap keeps the slot for it
+    /// (`dialslots::Life::cut`). Not the idle reap's own close, nor a
+    /// connect that failed, which its caller was told: those slots come
+    /// back in the table's idle period, or every sleeping program's slot
+    /// would be held five minutes (the third and fourth reviews of #530,
+    /// the second of #509).
+    owes_reset: bool,
+    /// Our FIN acknowledged, the wait for the peer's has begun: until
+    /// `retx_deadline`, DIAL_FIN_WAIT after the ACK, a peer slow to close
+    /// its half still has its FIN ACKed (the fourth review of #530).
+    fin_wait: bool,
     /// The persist timer while [`Wire::persisting`] (step 3 of the same
     /// plan): made when the window shuts with bytes to send, dropped when it
     /// opens. Its schedule and bounds are `dialslots::Persist`'s.
@@ -4351,6 +4358,7 @@ impl<const S: usize, const R: usize, const H: usize, const K: usize, const F: bo
             }
         }
         self.cut_short();
+        self.owes_reset = true;
         self.state = DialState::Closed;
     }
 
@@ -4404,7 +4412,8 @@ fn new_wire<const S: usize, const R: usize, const H: usize, const K: usize, cons
         cut: false,
         snd_wnd: 0,
         snd_wl: (0, 0),
-        reaped: false,
+        owes_reset: false,
+        fin_wait: false,
         persist: None,
         announce_port: 0,
         parent: DIAL_NO_PARENT,
@@ -6816,6 +6825,11 @@ const DIAL_READ_MAX: usize = 512;
 const DIAL_SYN_TRIES: u8 = 6;
 const DIAL_DATA_TRIES: u8 = 8;
 const DIAL_RETX_WAIT: u64 = 12; // ticks per (re)try
+/// How long a `/net/tcp` connection whose FIN the peer has ACKed waits for
+/// the peer's own FIN (FIN-WAIT-2): 500 ticks, 10 s. Before, the slot was
+/// cut on the next pass and the peer's FIN, coming later, was never ACKed
+/// (the fourth review of #530).
+const DIAL_FIN_WAIT: u64 = 500;
 /// How often a `/net/tcp` connection resends a window update its peer may
 /// have lost (`Wire::owes_window`): 50 ticks, 1 s, well inside `dial`'s 10 s
 /// of silence.
@@ -7238,7 +7252,12 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                         // before any RST: an ACK lost or slow on the LAN must
                         // not reset a peer that has everything (the third
                         // review of #530).
-                        if c.snd_una == c.snd_nxt {
+                        if c.snd_una == c.snd_nxt && F && !c.fin_wait {
+                            // Our FIN ACKed: wait for the peer's, which the
+                            // segment path ACKs and closes on.
+                            c.fin_wait = true;
+                            c.retx_deadline = t + DIAL_FIN_WAIT;
+                        } else if c.snd_una == c.snd_nxt {
                             c.cut_short();
                             c.state = DialState::Closed;
                         } else if c.retries < DIAL_DATA_TRIES {
@@ -7300,13 +7319,12 @@ fn pump_dials<const S: usize, const R: usize, const H: usize, const K: usize, co
                 last_activity: c.last_activity,
                 held: dialslots::held(c.owner, c.pending, tasks),
                 persisting: c.persisting(),
-                cut: c.cut && !c.reaped,
+                cut: c.owes_reset,
             };
             match dialslots::reap(&life, t, idle_ticks, when) {
                 dialslots::Verdict::Keep => false,
                 dialslots::Verdict::Close { release } => {
                     c.cut_short();
-                    c.reaped = true;
                     c.state = DialState::Closing;
                     c.released |= release;
                     false
@@ -7358,6 +7376,7 @@ fn dial_on_segment<const S: usize, const R: usize, const H: usize, const K: usiz
         c.last_activity = t;
         if s.flags & TCP_RST != 0 {
             c.cut_short();
+            c.owes_reset = true;
             c.state = DialState::Closed;
             return true;
         }

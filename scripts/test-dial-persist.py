@@ -35,7 +35,8 @@ sees. Five runs:
         been lost: data must follow within RESUME_S, all 65536 bytes must
         arrive in order, byte for byte, with the guest's FIN (its first copy
         ignored, so it must be sent again with no RST first), no RST while
-        the reader, its FIN ACKed, holds its own half open HALF_CLOSE_S, and `pour`
+        the reader, its FIN ACKed, holds its own half open HALF_CLOSE_S, the
+        reader's FIN ACKed when it comes, and `pour`
         must say `poured 65536 closed`.
   B  (check 4) a reader that dies. After the window is shut this script
      sends nothing at all. The guest must give up within DEAD_WAIT_S,
@@ -362,7 +363,7 @@ def main():
                         opened = time.monotonic()
                     else:
                         r.ack(0)
-                resumed, half_rst, fin_dropped = None, False, False
+                resumed, half_rst, fin_dropped, fin_acked = None, False, False, False
                 if opened is not None:
                     end = time.monotonic() + 180
                     while not r.fin and time.monotonic() < end:
@@ -389,16 +390,25 @@ def main():
                                 half_rst = True
                                 break
                         r.send(FIN | ACK, OPEN_WINDOW)
+                        # The guest waits for it, and ACKs it (FIN-WAIT-2;
+                        # the fourth review of #530).
+                        if not half_rst:
+                            end = time.monotonic() + 5
+                            while not fin_acked and time.monotonic() < end:
+                                t = r.next(end - time.monotonic())
+                                if t is None or t[5] & RST:
+                                    break
+                                fin_acked = bool(t[5] & ACK) and t[4] == (PEER_ISN + 2) & 0xFFFFFFFF
                 last = poured(since, 20)
                 whole = bytes(r.got) == pattern(POUR)
                 check(opened is not None and resumed is not None and resumed <= RESUME_S and whole and r.fin
-                      and not half_rst and last == f"dialprobe: poured {POUR} closed",
+                      and not half_rst and fin_acked and last == f"dialprobe: poured {POUR} closed",
                       f"3. opened only in a probe's answer, the guest resumes and all {POUR} bytes arrive in order with its FIN, "
                       f"sent again when the first is lost, "
-                      f"and no RST while the reader holds its half open {HALF_CLOSE_S} s "
+                      f"no RST while the reader holds its half open {HALF_CLOSE_S} s, and the reader's FIN then ACKed "
                       f"({'no probe to answer' if opened is None else 'no data after it' if resumed is None else f'data {resumed:.1f} s after'}, "
                       f"{len(r.got)} bytes, {'right' if whole else 'a right start, short' if bytes(r.got) == pattern(len(r.got)) else 'not the pattern'}, "
-                      f"{'FIN' if r.fin else 'no FIN'}{', a RST after it' if half_rst else ''}, pour said {last!r})")
+                      f"{'FIN' if r.fin else 'no FIN'}{', a RST after it' if half_rst else ''}{'' if fin_acked else ', the reader\'s FIN not ACKed'}, pour said {last!r})")
             g.wait_for("# ", timeout=30)
 
             # Run B: a reader that dies once the window is shut (check 4).

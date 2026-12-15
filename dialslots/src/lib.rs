@@ -14,7 +14,10 @@
 //!
 //! - **A slot whose persist timer runs is never freed here** ([`Life::persisting`]):
 //!   the timer has bounds of its own, six unanswered probes or five minutes
-//!   at 0 (the first review of #530).
+//!   at 0 (the first review of #530). Released or orphaned too: its client
+//!   wrote its answer and closed or exited, and a reader paused on it still
+//!   gets the tail; so a peer holding its window at 0 holds the slot up to
+//!   the cap, by design (the fourth review of #530 asked).
 //! - **A slot with a request parked is never freed here.** It belongs to
 //!   `service_remotes`, which must answer the blocked caller before the slot
 //!   goes (the review of #149).
@@ -308,9 +311,10 @@ pub struct Life {
     /// after a persist give-up found its slot gone and its `status` empty
     /// (the first review of #530, check 4 of `make test-dial-persist`).
     /// Only a cut its task has to learn: a give-up or the peer's RST. A
-    /// slot the idle reap closed itself is passed as not cut, or every
-    /// sleeping program's slot would be held five minutes (the third review
-    /// of #530).
+    /// slot the idle reap closed itself, or one whose connect failed (its
+    /// caller was told), is passed as not cut, or every sleeping program's
+    /// slot would be held five minutes (the third and fourth reviews of
+    /// #530).
     pub cut: bool,
 }
 
