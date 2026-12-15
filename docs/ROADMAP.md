@@ -24,10 +24,11 @@ This document is the one to update first when direction changes.
 > **Open next, by Hans's order of 2026-12-14: the fixes first, then SSH.**
 > Two of the three fixes the Pi net arc left were done that day (a reset
 > `/net/tcp` connection reads `Reset`, and `np9p_client.py` finds its peer
-> by address, under "Remaining follow-ups"); the third, the sender's
-> persist timer, is under "Review findings" and wants its rig first: its
-> plan, with the rig as step 1 and six decisions for Hans, is
-> [`roadmap-persist-timer.md`](roadmap/roadmap-persist-timer.md). Then
+> by address, under "Remaining follow-ups"); the third, the `/net/tcp`
+> sender's persist timer, was built on 2026-12-14 and 15 (#530, under
+> "Review findings", plan
+> [`roadmap-persist-timer.md`](roadmap/roadmap-persist-timer.md)), its
+> rig first and its board run against the Mac on the 15th. Then
 > SSH, Pi item 5, whose plan opens with Hans's decisions. After it, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
@@ -955,7 +956,7 @@ and the Pi 4's GENET, with each machine's address fixed by `/etc/net` or
 by its MAC on QEMU.
 
 **The recommended order.** The fixes on `ROADMAP.md` first (the
-persist timer is the last of them), then SSH (Pi item 5, Hans's choice on
+persist timer, the last of them, built 2026-12-15, #530), then SSH (Pi item 5, Hans's choice on
 2026-12-14), then DHCP with a name to find a board by, then the clock,
 then the second NICs, and WiFi after all of those. Reasons are under each
 item.
@@ -4401,7 +4402,15 @@ would otherwise silently shrink into looking like nothing was ever found.
       unanswered) a RST at `snd_una`; a persisting slot is not reaped as
       idle. `make test-dial-persist`, failing on the old `netd`, passing on
       the new, with controls. The idle reap's own close still sends no RST
-      (a follow-up). The board run (step 6) is still to come.
+      (a follow-up). **Done 2026-12-15 for `/net/tcp` (#530)**, after five
+      review rounds, which also gave it FIN-WAIT-2 and the FIN resent
+      before any RST; on the board, a reader paused a minute got every
+      byte and a reader made dead was given up on in 3 min 14 s, as the
+      schedule says (`testing-pi4.md`). Left: **the server engine's half**
+      (`TcpConn`, above, the HTTP server and the 9P export), for a plan of
+      its own; **the board-to-board run**, which needs a shell on board B,
+      since a remote run has no `/net`; and **a peer's FIN with bytes
+      queued** (under "Remaining follow-ups").
 
     **Why the fix was abandoned rather than repaired.** Ten review rounds over
     one day found roughly fifty defects in it; six were REGRESSIONS the fix

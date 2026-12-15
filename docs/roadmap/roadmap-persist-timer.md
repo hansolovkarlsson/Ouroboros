@@ -7,13 +7,15 @@ is the plan for `ROADMAP.md`'s "No zero-window persist timer" bullet (under
 it concerns the `/net/tcp` sender. Six decisions for Hans are at the end,
 each with a recommendation.*
 
-**Status: steps 1 to 4 done, 2026-12-14.** Hans settled D1 to D6 as
-recommended the same day ("Agree. Commence"). The rig failed on `main` as
-predicted (step 1 below) and passes on the fix (steps 2 to 4, one commit:
-the window, the probe and the bounds share the sender's few lines).
-Controls (`make-targets.md` lists them), each part of the fix removed alone, each failed its own
-check (`make-targets.md` has them). Step 5 passed the same day. Step 6,
-the board, is next, and needs the two Pi 4s on the switch.
+**Status: done for `/net/tcp`, 2026-12-15 (#530), the board-to-board
+run excepted.** Hans settled D1 to D6 as recommended on 2026-12-14
+("Agree. Commence"). The rig failed on `main` as predicted (step 1) and
+passes on the fix (steps 2 to 4); controls, each part of the fix removed
+alone and each failing its own check, are listed in `make-targets.md`;
+step 5 passed after every review round; step 6 ran on board A with the
+Mac as the reader (board B had no shell with `/net`); step 7's records
+are written. Five review rounds of #530 reshaped the close path; each
+step below says what they changed.
 
 ## Why
 
@@ -234,7 +236,7 @@ A's slot must come back within D3's bound. The board is the only peer
 here that is not our own code at both ends: the Mac's TCP is the other
 foreign observer, and a Mac reader paused on `nc` is worth a run too.
 
-**Step 7. The records.** `ROADMAP.md`'s bullet closed (the `/net/tcp`
+**Step 7. The records. Done 2026-12-15.** `ROADMAP.md`'s bullet closed (the `/net/tcp`
 half; the server engine's stays, D1), the changelog, the journal,
 `testing-pi4.md`.
 

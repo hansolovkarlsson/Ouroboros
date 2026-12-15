@@ -117,3 +117,5 @@ what is now this directory.
 | [2026-12-10](2026-12-10.md) | 1 | the second review of step 10b: resends bounded, a check the reads could pass, room under half the buffer shut, and the rig's peer SLIRP's TCP, not the host's |
 | [2026-12-11](2026-12-11.md) | 1 | #525 merged, and the board's 4 MiB counted exactly, after an expected number carried from another day's header |
 | [2026-12-12](2026-12-12.md) | 2 | 960 KiB byte for byte against the Mac's copy, the records (#526), the Pi net arc done · where the day ends |
+| [2026-12-14](2026-12-14.md) | 3 | fixes first and the networking list (#528) · the persist timer's plan (#529), rig and fix · the first review |
+| [2026-12-15](2026-12-15.md) | 3 | four more reviews of #530 · the board: a paused reader keeps every byte, a dead one is given up on in 3 min 14 s · where the day ends |
