@@ -220,7 +220,13 @@ check-stack-chains` and `make check-supervised-images`: `netd` has
 overflowed its stack twice, and the abandoned branch took `fetch`'s path
 to 32,272 of 32,768 bytes, so the frame is measured, not assumed.
 
-**Step 6. The board.** Two Pi 4s on the switch. Board A runs `dialprobe
+**Step 6. The board. Run 2026-12-15, the Mac as the reader** (`testing-pi4.md`
+has the record): a reader paused 60 s on board A's `pour` got all
+1048576 bytes right after it; a reader made dead by pulling the Mac's
+cable was given up on with a RST 3 min 14 s after the pull, the time the
+schedule gives, and A's slot came back. **Board to board not run:** a
+remote run on B has no `/net`, and B had no shell of its own; a keyboard
+and screen on B would run it. The plan as written: two Pi 4s on the switch. Board A runs `dialprobe
 pour 9400 1048576`; board B runs `dial /net 192.168.77.2 9400 | more`,
 pauses on the first screen for a minute, then reads to the end, and a
 second run through `| wc -c` counts it. Then B's reader killed mid-pause:
