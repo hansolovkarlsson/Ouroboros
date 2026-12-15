@@ -1046,7 +1046,9 @@ fn serve(packed_mac: u64) -> ! {
         let unacked = t.conns
             .iter()
             .any(|c| matches!(c, Some(c) if c.snd_nxt != c.snd_una || c.cpu_child != CPU_NONE))
-            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || (d.state == DialState::Closing && !d.fin_sent) || d.owes_window() || d.persisting()))
+            || t.dials.iter().any(|c| matches!(c, Some(d) if d.state == DialState::Connecting || d.inflight > 0 || (d.state == DialState::Closing && (!d.fin_sent || d.snd_una != d.snd_nxt)) || d.owes_window() || d.persisting()))
+            // A FIN unacknowledged is resent from the pump too: a silent peer
+            // sends nothing to wake us (the third review of #530).
             // A remote slot with a request parked needs the timer whatever its
             // state: its SYN and data retransmits, and its deadline, all fire
             // from the pump, and a silent peer sends no frame to wake us.
