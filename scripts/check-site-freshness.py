@@ -83,7 +83,7 @@ MANIFEST = {
     "index.html": None,
     "site/docs.html": None,
     "site/glossary.html": None,
-    "site/architecture-overview.html": ("architecture.md", "1adb0d14cbc8"),
+    "site/architecture-overview.html": ("architecture.md", "1c504d7a8ada"),
     "site/manual.html": ("manual.md", "16140607a1a5"),
     "site/microkernel-comparison.html": ("microkernel-comparison.md", "3d5e37ebe0a5"),
     "site/tutorial.html": ("tutorial.md", "575f05cb2323"),
