@@ -321,7 +321,9 @@ pub fn restart(slot: usize) {
         return;
     }
     // Fresh server, fresh liveness (heartbeat + ping), and no cursor left
-    // from the old one (a wedged server is replaced without end_task).
+    // from the old one. Every caller has ended the old server first, a
+    // crash or a wedge alike (`on_tick`'s wedge branch kills it, through
+    // `end_task`), so its region is already back in the pool.
     e.reset_liveness();
     crate::fbdev::server_ended(slot as u64);
     let image = &arena.0[e.image_at..e.image_at + e.image_len];

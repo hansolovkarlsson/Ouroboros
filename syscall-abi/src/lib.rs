@@ -2238,8 +2238,8 @@ pub const FS_ERR_BUSY: u64 = u64::MAX - 40;
 /// answer to `fsd`, which turns it into [`FS_ERR_READ_ONLY`] before any
 /// client sees it, with the same two steps in `sys.h`. `MAX-47` is
 /// [`SPAWN_ERR_NO_MEMORY`] (2026-12-16), the same kind: `SPAWN`'s answer
-/// to its own caller, which `cpu` turns into a text line, with the same
-/// two steps in `sys.h`.
+/// to its own caller, never a 9P reply (`cpu` answers every spawn failure
+/// with one generic line), with the same two steps in `sys.h`.
 pub const FS_ERR_MIN: u64 = u64::MAX - 48;
 /// **Nothing can be made here: the directory is made of mount points
 /// only.** A server answered [`FS_ERR_NOT_FOUND`] or

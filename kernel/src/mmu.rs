@@ -821,7 +821,8 @@ fn overlaps(region: (u64, u64), start: u64, end: u64) -> bool {
 /// `SLOT_ALIGN` (before it, a 1.9MB `.bss` produced a two-slot region
 /// and `build_view` aliased it, 2026-09-13), and every region base is
 /// 2MB-aligned (`loader.rs` over-allocates and trims task 0's, and
-/// `tasks::allocate_runtime_region` rounds to `SLOT_ALIGN`); `tasks.rs`'s
+/// `tasks::allocate_runtime_region` hands out only whole slots of its
+/// pool, each `SLOT_ALIGN`-aligned below the aligned `REGION_TOP`); `tasks.rs`'s
 /// `IdleRegion` is a single 4KB page and cannot straddle. `build_view`
 /// still checks containment itself, and gives a region that fails no EL0
 /// mapping at all, with a forced (or, before any console exists,

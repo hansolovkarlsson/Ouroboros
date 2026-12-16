@@ -23,8 +23,7 @@ every 2 MiB the firmware's memory map called free (`runtime regions: N`
 in the boot log), a program takes the highest free one, any program's
 end gives its region back, and when none is free the spawn is refused
 with a new error, `SPAWN_ERR_NO_MEMORY` (the shell: "no memory free to
-load a program into"). A restarted server that had wedged gives its old
-region back too. New rig: `make test-spawn-memory`.
+load a program into"). New rig: `make test-spawn-memory`.
 
 **A paused reader keeps its connection (2026-12-14 and 15, the persist
 timer, #530).** A `/net/tcp` connection now sends no more than its peer's

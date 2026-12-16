@@ -2898,12 +2898,6 @@ pub(crate) fn fail_calls_to(dead: usize) {
 /// region EL0-accessible. Does the same freshly-written-code cache
 /// maintenance as [`init`]/[`spawn`].
 pub(crate) fn install_task(slot: usize, context: Context, region: (u64, u64)) {
-    // A wedged server is replaced without `end_task`, so its region is still
-    // recorded here: give it back before the record is overwritten, or the
-    // pool loses a slot on every wedge. After a crash `end_task` has already
-    // freed it and zeroed the record, and freeing `(0, 0)` does nothing.
-    let (old_base, old_size) = task_region(slot);
-    free_runtime_region(old_base, old_size);
     unsafe { *TASKS[slot].get() = context };
     unsafe { *REGIONS[slot].get() = region };
     clear_delegations_of(slot);

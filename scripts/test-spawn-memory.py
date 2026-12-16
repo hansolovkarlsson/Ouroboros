@@ -19,9 +19,10 @@ order it was taken. Then:
 - the probe says `churn done 300` and exits 0;
 - `/bin/args after` runs, so spawning still works after it;
 - the kernel's boot line names the pool, `runtime regions: N of 2 MiB`,
-  with N above the two a round holds and below the churn's 600 spawns,
-  so a pool that did not take regions back out of order would have
-  refused a spawn before the end;
+  with N above the two a round holds and below the churn's 300 rounds.
+  A round that did not take its out-of-order region back would lose one
+  region, so with N under the round count such a pool runs dry before
+  the end (with N above it, a leak could pass; the review of #534);
 - the same line counts the slots skipped as not free RAM, at least as many
   as the kernel's own image spans (its `image @` line): a pool that took
   every slot of RAM, as the old cursor did, skips none;
@@ -90,8 +91,8 @@ def main() -> int:
         ("no spawn refused, no child left behind",
          not re.search(r"refused at round|never came back|kill refused", out)),
         ("a spawn after the churn ran", "argv[1] = after" in out),
-        (f"the boot named the pool ({slots} regions), fewer than the churn's {2 * ROUNDS} spawns",
-         2 < slots < 2 * ROUNDS),
+        (f"the boot named the pool ({slots} regions), fewer than the churn's {ROUNDS} rounds",
+         2 < slots < ROUNDS),
         (f"the pool skipped {skipped} slots as not free, at least the {image_slots} the kernel's image spans",
          image_slots > 0 and skipped >= image_slots),
         ("no fault lines", faults == 0 and "EXCEPTION" not in out),
