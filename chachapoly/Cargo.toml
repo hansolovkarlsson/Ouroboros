@@ -1,0 +1,17 @@
+[package]
+name = "chachapoly"
+version = "0.1.0"
+edition = "2021"
+
+# Pure, no_std, no I/O, no syscalls, no heap: ChaCha20, Poly1305, RFC 8439's
+# AEAD and OpenSSH's chacha20-poly1305@openssh.com, for SSH (step 1 of
+# docs/roadmap/roadmap-ssh.md) and, later, the kernel's random generator
+# (step 2) and TLS (N9). Every array is of plain integers, so it links for
+# aarch64-unknown-none with no relocation a -pie link would refuse.
+#
+# Host-testable: cargo test -p chachapoly --target aarch64-apple-darwin, or
+# `make test`, which also runs scripts/gen-chachapoly-vectors.py --check.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

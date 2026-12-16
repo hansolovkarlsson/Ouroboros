@@ -9,7 +9,8 @@ recommendation. The steps after them assume the recommendations.*
 same day ("I like the plan and recommended decisions"). Step 0 was read
 the same day. Its finding, that a spawn's memory has no floor, was fixed
 the same day, by Hans's choice to fix it first ("fixing it now is
-probably the best approach"). Step 1 is next.**
+probably the best approach"). Step 1, the `chachapoly` crate, was built
+the same day. Step 2 is next.**
 
 ## Decisions for Hans
 
@@ -324,6 +325,21 @@ regions, 28 slots skipped.
 - Constant-time tag comparison.
 - Controls: a flipped bit in each of the length, the body and the tag is
   refused.
+
+*Done 2026-12-16.* The crate holds ChaCha20 in both state layouts,
+Poly1305, RFC 8439's AEAD and `SshCipher` (`length`, `seal`, `open`,
+the tag checked before anything but the length is decrypted). Its 53
+vectors come from `scripts/gen-chachapoly-vectors.py`. Each is OpenSSL's
+answer, and OpenSSL must also agree with the 23 Appendix A vectors,
+which the script carries as extracted from the RFC's text. Its `--check`
+runs in `make test`. The OpenSSH rows are OpenSSL's two primitives
+composed as `cipher-chachapoly.c` composes them. That checks the
+primitives under the construction, but a misreading of the construction
+would be in both the script and the crate, so step 3's run against real
+OpenSSH stays its check. Nine mutations each failed a test, among them
+K_1 and K_2 swapped, the sequence number little-endian, `open`
+decrypting before the tag is checked, and a tag compare that stops at
+the first byte.
 
 **2. The kernel's generator (D3).**
 - `RANDOM` answers from the ChaCha20 generator once it is seeded, and
