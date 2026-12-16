@@ -5,7 +5,8 @@ This is the plan for that item. It opens with the decisions Hans has to
 make, since four of them change what gets built, and each has a
 recommendation. The steps after them assume the recommendations.*
 
-**Status: planned 2026-12-16. Nothing built. D1 to D8 await Hans.**
+**Status: planned 2026-12-16. Nothing built. Hans settled D1 to D8 as
+recommended the same day ("I like the plan and recommended decisions").**
 
 ## Decisions for Hans
 

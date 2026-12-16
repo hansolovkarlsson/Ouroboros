@@ -31,7 +31,7 @@ This document is the one to update first when direction changes.
 > rig first and its board run against the Mac on the 15th. Then
 > SSH, Pi item 5, whose plan opens with Hans's decisions
 > ([`roadmap-ssh.md`](roadmap/roadmap-ssh.md), written 2026-12-16, D1 to D8
-> awaiting Hans). After it, the
+> settled as recommended the same day). After it, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
@@ -912,7 +912,7 @@ not yet checked on this tree are marked (predicted).
       2026-12-08 (`testing-pi4.md`).
       **Planned 2026-12-16:**
       [`roadmap-ssh.md`](roadmap/roadmap-ssh.md), which opens with eight
-      decisions for Hans (an `sshd` of its own in a supervised slot, a
+      decisions, settled by Hans as recommended the same day (an `sshd` of its own in a supervised slot, a
       kernel generator seeded from the boot entropy, OpenSSH's preferred
       algorithms with strict key exchange, keys only, a command first and
       then a shell through terminals in the kernel). Its reading found
