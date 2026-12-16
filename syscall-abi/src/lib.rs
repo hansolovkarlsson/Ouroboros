@@ -1156,21 +1156,22 @@ pub const GET_GROUPS: u64 = 64;
 /// the sender's task index by the IPC layer).
 pub const GET_ID: u64 = 62;
 
-/// **Fill a buffer with hardware entropy**: `arg0` = out pointer, `arg1` = out
-/// capacity (bounded like every user pointer). Returns the number of bytes
-/// written, or [`RANDOM_UNAVAILABLE`] when this machine has no entropy device.
+/// **Fill a buffer with random bytes**: `arg0` = out pointer, `arg1` = out
+/// capacity (bounded like every user pointer, at most 512 bytes). Returns the
+/// number of bytes written, or [`RANDOM_UNAVAILABLE`] when this boot's
+/// generator is not seeded. Any task may ask.
 ///
-/// Backed by a virtio-rng device (`kernel/src/virtio_rng.rs`), which QEMU only
-/// has when `-device virtio-rng-device` is passed and which Parallels and the
-/// Pi do not expose at all. **"No entropy device" is therefore the ordinary
-/// case, not an error**: callers are expected to degrade *loudly* (say the
-/// value is weak) rather than fail, which is what `accounts::make_salt`'s
-/// clock-derived fallback does.
+/// Backed by the kernel's ChaCha20 generator (`kernel/src/random.rs`, SSH's
+/// step 2), seeded at boot from the firmware's RNG (a draw of its own, not the
+/// boot entropy `netd` reads) and a virtio-rng's bytes where QEMU has one, and
+/// keyed forward on every call. The Pi's firmware has an RNG; Parallels' has
+/// none, and QEMU's has one only with `-device virtio-rng-device`. **Unseeded
+/// is therefore an ordinary case, not an error**: callers are expected to
+/// degrade *loudly* (say the value is weak) rather than fail, which is what
+/// `accounts::make_salt`'s clock-derived fallback does.
 ///
-/// The device may legitimately return fewer bytes than asked for, so a caller
-/// needing exactly N must loop or treat a short read as unavailable - the
-/// kernel does not pad, because a partly-random value presented as a full one
-/// is the quiet weakness this device exists to remove.
+/// A seeded generator fills the whole buffer. A caller needing exactly N still
+/// checks the count, so that the answer's meaning never rests on that.
 pub const RANDOM: u64 = 63;
 
 /// **Sender identity, bound at send time** - the packed `(gid << 32) | uid` of
@@ -1427,9 +1428,9 @@ pub const ACCT_ERR_IO: u64 = u64::MAX - 37;
 /// [`ACCTOP_PASSWD`]: the request was malformed (lengths past the payload).
 pub const ACCT_ERR_BAD_REQUEST: u64 = u64::MAX - 38;
 
-/// [`RANDOM`] on a machine with no entropy device (or with an invalid output
-/// buffer). Distinct from `0`, which would mean "a device answered, with
-/// nothing" - the caller should treat this one as "there is no RNG here".
+/// [`RANDOM`] on a boot whose generator is not seeded (or with an invalid
+/// output buffer). Distinct from `0`, an empty answer: the caller should treat
+/// this one as "there is no RNG here".
 pub const RANDOM_UNAVAILABLE: u64 = u64::MAX;
 
 /// [`SET_ID`] refused: the calling task isn't root (uid 0). Distinct from the

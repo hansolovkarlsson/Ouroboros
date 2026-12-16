@@ -76,7 +76,7 @@ class Guest:
     should reuse this rather than copy them.
     """
 
-    def __init__(self, image, extra_args=(), intlog=None, label="", virtio_disk=True, machine="virt", stamp_from=None):
+    def __init__(self, image, extra_args=(), intlog=None, label="", virtio_disk=True, machine="virt", stamp_from=None, rng=True):
         """`virtio_disk=False` leaves `image` off the virtio-blk bus, for a
         caller that attaches it some other way (test-usb-hub.py boots it
         from a USB stick); `image` still names where the QEMU trace goes.
@@ -84,7 +84,10 @@ class Guest:
         the firmware hand the kernel off at EL2, as the Raspberry Pi's does
         (test-early-fault.py --el2, the EL1 drop's rig). `stamp_from` is what
         the stale-image guard reads when `image` is not what boots: the ESP
-        directory a caller attaches through vvfat (test-early-fault.py)."""
+        directory a caller attaches through vvfat (test-early-fault.py).
+        `rng=False` leaves off the virtio-rng, and with it the firmware's
+        RNG, which QEMU's firmware backs with that device: a boot whose
+        kernel generator is not seeded (test-random.py)."""
         # Every boot of an image goes through here, so this is the one place
         # that refuses an image not built from the tree as it is now.
         srcid.require_current(stamp_from or image, label)
@@ -111,7 +114,7 @@ class Guest:
                 "-drive", f"file={image},format=raw,if=none,id=hd0",
                 "-device", "virtio-blk-device,drive=hd0",
             ] if virtio_disk else []),
-            "-device", "virtio-rng-device",
+            *(["-device", "virtio-rng-device"] if rng else []),
             "-global", "virtio-mmio.force-legacy=false",
             *extra_args,
             "-nographic", "-d", "int", "-D", self.intlog,

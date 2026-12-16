@@ -235,6 +235,13 @@ fn write_file(v: u64) {
 /// report "no entropy" on a platform that has it (review of #163). A protocol
 /// that is present but fails is logged apart from one that is absent, since
 /// which of the two a platform is is what step 3 measures.
+/// The firmware's RNG, asked for `out.len()` bytes: [`establish`]'s boot
+/// entropy, and the kernel generator's own seed (`random.rs`), a separate
+/// draw. Before `exit_boot_services`.
+pub(crate) fn firmware_entropy(out: &mut [u8; ENTROPY_MAX]) -> usize {
+    boot_entropy(out)
+}
+
 fn boot_entropy(out: &mut [u8; ENTROPY_MAX]) -> usize {
     let Ok(handle) = boot::get_handle_for_protocol::<Rng>() else {
         return 0;

@@ -436,10 +436,10 @@ pub fn groups_of(task: u64, out: &mut [u32]) -> usize {
     }
 }
 
-/// Fill `buf` with hardware entropy (`RANDOM`), returning how many bytes were
-/// written: `0` when this machine has no entropy device, which is the ordinary
-/// case rather than an error (only a QEMU run with `-device virtio-rng-device`
-/// has one). `buf` is bounded by `MAX_USER_LEN` (512) like every user pointer.
+/// Fill `buf` with random bytes (`RANDOM`, the kernel's generator), returning
+/// how many bytes were written: `0` when this boot's generator is not seeded,
+/// which is an ordinary case rather than an error (no firmware RNG and no
+/// virtio-rng: Parallels, and QEMU without `-device virtio-rng-device`). `buf` is bounded by `MAX_USER_LEN` (512) like every user pointer.
 ///
 /// The device may legitimately return fewer bytes than asked for, so a caller
 /// needing exactly N must check the count. See [`random_bytes8`].
@@ -449,7 +449,7 @@ pub fn random(buf: &mut [u8]) -> usize {
     }
     // Ask for at most what a user pointer may carry (MAX_USER_LEN, 512). The
     // syscall rejects anything larger with RANDOM_UNAVAILABLE, which would read
-    // as "this machine has no entropy device" - the one distinction the ABI
+    // as "this boot has no generator" - the one distinction the ABI
     // says matters. Clamping keeps a big request a *short* read instead.
     let want = buf.len().min(512);
     let r = syscall4(syscall_abi::RANDOM, buf.as_mut_ptr() as u64, want as u64, 0, 0);
@@ -460,7 +460,7 @@ pub fn random(buf: &mut [u8]) -> usize {
     }
 }
 
-/// Eight bytes of hardware entropy, or `None` when there is no entropy device
+/// Eight random bytes, or `None` when the kernel's generator is not seeded
 /// (or it returned short). `None` is a normal answer: the caller is expected to
 /// degrade *loudly*: `accounts::salt_from` takes exactly this `Option` and
 /// reports whether the salt it built is strong.
