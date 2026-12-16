@@ -480,7 +480,7 @@ pub(crate) fn init_runtime_allocator() {
 /// usable slots: aligned, inside the span, and free RAM at boot.
 fn region_slot(base: u64) -> Option<usize> {
     let top = REGION_TOP.load(Ordering::Relaxed);
-    if base % SLOT_ALIGN != 0 || base >= top {
+    if !base.is_multiple_of(SLOT_ALIGN) || base >= top {
         return None;
     }
     let k = ((top - base) / SLOT_ALIGN - 1) as usize;
