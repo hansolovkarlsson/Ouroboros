@@ -35,7 +35,7 @@ minute received every byte of 1 MiB, and a reader cut off by pulling the
 Mac's cable was given up on in 3 min 14 s.
 
 **A reset connection says so, and the Mac's client knows which board it
-dialled (2026-12-14).** A `/net/tcp` connection whose bytes did not end
+dialled (2026-12-14, #528).** A `/net/tcp` connection whose bytes did not end
 with the peer's FIN (the peer's RST, `netd` giving up on it, the idle reap
 under a live client) now reads `Reset` on its `status`, not `Closed`;
 `dial` answers it with a line and exit 1, where it used to exit 0
