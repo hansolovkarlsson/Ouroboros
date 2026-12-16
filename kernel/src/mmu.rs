@@ -1243,6 +1243,30 @@ pub(crate) fn ram_span() -> (u64, u64) {
     (min_addr, max_addr)
 }
 
+/// Whether `[start, end)` lies wholly in memory the firmware's map called
+/// free (`CONVENTIONAL`) when boot services ended: the only RAM nothing
+/// else claims. Not [`is_general_ram`], which also counts the loader's
+/// image and data and the firmware's runtime and ACPI memory, all of which
+/// the kernel maps and none of which is spare. Descriptors never overlap,
+/// so the bytes they cover add up; a range split across two adjacent free
+/// descriptors counts. Requires `install_identity_map` to have stashed the
+/// map, as [`ram_span`] does.
+pub(crate) fn is_free_ram(start: u64, end: u64) -> bool {
+    let memory_map =
+        unsafe { (*STORED_MEMORY_MAP.0.get()).as_ref() }.expect("install_identity_map must run before is_free_ram");
+    let mut covered = 0u64;
+    for desc in memory_map.entries().filter(|d| d.ty == MemoryType::CONVENTIONAL) {
+        let d_start = desc.phys_start;
+        let d_end = d_start + desc.page_count * 4096;
+        let lo = d_start.max(start);
+        let hi = d_end.min(end);
+        if lo < hi {
+            covered += hi - lo;
+        }
+    }
+    covered == end - start
+}
+
 /// Writes every view's tables from the inputs, and returns the
 /// non-cacheable ranges it planned. Memory only: no register is written
 /// here, so the tables in use are unchanged when this returns, and the

@@ -332,7 +332,10 @@ pub fn restart(slot: usize) {
             return;
         }
     };
-    let region_base = tasks::allocate_runtime_region(region_size);
+    let Some(region_base) = tasks::allocate_runtime_region(region_size) else {
+        console::println!("Ouroboros kernel: no free region for server slot {slot} - not restarting");
+        return;
+    };
     // SAFETY: `region_base` was just handed out by `allocate_runtime_region`,
     // fresh and at least `region_size` bytes - the same contract the fault
     // path's restart already relied on.

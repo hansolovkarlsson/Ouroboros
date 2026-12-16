@@ -152,7 +152,7 @@ permission enforcement as missing.
 |---|---|---|
 | MMU paging + per-task page tables | ✅ | Per-slot L0–L3 translation views; EL0 sees only its own region. |
 | Stack guard page | ✅ | Guarded stack, sized by the loader's `STACK_PAGES` (the guard has caught real overflows). |
-| Runtime physical-page allocator | ◐ | A bump allocator (LIFO reclaim in the common case; leaks otherwise, with no free list). |
+| Runtime physical-page allocator | ◐ | A pool of 2 MiB slots in the RAM the firmware's map called free, given back in any order, refusing a spawn when empty (since 2026-12-16; a bump cursor with no floor before). Whole slots only: no page-granular allocation, and a program's region is one slot. |
 | Demand paging / swap / paging-to-disk | ✗ | All resident; no swap. |
 | `mmap` (anon + file-backed) | ✗ | Anon could map to region allocation; file-backed is harder. Unbuilt. |
 | Copy-on-write / shared memory | ✗ | IPC is **copy only** (no shared pages), a deliberate isolation choice; `fork` COW would need new machinery. |

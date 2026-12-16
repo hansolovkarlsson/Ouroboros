@@ -816,15 +816,14 @@ fn pending_env_len() -> usize {
 /// boot-time path uses, just with a different memory source), add a
 /// new task for it (`tasks::spawn`), and make its region
 /// EL0-accessible (`mmu::rebuild_with_el0_regions`). Failures return
-/// `SPAWN_ERR_TOO_LARGE`/`SPAWN_ERR_BAD_ELF`/
+/// `SPAWN_ERR_TOO_LARGE`/`SPAWN_ERR_BAD_ELF`/`SPAWN_ERR_NO_MEMORY`/
 /// `SPAWN_ERR_NO_FREE_SLOT` - the collapsed [`SPAWN_ERROR`] is only
 /// the dispatch arm's argument-validation fallback. Nothing
 /// already-running is touched until the very last step, so there's no
 /// partial state to unwind - and a failure *after*
 /// `allocate_runtime_region` (a bad ELF, no free slot) gives the
-/// memory back via `tasks::free_runtime_region`, which always succeeds
-/// here since a failed spawn's allocation is by construction the most
-/// recent one (the LIFO case).
+/// memory back via `tasks::free_runtime_region`, to the pool, in any
+/// order.
 fn spawn_staged(total_len: u64, stdout_target: u64, argv_len: u64, cwd_len: u64) -> u64 {
     // Consume the env latch up front so *any* outcome of this spawn (success or
     // an early failure) clears it - a failed spawn must not leak its staged env
@@ -883,7 +882,10 @@ fn spawn_staged(total_len: u64, stdout_target: u64, argv_len: u64, cwd_len: u64)
         Err(loader::LoaderError::RegionTooLarge(_)) => return syscall_abi::SPAWN_ERR_IMAGE_TOO_LARGE,
         Err(_) => return syscall_abi::SPAWN_ERR_BAD_ELF,
     };
-    let region_base = tasks::allocate_runtime_region(region_size);
+    // Every region in use: refused, nothing loaded (the pool, `tasks.rs`).
+    let Some(region_base) = tasks::allocate_runtime_region(region_size) else {
+        return syscall_abi::SPAWN_ERR_NO_MEMORY;
+    };
     // SAFETY: `region_base` was just handed out by
     // `allocate_runtime_region`, fresh and at least `region_size` bytes -
     // the same size `elf_region_size` computed for this exact program.
@@ -1598,7 +1600,7 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
                 return syscall_abi::EXIT_DENIED;
             }
             console::println!("Ouroboros kernel: task {} exited (code {arg0})", current.index());
-            // Teardown order: reclaim the RAM (LIFO-or-leak, see
+            // Teardown order: reclaim the RAM (back to the pool, see
             // free_runtime_region), discard the task and clear its
             // region record, then rebuild the identity map so the
             // cleared record actually drops the EL0 mapping - the same

@@ -266,7 +266,7 @@ no dynamic linking, no imported symbols, no `exec()`":
   full design and the real `Vec`/allocator hang bug found building it.
   A task can also *end*: the `exit` syscall (17) destroys the calling
   task, frees its slot for a future `spawn`, unmaps its region, and
-  returns its RAM to the runtime allocator when LIFO order allows -
+  returns its RAM to the runtime pool, in any order -
   see `hello/`, the second real userland program, whose whole job is
   printing a banner and exiting (the reference for how a program ends
   itself; the boot shell, task 0, is refused - it's the sole keyboard
@@ -610,17 +610,16 @@ Worth knowing before building further on this:
   runtime, without a reboot - genuinely `tasks::spawn`, not
   exec-replaces-current-process, so the caller keeps running too. Still
   real limits: a task can end itself (`exit`, syscall 17 - slot freed,
-  region unmapped, RAM reclaimed in the common LIFO case), another
+  region unmapped, RAM given back to the pool), another
   task can be ended (`kill`, 19), the keyboard can be handed to a
   spawned task and back (`fg`, 20 - ownership reverts to the task that
   handed it over when the owner dies, or to task 0 if that task is gone;
   Ctrl+C kills the owner, which is how it is reclaimed), and a task's exit status can be
   awaited and collected (`wait`, 21 - exited tasks hold their slot as
   zombies until waited; `kill` reaps immediately),
-  no way to reload an *already-running* task's program in place, and
-  the runtime allocator's reclaim is LIFO-or-leak (a bump cursor, not
-  a free list), so pathological spawn/exit orderings can still strand
-  regions for the rest of the boot.
+  and no way to reload an *already-running* task's program in place.
+  (The runtime allocator's reclaim was LIFO-or-leak until 2026-12-16;
+  it is a pool of free-RAM slots now, given back in any order.)
 - **Fixed 5-task scheduler.** `tasks.rs` has five slots - tasks 0 (the
   boot-loaded shell), 1 (idle), and 2 (the filesystem server's reserved
   slot) are permanent; slots 3 and 4 start `Unused` and are filled by

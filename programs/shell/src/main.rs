@@ -2027,6 +2027,7 @@ fn print_fs_error(cmd: &str, code: u64) {
         SHELL_ERR_EMPTY_PROGRAM => "program file is empty",
         SHELL_ERR_STAGE_REFUSED => "the kernel refused the argument or working-directory staging",
         syscall_abi::SPAWN_ERR_NO_FREE_SLOT => "no free task slot",
+        syscall_abi::SPAWN_ERR_NO_MEMORY => "no memory free to load a program into (every region is in use)",
         syscall_abi::SPAWN_ERR_STAGING_BUSY => "another task is mid-spawn and holds the kernel's spawn staging (try again)",
         syscall_abi::TASK_ERR_NO_SUCH_TASK => "no such task (see ps)",
         // Names the whole protected set: a message listing a stale subset is how

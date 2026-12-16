@@ -1020,7 +1020,7 @@ pub(crate) fn elf_region_size(program: &[u8]) -> Result<(ElfHeader, ProgramHeade
 ///
 /// The whole region is zeroed first, so a program starts with nothing in
 /// it but its own image: a runtime region is the slot the last task to
-/// exit gave back (`free_runtime_region`, LIFO), never cleared, and its
+/// exit gave back (`free_runtime_region`), never cleared, and its
 /// heap and stack would otherwise hold what that task left there, readable
 /// by whoever runs next (the review of #210, which grew the heap to 1 MiB).
 /// `/bin/CMEM` counts the nonzero bytes of its heap before its first

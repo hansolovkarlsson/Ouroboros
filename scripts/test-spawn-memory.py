@@ -22,10 +22,15 @@ order it was taken. Then:
   with N above the two a round holds and below the churn's 600 spawns,
   so a pool that did not take regions back out of order would have
   refused a spawn before the end;
+- the same line counts the slots skipped as not free RAM, at least as many
+  as the kernel's own image spans (its `image @` line): a pool that took
+  every slot of RAM, as the old cursor did, skips none;
 - no fault lines in QEMU's trace.
 
-Predicted on the old allocator: the churn never finishes (a fault, or a
-kernel overwritten by a child's image) within the first forty rounds.
+On the old allocator (2026-12-16, the rig's commit): predicted to fail
+inside forty rounds, it halted after 27, at `mmu.rs`'s guard "a rebuild
+changes task 6's view while core 0 runs it", the cursor by then below
+the firmware's runtime memory and at the kernel's image.
 Run it whenever tasks.rs's region pool, spawn, end_task or the
 supervisor's restart changes.
 """
@@ -45,6 +50,7 @@ IMAGE = os.path.join(ROOT, "build", "esp.img")
 COPY = os.path.join(ROOT, "build", "test-spawn-memory.img")
 TRANSCRIPT = os.path.join(ROOT, "build", "test-spawn-memory.txt")
 ROUNDS = 300
+SLOT = 2 * 1024 * 1024
 
 
 def main() -> int:
@@ -68,8 +74,16 @@ def main() -> int:
         fh.write(out)
 
     rounds = [int(r) for r in re.findall(r"churn round (\d+)", out)]
-    pool = re.search(r"runtime regions: (\d+) of 2 MiB", out)
+    pool = re.search(r"runtime regions: (\d+) of 2 MiB.*?, (\d+) skipped as not free", out)
     slots = int(pool.group(1)) if pool else 0
+    skipped = int(pool.group(2)) if pool else 0
+    # The 2 MiB slots the kernel's own image touches: never free RAM, so
+    # the pool must have skipped at least that many.
+    image = re.search(r"image @ (0x[0-9a-f]+)\.\.(0x[0-9a-f]+)", out)
+    image_slots = 0
+    if image:
+        lo, hi = int(image.group(1), 16), int(image.group(2), 16)
+        image_slots = (hi - 1) // SLOT - lo // SLOT + 1
     checks = [
         ("driven to the churn's end", driven),
         (f"churn done {ROUNDS} (last round reported: {max(rounds) if rounds else 0})", f"churn done {ROUNDS}" in out),
@@ -78,6 +92,8 @@ def main() -> int:
         ("a spawn after the churn ran", "argv[1] = after" in out),
         (f"the boot named the pool ({slots} regions), fewer than the churn's {2 * ROUNDS} spawns",
          2 < slots < 2 * ROUNDS),
+        (f"the pool skipped {skipped} slots as not free, at least the {image_slots} the kernel's image spans",
+         image_slots > 0 and skipped >= image_slots),
         ("no fault lines", faults == 0 and "EXCEPTION" not in out),
     ]
     failed = 0
