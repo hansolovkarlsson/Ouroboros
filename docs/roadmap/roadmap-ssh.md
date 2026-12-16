@@ -1,0 +1,307 @@
+# SSH, to reach a board remotely: the plan
+
+*Asked by Hans on 2026-12-14 ("then SSH"), as Pi item 5 in `ROADMAP.md`.
+This is the plan for that item. It opens with the decisions Hans has to
+make, since four of them change what gets built, and each has a
+recommendation. The steps after them assume the recommendations.*
+
+**Status: planned 2026-12-16. Nothing built. D1 to D8 await Hans.**
+
+## Decisions for Hans
+
+**D1. Where SSH lives: a server of its own, `sshd`, beside `netd`.**
+*Recommended.* `sshd` is a program that listens through the `/net/tcp`
+dial-in files, as `serve` does, and holds all of SSH: the crypto, the
+protocol and the sessions. `netd` keeps doing TCP and nothing more. Why:
+- `netd` is already the largest program on the system.
+- A defect in SSH, the code that faces the open network, then crashes
+  only `sshd`, not the network.
+- The dial-in path has the window and the persist timer as of #530.
+  `netd`'s server engine (`TcpConn`) still resets a reader that pauses
+  for 30 s (an open item on `ROADMAP.md`).
+
+*Alternative:* SSH inside `netd`, like the HTTP server and the 9P
+export. It would get the boot entropy for free (D3), but it would be on
+the older engine, and every SSH defect would also be a `netd` defect.
+
+**D2. How `sshd` starts and comes back: a supervised server in a new
+protected slot.** *Recommended.* `SSHD.BIN` is loaded from the ESP like
+`ACCOUNTD.BIN`, in slot 6, and the supervisor restarts it from its boot
+image. It gets a restart rig like `make test-accountd-restart`.
+- A board is reached over the network precisely because nobody is at
+  it. An `sshd` that has to be typed in at the console, or that stays
+  dead after a fault, defeats the item.
+- `project-restartability-is-the-point` already treats a server that
+  cannot restart as a priority defect.
+
+The cost is one slot out of `NUM_TASKS` (11 today: shell, idle, four
+servers, five spawnable). The recommendation raises `NUM_TASKS` so the
+spawnable count does not fall, and step 0 reads what a slot costs first.
+*Alternative:* an ordinary program started by hand. That needs no
+kernel change, but it is not there after a reboot.
+
+**D3. Randomness: a generator in the kernel, seeded from the boot
+entropy, and `sshd` refuses to start without one.** *Recommended.* SSH
+needs a fresh secret on every connection: the server's ephemeral X25519
+key. If that secret can be guessed, the session can be read. Today:
+- The only good source on the Pi is the firmware's 32 bytes of boot
+  entropy (`EFI_RNG_PROTOCOL`, logged by `bootid.rs`).
+- Only `netd` may read those bytes (`BOOT_ID_ENTROPY` is gated on
+  `CAP_NET`), because they feed its session keys.
+- `RANDOM` answers only where QEMU has a virtio-rng.
+
+The recommendation is a ChaCha20 generator in the kernel:
+- Seeded from the boot entropy, with virtio-rng mixed in where there is
+  one.
+- Keyed forward on every call, so a later read of its state does not
+  reveal an earlier output.
+- `RANDOM` answers from it for every task. The seed never leaves the
+  kernel, so `netd` and `sshd` are not handed each other's secrets.
+- With 0 bytes of entropy (Parallels), `RANDOM` stays
+  `RANDOM_UNAVAILABLE` and `sshd` logs why and does not listen. That
+  costs nothing on Parallels, which has no networking anyway.
+
+The ChaCha20 is the one D4 needs, so it is built once.
+
+*Alternatives:*
+- Give `sshd` `BOOT_ID_ENTROPY` too. That is smaller, but two servers
+  then derive from the same 32 bytes, and each must be trusted to keep
+  the other's secrets.
+- Put D1's server inside `netd`.
+
+**D4. The algorithms: one of each, the ones OpenSSH prefers.**
+*Recommended:*
+- **Key exchange:** `curve25519-sha256`, with its older name
+  `curve25519-sha256@libssh.org`.
+- **Host key:** `ssh-ed25519`.
+- **Cipher:** `chacha20-poly1305@openssh.com`, which carries its own
+  MAC.
+- **Compression:** none.
+- **Strict key exchange** (`kex-strict-s-v00@openssh.com`) from the first
+  version. This is the fix for Terrapin (CVE-2023-48795): sequence numbers
+  reset at each NEWKEYS, and an unexpected message during the exchange
+  ends the connection.
+- **Rekeying:** a KEXINIT from the client is answered at any point in
+  the session, so a long session is not dropped when the client rekeys.
+
+Only ChaCha20 and Poly1305 are new; everything else is in the `ed25519`
+and `accounts` crates. They go in a new pure crate, `chachapoly`, with
+the RFC 8439 test vectors. N9 (TLS) needs the same pair, and the plan
+says SSH builds it first.
+
+*Alternative:* add AES-GCM for clients that disable ChaCha20. OpenSSH
+does not, and that would mean twice the cipher code.
+
+**D5. Who may log in: by key only, from `~/.ssh/authorized_keys`.**
+*Recommended:*
+- Only `publickey` authentication, with `ssh-ed25519` keys.
+- Keys are read from the user's home, `/Users/<name>/.ssh/authorized_keys`,
+  in OpenSSH's line format, so a key pasted from the Mac works as it is.
+- The file is honoured only if it and its directory are owned by that
+  user, or by root, and nobody else may write to them (OpenSSH's
+  `StrictModes`).
+- Root may log in by key, as OpenSSH's `prohibit-password` default
+  allows. A board's only account is often root.
+
+No password authentication in this arc. `sshd` would have to rate-limit
+guesses, and salts made where there is no RNG are clock-derived
+(`accounts::make_salt`), so a password is the weaker door.
+
+*Alternatives:*
+- Passwords as well, checked like `login` does.
+- Cluster keys (`/etc/cluster/authorized`) as user keys. They identify
+  machines, not people.
+
+**D6. What a session can do, in order: first a command, then a shell.**
+*Recommended:* two milestones.
+
+**(a) `ssh board ls /`, a command with its output and exit status and no
+input.** This is the shape `cpu` already has: the child is spawned with
+its standard-output target set to `sshd`, as `cpu`'s is with `netd`.
+It proves the protocol end to end with no kernel change beyond D2 and
+D3. What it cannot carry: output a program sends by `con_write` (47
+programs call it directly), which goes to the board's console, as it
+does for `cpu`.
+
+**(b) `ssh board`, an interactive shell, through a terminal in the
+kernel.** Each task gets a *terminal*, inherited at spawn.
+- **Terminal 0** is today's: the keyboard queue and `cond`.
+- **`sshd` opens one terminal per session.** It writes the client's
+  bytes into that terminal's input queue and receives what is written
+  to it.
+- **`READ_CHAR`, `TRY_READ_CHAR`, `KEY_WAIT_UNTIL`, `KBD_MODE` and
+  `CON_INFO`** act on the caller's terminal, and so does `con_write`,
+  through ulib. Ctrl-C keeps its single choke point
+  (`poll_keyboard_byte`), now per terminal.
+- **No program changes**, because every program already goes through
+  these calls. The shell, `more`, `edit` and the C library's termios work
+  as they do on the console.
+
+This is the "channel that carries a shell session the way `cond` carries
+the console" the roadmap item names. It is also the `gap-analysis.md`
+row "no pty layer".
+
+*Alternatives:*
+- Stop at (a), with `cpu`'s reach and an encrypted channel.
+- For (b), a pty server in userland. Every program that reads the
+  keyboard or writes the console would have to learn about it, which is
+  every interactive program.
+
+**D7. Capacity: `MAX_DIAL` from 3 to 8, and two sessions at a time.**
+*Recommended.* `sshd`'s listener holds one `/net/tcp` slot for the whole
+boot, and each session holds one more. With three slots, one SSH session
+leaves a single slot for every `dial`, `serve` and remote mount on the
+board. Each slot costs about 1.3 KB of `netd`'s heap region (`Tables`),
+not its stack, so eight is cheap. Two concurrent sessions bound the task
+slots they use: `sshd`, plus each session's shell and its command.
+*Alternative:* keep three, and one session.
+
+**D8. Keepalive: `sshd` checks a quiet client every 60 s and gives up
+after three unanswered checks.** *Recommended.* The idle reap does not
+end a live session: `sshd` polls its slot's `data`, and a read resets
+the clock (`dialslots`'s module doc). But that same polling would keep
+a dead client's slot for ever. So after 60 s with nothing from the
+client, `sshd` sends a `keepalive@openssh.com` global request, which
+OpenSSH always answers. After three with no answer, it ends the session
+and closes the slot, which sends a RST. That is OpenSSH's own
+`ClientAliveInterval` and `ClientAliveCountMax`, with a 3-minute
+worst case.
+
+## Why it is buildable now
+
+- **The network:** the board has its GENET since 2026-12-12, and the
+  dial-in path has the persist timer since #530.
+- **The crypto:** Ed25519 sign and verify, X25519, SHA-512 and
+  HMAC-SHA512 are in `ed25519`, and SHA-256 is in `accounts`.
+- **Accounts:** users, groups and homes exist.
+- **The foreign observer:** the Mac's OpenSSH (10.5p1). It is a real
+  client, with `-vvv` to say what it saw, and it is not ours.
+
+## Steps
+
+Each step ends in a check that can fail. The arc's rule, kept from the
+persist timer's plan: **the rig first**, run against what exists until
+it fails for the reason expected, then the code.
+
+**0. Read, before anything is written.** Record each answer here:
+- What one task slot costs (D2), and what `Tables` costs per
+  `/net/tcp` slot (D7).
+- Whether QEMU's firmware offers `EFI_RNG_PROTOCOL` with virtio-rng and
+  without it. That decides whether `make run-*` boots have entropy (D3).
+- Which programs write by `con_write` and not `write_out`. That is the
+  list (a) leaves on the console.
+- `poll_keyboard_byte`'s callers. That is the list (b) changes.
+
+**1. `chachapoly`: ChaCha20, Poly1305 and OpenSSH's construction.**
+- A pure crate with no heap, host-tested in `make test`.
+- RFC 8439's vectors for ChaCha20, Poly1305 and the AEAD.
+- OpenSSH's construction (`PROTOCOL.chacha20poly1305`): two keys, the
+  length encrypted with one, and the tag over the encrypted length and
+  body. It has no published vectors, so step 3's harness against real
+  OpenSSH is its check.
+- Constant-time tag comparison.
+- Controls: a flipped bit in each of the length, the body and the tag is
+  refused.
+
+**2. The kernel's generator (D3).**
+- `RANDOM` answers from the ChaCha20 generator once it is seeded, and
+  stays `RANDOM_UNAVAILABLE` where it is not.
+- Rig: two boots of QEMU with entropy, where two reads differ within a
+  boot and the first reads differ across boots, and one boot without
+  entropy, which answers unavailable.
+- Controls: a fixed seed makes the across-boot check fail, and an
+  unseeded answer makes the third check fail.
+- Its entry in `architecture.md`'s syscall table is rewritten.
+
+**3. The protocol engine, `sshproto`, on the host first.**
+- A pure crate, with no heap and no I/O. Bytes go in, and bytes and
+  events come out:
+  - the version exchange and binary packets;
+  - KEXINIT and its negotiation, `curve25519-sha256` and the exchange
+    hash;
+  - the host signature and NEWKEYS, with strict KEX;
+  - `ssh-userauth` with `publickey`, both the query and the signed form;
+  - `ssh-connection`: a `session` channel; `exec`, data, EOF, close and
+    `exit-status`; the window and `WINDOW_ADJUST`; global requests; and
+    disconnect.
+- **The rig, written first:** a std harness serves the engine on
+  `127.0.0.1`, and the Mac's `ssh -vvv -o BatchMode=yes` runs `echo` on
+  it with a test key and a fresh `known_hosts`. It must fail on a stub
+  before the engine exists, then print the output and exit with the
+  status.
+- This finds every protocol mistake in seconds, with no QEMU and no
+  board, against a client that is not ours.
+- Controls:
+  - a host key that does not match `known_hosts` is refused by the
+    client;
+  - a user key that is not authorised is refused;
+  - a Python relay that flips one byte gets a MAC failure and a
+    disconnect;
+  - a relay that inserts an IGNORE during the exchange is refused by
+    strict KEX.
+
+**4. `sshd` on QEMU, a command (D6(a)).**
+- `sshd` listens on port 22 through `/net/tcp`, and serves one session
+  at a time.
+- It spawns the command as the authenticated user (`SET_ID`, as `su`
+  does), with its stdout target set to `sshd`, and sends the exit
+  status.
+- Its host key is `/etc/ssh/host_ed25519`, root-only, made by a new
+  admin tool, `sshkeygen`, from `RANDOM`. That tool refuses where
+  `RANDOM` cannot answer.
+- `make test-ssh` boots QEMU with `hostfwd tcp::2222-:22` and runs the
+  Mac's `ssh` against it:
+  - `ls /`, `uptime`, a missing command (exit 127);
+  - a wrong key, and the wrong host key;
+  - a 64 KiB output, compared byte for byte, which checks the window and
+    the slot's flow control.
+
+**5. A supervised server (D2).**
+- Slot 6, `SSHD.BIN` on the ESP, `check-supervised-images` covering it,
+  and `NUM_TASKS` raised.
+- `make test-sshd-restart`, the pattern of `test-accountd-restart`:
+  `sshd` faulted on request, restarted from its image, and serving the
+  next `ssh`.
+
+**6. Capacity and keepalive (D7, D8).**
+- `MAX_DIAL` raised.
+- Two sessions at once, and a third refused cleanly.
+- A client killed outright (its QEMU-side connection dropped with no
+  FIN) is given up on by keepalive, and its slot comes back.
+- `make test-net-dial` is rerun, since it counts slots.
+
+**7. Terminals in the kernel (D6(b)).** This is the largest step and the
+riskiest, so it gets its own sub-plan before code, written once step 0's
+reading is in.
+
+The rig is the console's own: `make test-keyboard-chain`, `test-kbd-*`
+and `test-ctermios` must pass unchanged on terminal 0.
+
+Then over SSH:
+- `ssh -t board` reaches a shell prompt.
+- A line typed there runs.
+- `more` pages.
+- Ctrl-C ends a foreground command.
+- A `window-change` is what `CON_INFO` answers.
+
+Before it is built, the plan names which existing rigs guard the
+keyboard path (from `make-targets.md`).
+
+**8. The board.** From the Mac: `ssh root@<board A>` runs a command, a
+shell, `edit` on a file, and a session left idle for ten minutes, then a
+cable pull that keepalive gives up on. The record goes to
+`testing-pi4.md`.
+
+**9. The records.** `CHANGELOG.md`, the manual's SSH section, a
+`shell-commands.md` or `manual.md` entry for `sshkeygen`, and
+`gap-analysis.md`'s pty and remote-login rows.
+
+## What it leaves for later
+
+- **Port forwarding, `scp` and `sftp`:** `sftp` is a subsystem on the
+  same channel and comes after (b).
+- **Passwords (D5):** not in this arc.
+- **Agent forwarding:** not planned.
+- **A client on the board:** not planned.
+- **DHCP and a name (N1, N2):** what makes `ssh` useful off the boards'
+  own switch. They come next, by Hans's order.
