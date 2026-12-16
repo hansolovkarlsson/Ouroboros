@@ -321,7 +321,9 @@ pub fn restart(slot: usize) {
         return;
     }
     // Fresh server, fresh liveness (heartbeat + ping), and no cursor left
-    // from the old one (a wedged server is replaced without end_task).
+    // from the old one. Every caller has ended the old server first, a
+    // crash or a wedge alike (`on_tick`'s wedge branch kills it, through
+    // `end_task`), so its region is already back in the pool.
     e.reset_liveness();
     crate::fbdev::server_ended(slot as u64);
     let image = &arena.0[e.image_at..e.image_at + e.image_len];
@@ -332,7 +334,10 @@ pub fn restart(slot: usize) {
             return;
         }
     };
-    let region_base = tasks::allocate_runtime_region(region_size);
+    let Some(region_base) = tasks::allocate_runtime_region(region_size) else {
+        console::println!("Ouroboros kernel: no free region for server slot {slot} - not restarting");
+        return;
+    };
     // SAFETY: `region_base` was just handed out by `allocate_runtime_region`,
     // fresh and at least `region_size` bytes - the same contract the fault
     // path's restart already relied on.

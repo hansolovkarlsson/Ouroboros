@@ -231,7 +231,7 @@ pub const SPAWN: u64 = 16;
 
 /// `(exit code)` -> **does not return** on success: the calling task is
 /// destroyed (slot freed for a future [`SPAWN`], EL0 mapping removed,
-/// RAM reclaimed when the runtime allocator's LIFO order allows - see
+/// RAM given back to the runtime pool, in any order - see
 /// `tasks.rs`'s `free_runtime_region`) and another runnable task is
 /// switched to in its place. The one case where this *does* return to
 /// the caller: [`EXIT_DENIED`], for the three tasks that are refused -
@@ -278,7 +278,7 @@ pub const TASK_STATE_INVALID: u64 = u64::MAX;
 /// itself with [`EXIT`], never `KILL`), or [`TASK_ERR_NO_SUCH_TASK`].
 /// Destroys *another* task -
 /// same teardown as a voluntary [`EXIT`] (slot freed, mapping removed,
-/// RAM reclaimed in the LIFO case), minus the context switch: the killed
+/// RAM given back to the pool), minus the context switch: the killed
 /// task isn't the one running. If the killed task held the keyboard (see
 /// [`FG`]), ownership reverts as on any death of the owner. A task running
 /// on another core at the time (multi-core) is ended by that core, at its
@@ -2019,6 +2019,13 @@ pub const SPAWN_ERR_BAD_ELF: u64 = u64::MAX - 11;
 pub const SPAWN_ERR_TOO_LARGE: u64 = u64::MAX - 12;
 /// Every task slot already holds a live task.
 pub const SPAWN_ERR_NO_FREE_SLOT: u64 = u64::MAX - 13;
+/// [`SPAWN`]: every 2 MiB region of the kernel's pool is in use, so there is
+/// no memory to load the program into; nothing was loaded and no slot was
+/// taken. The pool is the RAM the firmware's map called free, counted at
+/// boot (the kernel logs `runtime regions: N`); a region comes back when its
+/// task ends, in any order. Since 2026-12-16: until then the kernel never
+/// refused, and handed out memory below the free RAM instead.
+pub const SPAWN_ERR_NO_MEMORY: u64 = u64::MAX - 47;
 
 // Task-management failure codes, same reserved band. Returned by
 // [`KILL`], [`FG`], [`WAIT`], [`MSG_SEND`], [`MSG_CALL`] and [`DELEGATE`],
@@ -2229,8 +2236,11 @@ pub const FS_ERR_BUSY: u64 = u64::MAX - 40;
 /// server's "not found", never sent by any server. `MAX-46` is
 /// [`BLOCK_ERR_PROTECTED`] (2026-11-11), the same kind: the kernel's
 /// answer to `fsd`, which turns it into [`FS_ERR_READ_ONLY`] before any
-/// client sees it, with the same two steps in `sys.h`.
-pub const FS_ERR_MIN: u64 = u64::MAX - 47;
+/// client sees it, with the same two steps in `sys.h`. `MAX-47` is
+/// [`SPAWN_ERR_NO_MEMORY`] (2026-12-16), the same kind: `SPAWN`'s answer
+/// to its own caller, never a 9P reply (`cpu` answers every spawn failure
+/// with one generic line), with the same two steps in `sys.h`.
+pub const FS_ERR_MIN: u64 = u64::MAX - 48;
 /// **Nothing can be made here: the directory is made of mount points
 /// only.** A server answered [`FS_ERR_NOT_FOUND`] or
 /// [`FS_ERR_NOT_A_DIRECTORY`] for making (or writing into) a path whose

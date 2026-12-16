@@ -821,7 +821,8 @@ fn overlaps(region: (u64, u64), start: u64, end: u64) -> bool {
 /// `SLOT_ALIGN` (before it, a 1.9MB `.bss` produced a two-slot region
 /// and `build_view` aliased it, 2026-09-13), and every region base is
 /// 2MB-aligned (`loader.rs` over-allocates and trims task 0's, and
-/// `tasks::allocate_runtime_region` rounds to `SLOT_ALIGN`); `tasks.rs`'s
+/// `tasks::allocate_runtime_region` hands out only whole slots of its
+/// pool, each `SLOT_ALIGN`-aligned below the aligned `REGION_TOP`); `tasks.rs`'s
 /// `IdleRegion` is a single 4KB page and cannot straddle. `build_view`
 /// still checks containment itself, and gives a region that fails no EL0
 /// mapping at all, with a forced (or, before any console exists,
@@ -1241,6 +1242,30 @@ pub(crate) fn ram_span() -> (u64, u64) {
         max_addr = max_addr.max(end);
     }
     (min_addr, max_addr)
+}
+
+/// Whether `[start, end)` lies wholly in memory the firmware's map called
+/// free (`CONVENTIONAL`) when boot services ended: the only RAM nothing
+/// else claims. Not [`is_general_ram`], which also counts the loader's
+/// image and data and the firmware's runtime and ACPI memory, all of which
+/// the kernel maps and none of which is spare. Descriptors never overlap,
+/// so the bytes they cover add up; a range split across two adjacent free
+/// descriptors counts. Requires `install_identity_map` to have stashed the
+/// map, as [`ram_span`] does.
+pub(crate) fn is_free_ram(start: u64, end: u64) -> bool {
+    let memory_map =
+        unsafe { (*STORED_MEMORY_MAP.0.get()).as_ref() }.expect("install_identity_map must run before is_free_ram");
+    let mut covered = 0u64;
+    for desc in memory_map.entries().filter(|d| d.ty == MemoryType::CONVENTIONAL) {
+        let d_start = desc.phys_start;
+        let d_end = d_start + desc.page_count * 4096;
+        let lo = d_start.max(start);
+        let hi = d_end.min(end);
+        if lo < hi {
+            covered += hi - lo;
+        }
+    }
+    covered == end - start
 }
 
 /// Writes every view's tables from the inputs, and returns the

@@ -413,63 +413,125 @@ pub(crate) fn may_send(src: usize, dest: usize) -> bool {
     holds_send_right(src, dest)
 }
 
-/// Bump allocator for dynamically `spawn`ed programs' EL0 regions -
-/// deliberately the simplest correct thing, not a real allocator: grows
-/// *downward* from the top of discovered RAM (`init_runtime_allocator`). It
-/// takes a region back only in LIFO order: [`free_runtime_region`], called
-/// when a task ends, moves the cursor back up when the region was the most
-/// recent allocation and leaks it otherwise (see `docs/CHANGELOG.md`'s "Task
-/// destruction (`exit`)" entry). So an address is handed out again only after
-/// the task that held it has ended, and never while it is still held. Growing
-/// *downward* from `mmu::ram_span`'s `max_addr` means this never needs to
-/// know where the kernel's own image, task 0's loaded program, or task 1's
-/// idle region actually sit - all three are guaranteed to be somewhere
-/// *below* wherever this starts, since `max_addr` is by definition past every
-/// general-RAM descriptor the UEFI memory map ever reported, including
-/// whichever ones cover them.
-static NEXT_RUNTIME_REGION_TOP: AtomicU64 = AtomicU64::new(0);
+/// The pool dynamically `spawn`ed programs' EL0 regions come from (and a
+/// restarted server's): every [`SLOT_ALIGN`]-aligned 2 MiB of RAM the
+/// firmware's map called free (`mmu::is_free_ram`), counted down from the
+/// top of RAM, one bit each. A region is always exactly one slot:
+/// `loader::elf_region_size` refuses a program whose image, heap and stack
+/// would not fit one, and that is what `mmu.rs`'s per-task view rests on.
+///
+/// Until 2026-12-16 this was a bump cursor down from the top of RAM. It
+/// took a region back only in LIFO order and leaked it otherwise, and it
+/// never refused: no floor, and no look at what the memory was. On QEMU's
+/// 512 MiB machine its first region already covered the firmware's
+/// runtime memory, and the 31st reached the kernel's own code; leaks got
+/// it there (`docs/roadmap/roadmap-ssh.md`, step 0, and
+/// `make test-spawn-memory`). Now a region given back in any order is
+/// reused, a region is only ever free RAM, and an empty pool is a refusal
+/// ([`allocate_runtime_region`] answers `None`).
+///
+/// `REGION_FREE` and `REGION_USABLE` are bit `k` for the slot whose top is
+/// `REGION_TOP - k * SLOT_ALIGN`. `REGION_USABLE` is written once, at
+/// [`init_runtime_allocator`], and says which slots belong to the pool at
+/// all: a region the pool never handed out (a boot program's, loaded
+/// before the exit) is not taken into it when its task ends.
+const REGION_SLOTS: usize = 4096;
+const REGION_WORDS: usize = REGION_SLOTS / 64;
+static REGION_TOP: AtomicU64 = AtomicU64::new(0);
+static REGION_USABLE: [AtomicU64; REGION_WORDS] = [const { AtomicU64::new(0) }; REGION_WORDS];
+static REGION_FREE: [AtomicU64; REGION_WORDS] = [const { AtomicU64::new(0) }; REGION_WORDS];
 
 /// Must be called once, after `mmu::install_identity_map`'s first call
-/// (needs `mmu::ram_span`, which needs a stashed `memory_map`) and before
-/// any `allocate_runtime_region` call.
+/// (needs the stashed `memory_map`) and before any
+/// `allocate_runtime_region` call. Logs the pool's size and the slots
+/// skipped as not free, which `make test-spawn-memory` reads. At most [`REGION_SLOTS`] slots are
+/// considered, the top 8 GiB; RAM below them is not used for programs.
 pub(crate) fn init_runtime_allocator() {
-    let (_, max_addr) = crate::mmu::ram_span();
-    NEXT_RUNTIME_REGION_TOP.store(max_addr & !(SLOT_ALIGN - 1), Ordering::Relaxed);
-}
-
-/// Hands out `size` bytes (rounded up to a multiple of the loader's
-/// `SLOT_ALIGN`, so a region `elf_region_size` has bounded to one slot's
-/// worth of bytes also lies inside ONE slot, the invariant `mmu.rs`'s
-/// per-task view rests on) of fresh RAM, already identity-mapped
-/// EL1-accessible (all of discovered RAM is, unconditionally - see `mmu.rs`)
-/// but not yet EL0-accessible; the caller still has to fold the returned
-/// `(base, size)` into a fresh call to `mmu::rebuild_with_el0_regions` before
-/// any EL0 task can actually touch it. Never fails, and reuses an address
-/// only after [`free_runtime_region`] has given it back - see
-/// [`NEXT_RUNTIME_REGION_TOP`]'s doc comment for why a bump cursor is an
-/// accepted, deliberate limit for now rather than a real allocator.
-pub(crate) fn allocate_runtime_region(size: u64) -> u64 {
-    let aligned_size = size.next_multiple_of(SLOT_ALIGN);
-    NEXT_RUNTIME_REGION_TOP.fetch_sub(aligned_size, Ordering::Relaxed) - aligned_size
-}
-
-/// Gives a region back to the bump allocator **iff it was the most
-/// recent allocation** (the cursor still sits exactly at its base -
-/// LIFO order); anything else leaks, deliberately: this is a bump
-/// cursor, not a real allocator with a free list, and the common
-/// exec-then-exit pattern is exactly the LIFO case. `size` must be the
-/// same value the allocation was asked for (re-rounded to the same 2MB
-/// multiple here). Called from [`end_task`], the one teardown, where a leak is a bounded, documented cost - a
-/// long-lived middle task exiting after a later allocation just means
-/// that one region stays unavailable for the rest of the boot.
-pub(crate) fn free_runtime_region(base: u64, size: u64) {
-    let aligned_size = size.next_multiple_of(SLOT_ALIGN);
-    let _ = NEXT_RUNTIME_REGION_TOP.compare_exchange(
-        base,
-        base + aligned_size,
-        Ordering::Relaxed,
-        Ordering::Relaxed,
+    let (min_addr, max_addr) = crate::mmu::ram_span();
+    let top = max_addr & !(SLOT_ALIGN - 1);
+    REGION_TOP.store(top, Ordering::Relaxed);
+    let mut count = 0u64;
+    let mut skipped = 0u64;
+    let mut lowest = top;
+    for k in 0..REGION_SLOTS {
+        let slot_top = top - k as u64 * SLOT_ALIGN;
+        if slot_top < min_addr.saturating_add(SLOT_ALIGN) || slot_top < SLOT_ALIGN {
+            break;
+        }
+        let base = slot_top - SLOT_ALIGN;
+        if crate::mmu::is_free_ram(base, slot_top) {
+            REGION_USABLE[k / 64].fetch_or(1 << (k % 64), Ordering::Relaxed);
+            REGION_FREE[k / 64].fetch_or(1 << (k % 64), Ordering::Relaxed);
+            count += 1;
+            lowest = base;
+        } else {
+            skipped += 1;
+        }
+    }
+    // The skipped count is what `make test-spawn-memory` holds against the
+    // kernel's own image: the slots it spans are never free, so a pool that
+    // stopped asking the map would skip none of them.
+    crate::console::println!(
+        "Ouroboros kernel: runtime regions: {count} of 2 MiB in the firmware's free RAM, {lowest:#x}..{top:#x}, {skipped} skipped as not free"
     );
+}
+
+/// The pool's slot for a region based at `base`, if it is one of its
+/// usable slots: aligned, inside the span, and free RAM at boot.
+fn region_slot(base: u64) -> Option<usize> {
+    let top = REGION_TOP.load(Ordering::Relaxed);
+    if !base.is_multiple_of(SLOT_ALIGN) || base >= top {
+        return None;
+    }
+    let k = ((top - base) / SLOT_ALIGN - 1) as usize;
+    if k >= REGION_SLOTS || REGION_USABLE[k / 64].load(Ordering::Relaxed) & (1 << (k % 64)) == 0 {
+        return None;
+    }
+    Some(k)
+}
+
+/// Hands out one region of `size` bytes from the pool: the highest free
+/// slot, as the cursor did, already identity-mapped EL1-accessible (all
+/// of discovered RAM is, unconditionally - see `mmu.rs`) but not yet
+/// EL0-accessible; the caller still has to fold the returned `(base,
+/// size)` into a fresh call to `mmu::rebuild_with_el0_regions` before any
+/// EL0 task can actually touch it. `None` when no slot is free, or when
+/// `size` is past one slot (which `loader::elf_region_size` already
+/// refuses): the caller refuses the spawn or the restart. A slot is taken
+/// by clearing its bit, so two takers can never get the same one.
+pub(crate) fn allocate_runtime_region(size: u64) -> Option<u64> {
+    if size == 0 || size > SLOT_ALIGN {
+        return None;
+    }
+    let top = REGION_TOP.load(Ordering::Relaxed);
+    for (w, word) in REGION_FREE.iter().enumerate() {
+        loop {
+            let bits = word.load(Ordering::Relaxed);
+            if bits == 0 {
+                break;
+            }
+            let bit = bits.trailing_zeros() as usize;
+            let mask = 1u64 << bit;
+            if word.fetch_and(!mask, Ordering::Relaxed) & mask != 0 {
+                let k = w * 64 + bit;
+                return Some(top - (k as u64 + 1) * SLOT_ALIGN);
+            }
+        }
+    }
+    None
+}
+
+/// Gives a region back to the pool, in any order. A region the pool did
+/// not hand out (a boot program's, or none: `(0, 0)`) is left alone, and
+/// so is one already free: a second free of a slot cannot hand it to two
+/// tasks.
+pub(crate) fn free_runtime_region(base: u64, size: u64) {
+    if size == 0 {
+        return;
+    }
+    if let Some(k) = region_slot(base) {
+        REGION_FREE[k / 64].fetch_or(1 << (k % 64), Ordering::Relaxed);
+    }
 }
 
 const IDLE_REGION_SIZE: usize = 0x1000;
@@ -2505,7 +2567,7 @@ pub(crate) unsafe fn exit_current_and_switch(frame: *mut Context, status: u64) -
 /// Everything that ends a task, in the one order that works, called by
 /// the three enders ([`kill_task`], [`kill_current_and_switch`],
 /// [`exit_current_and_switch`]) and by nothing else. First the resources
-/// the task held: reclaim its RAM (LIFO-or-leak, see
+/// the task held: reclaim its RAM (back to the pool, see
 /// [`free_runtime_region`]), hand the keyboard back if it held it (which
 /// also takes the task's [`PREVIOUS_OWNERS`] entry, the one table whose
 /// clear is its reader, and re-points the entries naming the task, which

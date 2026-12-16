@@ -32,7 +32,20 @@
 //!                                 report the first refusal and the claim that
 //!                                 follows it, give the claim up, exit 0; exit
 //!                                 3 if never refused, 2 if never claimed
+//! stageprobe churn <rounds>      spawn two children (`stageprobe nap`), end
+//!                                 the FIRST one, then the second: each
+//!                                 child's region freed out of the order it
+//!                                 was taken, <rounds> times. A line every 10
+//!                                 rounds, `churn done <rounds>` and exit 0 at
+//!                                 the end; a refused spawn says its code
+//!                                 and exits 6
+//! stageprobe nap                  churn's child: sleep until killed
 //! ```
+//!
+//! `churn` is for `make test-spawn-memory`: until 2026-12-16 a region ended
+//! out of order was leaked, and the leaks walked the allocator down from the
+//! top of RAM through the firmware's runtime memory and into the kernel's
+//! own image (QEMU's `make run`: the 31st region down).
 //!
 //! Every line names the probe's own task slot, so the rig can `kill` a
 //! holder and tell two probes' lines apart. Since 2026-10-11.
@@ -48,7 +61,7 @@ const GIVE_UP_US: u64 = 40_000_000;
 static CHUNK: [u8; 16] = *b"stageprobe-chunk";
 
 fn usage(target: u64) -> ! {
-    ulib::write_out(target, b"usage: stageprobe hold <ms> [abandon] | check <ms> | over | sparse <total>\r\n");
+    ulib::write_out(target, b"usage: stageprobe hold <ms> [abandon] | check <ms> | over | sparse <total> | churn <rounds> | nap\r\n");
     ulib::end_of_stream(target);
     ulib::exit(2);
 }
@@ -94,8 +107,16 @@ pub extern "C" fn _start() -> ! {
         b"check" => 1,
         b"over" => 2,
         b"sparse" => 3,
+        b"churn" => 4,
+        b"nap" => 5,
         _ => usage(target),
     };
+    if mode == 5 {
+        // Blocked, not spinning, so a kill ends it where it sleeps.
+        loop {
+            sleep_ms(60_000);
+        }
+    }
     if mode == 2 {
         let r = claim();
         if r != 0 {
@@ -113,6 +134,9 @@ pub extern "C" fn _start() -> ! {
     let Some(ms) = core::str::from_utf8(&num[..len.min(num.len())]).ok().and_then(ulib::parse_u64) else {
         usage(target)
     };
+    if mode == 4 {
+        churn(target, me, ms);
+    }
     if mode == 3 {
         let total = ms;
         if total < CHUNK.len() as u64 {
@@ -193,4 +217,115 @@ pub extern "C" fn _start() -> ! {
     abandon();
     ulib::end_of_stream(target);
     ulib::exit(if refusals > 0 { 0 } else { 3 });
+}
+
+/// This program's own file, read once into the heap and staged from there
+/// for every child: churn measures the kernel, not the disk.
+const SELF_PATH: &str = "/bin/STAGEPROBE";
+
+/// Spawn one `stageprobe nap` from `image`: the staging, the argv, the
+/// `SPAWN`. Its answer: the child's slot, or the kernel's code.
+fn spawn_nap(image: &[u8]) -> u64 {
+    let mut offset = 0usize;
+    while offset < image.len() {
+        let end = (offset + 512).min(image.len());
+        let chunk = &image[offset..end];
+        let r = ulib::syscall4(syscall_abi::SPAWN_STAGE, offset as u64, chunk.as_ptr() as u64, chunk.len() as u64, 0);
+        if r != 0 {
+            if offset > 0 {
+                abandon();
+            }
+            return r;
+        }
+        offset = end;
+    }
+    // argv: a count, then each word as a length and its bytes.
+    let mut blob = [0u8; 32];
+    let mut w = 0usize;
+    blob[w..w + 4].copy_from_slice(&2u32.to_le_bytes());
+    w += 4;
+    for word in [&b"stageprobe"[..], &b"nap"[..]] {
+        blob[w..w + 4].copy_from_slice(&(word.len() as u32).to_le_bytes());
+        w += 4;
+        blob[w..w + word.len()].copy_from_slice(word);
+        w += word.len();
+    }
+    if ulib::syscall4(syscall_abi::ARGS_STAGE, blob.as_ptr() as u64, w as u64, 0, 0) != 0 {
+        abandon();
+        return syscall_abi::SPAWN_ERROR;
+    }
+    ulib::syscall4(syscall_abi::SPAWN, image.len() as u64, syscall_abi::CON_TASK, w as u64, 0)
+}
+
+/// Kill `child` and wait, bounded, until its slot reads unused: a task on
+/// another core ends at that core's next entry, so the slot may still be
+/// held for a moment after `KILL` answers.
+fn end_child(target: u64, me: u64, child: u64) {
+    let r = ulib::syscall(syscall_abi::KILL, child);
+    if r != 0 {
+        say(target, me, b"kill refused, code ", Some(r));
+        ulib::end_of_stream(target);
+        ulib::exit(7);
+    }
+    for _ in 0..500 {
+        if ulib::syscall(syscall_abi::TASK_STATE, child) == syscall_abi::TASK_STATE_UNUSED {
+            return;
+        }
+        sleep_ms(2);
+    }
+    say(target, me, b"a killed child's slot never came back: ", Some(child));
+    ulib::end_of_stream(target);
+    ulib::exit(7);
+}
+
+fn churn(target: u64, me: u64, rounds: u64) -> ! {
+    let heap = ulib::heap();
+    let mut len = 0usize;
+    loop {
+        if len >= heap.len() {
+            say(target, me, b"own image larger than the heap", None);
+            ulib::end_of_stream(target);
+            ulib::exit(2);
+        }
+        // A piece at a time: a grant of the whole heap is refused.
+        let end = (len + 16 * 1024).min(heap.len());
+        let r = ulib::fs_read_bulk(SELF_PATH, len as u64, &mut heap[len..end]);
+        if r >= syscall_abi::FS_ERR_MIN {
+            say(target, me, b"could not read /bin/STAGEPROBE, code ", Some(r));
+            ulib::end_of_stream(target);
+            ulib::exit(2);
+        }
+        if r == 0 {
+            break;
+        }
+        len += r as usize;
+    }
+    let image = &heap[..len];
+    say(target, me, b"churn rounds ", Some(rounds));
+    for round in 1..=rounds {
+        let first = spawn_nap(image);
+        if first >= syscall_abi::FS_ERR_MIN {
+            say(target, me, b"first spawn refused at round ", Some(round));
+            say(target, me, b"code ", Some(first));
+            ulib::end_of_stream(target);
+            ulib::exit(6);
+        }
+        let second = spawn_nap(image);
+        if second >= syscall_abi::FS_ERR_MIN {
+            say(target, me, b"second spawn refused at round ", Some(round));
+            say(target, me, b"code ", Some(second));
+            end_child(target, me, first);
+            ulib::end_of_stream(target);
+            ulib::exit(6);
+        }
+        // The first-taken region freed first: the out-of-order case.
+        end_child(target, me, first);
+        end_child(target, me, second);
+        if round % 10 == 0 {
+            say(target, me, b"churn round ", Some(round));
+        }
+    }
+    say(target, me, b"churn done ", Some(rounds));
+    ulib::end_of_stream(target);
+    ulib::exit(0);
 }

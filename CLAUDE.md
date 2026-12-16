@@ -250,6 +250,7 @@ make test-malloc              # picolibc's malloc on a booted image
 make test-fpsimd              # a task's FP/SIMD registers across the kernel
 make test-spawn-owner         # the owner of the kernel's spawn staging
 make test-spawn-size          # the size of a program file spawn accepts
+make test-spawn-memory        # a spawned program's memory given back in any order, and only free RAM
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
 make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree

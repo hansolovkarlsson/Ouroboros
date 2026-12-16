@@ -7,8 +7,9 @@ recommendation. The steps after them assume the recommendations.*
 
 **Status: planned 2026-12-16. Hans settled D1 to D8 as recommended the
 same day ("I like the plan and recommended decisions"). Step 0 was read
-the same day; its finding, that a spawn's memory has no floor, awaits
-Hans.**
+the same day. Its finding, that a spawn's memory has no floor, was fixed
+the same day, by Hans's choice to fix it first ("fixing it now is
+probably the best approach"). Step 1 is next.**
 
 ## Decisions for Hans
 
@@ -300,6 +301,18 @@ but required by it:
 Its rig would spawn and end tasks out of order until a fixed count of
 spawns has passed, with no fault and no refusal. Recorded on
 `ROADMAP.md` as a finding either way.
+
+**Done 2026-12-16.** Regions now come from a pool of the 2 MiB slots
+the firmware's map called free (`CONVENTIONAL`), are given back in any
+order, and an empty pool refuses the spawn (`SPAWN_ERR_NO_MEMORY`).
+`make test-spawn-memory` runs 300 rounds of out-of-order exits. It
+halted the old kernel after 27.
+
+The fix's reading also found the problem was older than leaks. A
+temporary print of QEMU's memory map showed `RUNTIME_SERVICES_CODE` and
+`_DATA` at the top of RAM, so the old cursor's **first** region already
+lay over the firmware's runtime memory. The pool skips them: 228
+regions, 28 slots skipped.
 
 **1. `chachapoly`: ChaCha20, Poly1305 and OpenSSH's construction.**
 - A pure crate with no heap, host-tested in `make test`.
