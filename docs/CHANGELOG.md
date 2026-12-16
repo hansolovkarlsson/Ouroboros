@@ -11,6 +11,21 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**A program's memory comes from free RAM and is given back in any order
+(2026-12-16, found in SSH's step 0).** Each spawned program takes one
+2 MiB region. The kernel used to hand them out with a cursor moving down
+from the top of RAM: it took a region back only if it was the most recent
+one, leaked it otherwise, and never refused. On QEMU its first region
+already lay over the firmware's runtime memory, and enough programs
+ending out of order walked it into the kernel's own image; the new rig
+halted the old kernel after 27 rounds. Now the kernel counts, at boot,
+every 2 MiB the firmware's memory map called free (`runtime regions: N`
+in the boot log), a program takes the highest free one, any program's
+end gives its region back, and when none is free the spawn is refused
+with a new error, `SPAWN_ERR_NO_MEMORY` (the shell: "no memory free to
+load a program into"). A restarted server that had wedged gives its old
+region back too. New rig: `make test-spawn-memory`.
+
 **A paused reader keeps its connection (2026-12-14 and 15, the persist
 timer, #530).** A `/net/tcp` connection now sends no more than its peer's
 window, and when the window is 0 it waits and asks: a probe after 1 s,
