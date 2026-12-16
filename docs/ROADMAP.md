@@ -29,7 +29,9 @@ This document is the one to update first when direction changes.
 > "Review findings", plan
 > [`roadmap-persist-timer.md`](roadmap/roadmap-persist-timer.md)), its
 > rig first and its board run against the Mac on the 15th. Then
-> SSH, Pi item 5, whose plan opens with Hans's decisions. After it, the
+> SSH, Pi item 5, whose plan opens with Hans's decisions
+> ([`roadmap-ssh.md`](roadmap/roadmap-ssh.md), written 2026-12-16, D1 to D8
+> settled as recommended the same day). After it, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
@@ -908,6 +910,15 @@ not yet checked on this tree are marked (predicted).
       over 9P with signed requests) from the Mac with the host peer
       `scripts/np9p_client.py`, which ran `ls /` on both boards on
       2026-12-08 (`testing-pi4.md`).
+      **Planned 2026-12-16:**
+      [`roadmap-ssh.md`](roadmap/roadmap-ssh.md), which opens with eight
+      decisions, settled by Hans as recommended the same day (an `sshd` of its own in a supervised slot, a
+      kernel generator seeded from the boot entropy, OpenSSH's preferred
+      algorithms with strict key exchange, keys only, a command first and
+      then a shell through terminals in the kernel). Its reading found
+      more crypto than this item lists (SHA-512 and HMAC are there too),
+      and two things it did not: the boot entropy is `netd`'s alone, and
+      there is no pty, so `READ_CHAR` reads the one keyboard.
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now
