@@ -1222,6 +1222,19 @@ The small open tails those arcs deliberately left:
   run the machine's `/net`, decided with what a remote caller may reach
   through it. Not started.
 
+- **A spawn's memory has no floor (found 2026-12-16, SSH's step 0; from
+  the code, not run).** `tasks::allocate_runtime_region` is a bump cursor
+  down from the top of RAM that "never fails": no lower bound, no look at
+  the memory map. A task that ends out of LIFO order leaks its 2 MiB
+  region for the boot (`gap-analysis.md` has that much), so enough leaks
+  walk the cursor past the free RAM into the kernel's image, firmware
+  ranges or a hole in the address map. A console rarely leaks; an SSH
+  board, whose sessions end in any order, will. Wanted: a floor that
+  refuses the spawn with its own error, and a free list so an
+  out-of-order region is reused. Proposed as a step before SSH's step 4
+  ([`roadmap-ssh.md`](roadmap/roadmap-ssh.md), step 0's record). Not
+  started.
+
 - **A peer's FIN with bytes still queued loses them (found 2026-12-15,
   the fifth review of #530; from the code, not run).** `dial_on_segment`'s
   peer-FIN arm sends `netd`'s own FIN at once and sets the slot `Closed`,

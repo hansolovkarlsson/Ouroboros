@@ -5,8 +5,10 @@ This is the plan for that item. It opens with the decisions Hans has to
 make, since four of them change what gets built, and each has a
 recommendation. The steps after them assume the recommendations.*
 
-**Status: planned 2026-12-16. Nothing built. Hans settled D1 to D8 as
-recommended the same day ("I like the plan and recommended decisions").**
+**Status: planned 2026-12-16. Hans settled D1 to D8 as recommended the
+same day ("I like the plan and recommended decisions"). Step 0 was read
+the same day; its finding, that a spawn's memory has no floor, awaits
+Hans.**
 
 ## Decisions for Hans
 
@@ -192,6 +194,112 @@ it fails for the reason expected, then the code.
 - Which programs write by `con_write` and not `write_out`. That is the
   list (a) leaves on the console.
 - `poll_keyboard_byte`'s callers. That is the list (b) changes.
+
+**Read 2026-12-16.** The four answers, then one finding the reading turned up.
+
+- **A task slot (D2).** Each slot is a set of kernel statics sized by
+  `NUM_TASKS` (`tasks.rs`):
+  - a `Context` (800 bytes);
+  - three translation tables (L0, L2 and L3 in `mmu.rs`, 4 KiB each);
+  - a few words of bookkeeping;
+  - about 13 KiB in all.
+
+  A live task also holds a 2 MiB runtime region (`SLOT_ALIGN`: image,
+  1 MiB heap and stack), taken at spawn. The ceiling is 16 slots, where
+  `caps_for_slot`'s send-mask would meet the `CAP_*` bits, and a
+  `const` assert stops the build past it. Raising `NUM_TASKS` from 11 to
+  12 for slot 6 is the one-constant change its doc says it is;
+  `FIRST_SPAWNABLE` goes from 6 to 7.
+- **A `/net/tcp` slot (D7).** A slot is a
+  `Wire<DIAL_SBUF, DIAL_RBUF, ..>`: 512 bytes to send, 768 to receive,
+  and about 60 bytes of state, so about 1.4 KB in `netd`'s heap region
+  (`Tables`). Going from 3 to 8 costs about 7 KB.
+  - Two `const` asserts bound it. `MAX_DIAL <= 10` holds because the
+    clone file's number is read in one byte, so 8 fits.
+    `dialslots::CLONES_PER_TASK < MAX_DIAL` holds too.
+  - `make test-net-dial` counts slots (its "the slots back after them"),
+    so step 6 reruns it and reads what it assumes about three.
+- **Entropy on QEMU (D3).** Read by two boots of `make run`'s command,
+  with its `-device virtio-rng-device` and without it:
+  - With it, the firmware gives the boot entropy:
+    `boot identity: boot 1; ... boot entropy 32 bytes`.
+  - Without it, there is none: `boot 2; ... boot entropy 0 bytes`.
+    So QEMU's firmware offers `EFI_RNG_PROTOCOL` only through the
+    virtio-rng.
+  - Every QEMU target in the Makefile, and `drive-qemu.py`, attaches one.
+    Three scripts that build their own QEMU line do not:
+    `test-usb-hub.py`, `test-ext2-blocks.py` and `disktrace.py`.
+
+  So the step 2 rig has both cases on QEMU, by the one flag. The Pi has
+  32 bytes (`testing-pi4.md`); Parallels has none.
+- **Output that bypasses the stdout target (D6(a)).** 46 program
+  directories call `ulib::con_write`.
+  - **Programs that write nothing through `write_out`.** Their output
+    over SSH, as over `cpu`, would go to the board's console:
+    - the account and admin tools: `passwd`, `useradd`, `usermod`,
+      `groupadd`;
+    - `chmod`, `chown`, `cp`, `mv`, `mkdir`, `rm`, `rmdir`, `touch`,
+      `write`, `writeat`, `more`;
+    - `send`, `recv`, `selftest` and the probes `mountprobe`,
+      `openprobe`, `stackprobe` and `logprobe`.
+  - **Programs that write through both.** For `ls`, `cat`, `grep`,
+    `dial`, `fetch` and the others, the `con_write` calls are mostly
+    error lines.
+  - **The C library already routes fd 1 and 2 by the stdout target**
+    (`libc/src/file.c`, `stdout_target()`). Only fd 0 is the keyboard.
+
+  So for (a), a command's output arrives but its error lines do not.
+  The step 4 rig must use commands that write through `write_out`, and
+  the gap is closed by (b), not by editing 46 programs.
+- **The keyboard path (D6(b)).**
+  - **The keyboard owner.** `tasks::input_owner()` is read in seven
+    places:
+    - three in `syscall.rs`: `poll_keyboard_byte`,
+      `read_keyboard_ahead` and `keyboard_flush_input`;
+    - `FG`'s handover;
+    - three in `tasks.rs`: the owner's death, `interrupt_key_check` and
+      `on_tick`.
+  - **Who reads through `poll_keyboard_byte`:** `READ_CHAR`,
+    `TRY_READ_CHAR`, `KEY_WAIT_UNTIL` and the scheduler's wake check for
+    a task blocked on the keyboard (`tasks.rs`, `WaitReason::Keyboard`).
+    `KBD_MODE` and `CON_INFO` are separate arms.
+  - **The rigs that guard it:**
+    - `test-kbd-queue`, `test-kbd-mode`, `test-kbd-cut`;
+    - `test-ctermios`, `test-cpoll`, `test-cwinsz`;
+    - `test-nav-keys`, `test-keyboard-chain`;
+    - `test-call-interrupt`, `test-usb-hub`.
+
+    Step 7's sub-plan names these as the ones that must pass unchanged.
+
+**Found while reading: a spawn's memory has no floor, and SSH makes it
+matter.** `tasks::allocate_runtime_region` is a bump cursor that grows
+down from the top of RAM.
+- It takes a region back only in LIFO order, so a task that ends out of
+  order leaks its 2 MiB for the rest of the boot. `gap-analysis.md`
+  records that.
+- What is not recorded anywhere I found: it **never fails** ("Never
+  fails", its doc). It has no lower bound and does not consult the
+  memory map. Enough leaks walk the cursor down past the free RAM, into
+  whatever lies below: the kernel's image, the firmware's reserved
+  ranges, or a hole in the address map, which the Pi 4 has.
+- A console session rarely leaks: a command and its exit are LIFO. An
+  SSH board is different. Its sessions start and end in any order, and
+  each leaks its shell's and its commands' regions. Uptime is the
+  point of the board, and that is where the gap is reached.
+- This is from the code, not run. How many leaks a Pi 4 takes before it
+  is reached has not been counted.
+
+*Proposed, for Hans:* a step before step 4, outside this arc's own code
+but required by it:
+- **a floor:** `allocate_runtime_region` refuses below the lowest free
+  RAM, and `spawn` answers with a new error
+  code;
+- **a free list:** sized like the slots, so a region given back out of
+  order is reused.
+
+Its rig would spawn and end tasks out of order until a fixed count of
+spawns has passed, with no fault and no refusal. Recorded on
+`ROADMAP.md` as a finding either way.
 
 **1. `chachapoly`: ChaCha20, Poly1305 and OpenSSH's construction.**
 - A pure crate with no heap, host-tested in `make test`.
