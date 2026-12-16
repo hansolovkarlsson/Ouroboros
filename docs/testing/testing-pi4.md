@@ -1934,7 +1934,12 @@ time), the Mac as the reader: the foreign TCP the plan asked for.
   30 s apart and a last wait, which the schedule puts at 14:19:42. Inside
   D2's five-minute cap. A's `cat /net/tcp/clone` was then handed slot 0.
   In an earlier, untimed pull the Mac's reader, reading again with the
-  cable back, got `ECONNRESET` after 55480 bytes, all of them right.
+  cable back, got `ECONNRESET` after 55480 bytes, all of them right. In
+  the timed pull it did not: reading again at 600 s with the cable back,
+  it got nothing and its own 120 s timeout ended it (55480 bytes, all
+  right). A's RST was sent with the cable out, so lost; what the Mac sent
+  when it read again, and what A answered, was not captured, and why the
+  two pulls differ is not known.
 - *Not run: board to board.* The writer or the reader on B needs a shell
   on B with `/net` bound, and B had none: a remote run (`np9p_client.py
   run`, `cpu`) takes `netd`'s own namespace, which binds `/host` and not

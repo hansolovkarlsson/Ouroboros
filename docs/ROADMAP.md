@@ -1150,7 +1150,7 @@ The small open tails those arcs deliberately left:
   `dial` does. Not started.
 
 - **`np9p_client.py` expects `node-a` unless told (found 2026-12-08, Pi
-  net step 10). DONE 2026-12-14:** `peer_by_address` finds the node at
+  net step 10). DONE 2026-12-14 (#528):** `peer_by_address` finds the node at
   the address dialled in `mkclusterkeys.py`'s own tables (read, not
   copied), a loopback address is `node-a` (QEMU's hostfwd), an address
   with no node or two is refused with a hint, and `--peer=` still
@@ -1162,7 +1162,7 @@ The small open tails those arcs deliberately left:
   flag kept for an override.
 
 - **A `/net/tcp` connection's reset reads as its clean end (found
-  2026-12-08, the review of Pi net step 10b). DONE 2026-12-14:** a
+  2026-12-08, the review of Pi net step 10b). DONE 2026-12-14 (#528):** a
   connection whose bytes did not end with the peer's FIN (the peer's RST,
   `netd` giving up on a handshake, on unacknowledged data or on its own
   FIN's answer, the idle reap under a live client) is marked cut, and a
@@ -1200,6 +1200,16 @@ The small open tails those arcs deliberately left:
   run: the first step is a host peer that RSTs mid-run (`np9p_server.py`
   has the shape) and a look at what the caller is told. The `cut` flag
   `Wire` now carries is the likely fix. Not started.
+
+- **A remote run has no `/net` (found 2026-12-15, the persist timer's
+  step 6).** A command started over the export (`cpu`, `np9p_client.py
+  run`) inherits `netd`'s own namespace, which binds `/host` and nothing
+  else (`programs/servers/netd/src/main.rs`, before the run's `SPAWN`), so
+  `dialprobe pour` run on board B found no `/net/tcp`, and a board with no
+  shell of its own cannot open a `/net/tcp` connection at all. It stopped
+  step 6's board-to-board run. Wanted, if it is wanted: a way to give a
+  run the machine's `/net`, decided with what a remote caller may reach
+  through it. Not started.
 
 - **A peer's FIN with bytes still queued loses them (found 2026-12-15,
   the fifth review of #530; from the code, not run).** `dial_on_segment`'s
