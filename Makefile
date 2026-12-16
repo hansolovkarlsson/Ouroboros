@@ -3229,7 +3229,7 @@ test-batch-refused: image image-exfat
 # Native target, not the workspace default (aarch64-unknown-uefi), which cannot
 # run a test binary.
 HOST_TARGET := $(shell rustc -vV | sed -n 's/^host: //p')
-PURE_CRATES := accounts regex ed25519 clusterkeys heldkeys dialslots ninep-abi keyseq parttable amlscan genet netconf netaddr logring
+PURE_CRATES := accounts regex ed25519 clusterkeys heldkeys dialslots ninep-abi keyseq parttable amlscan genet netconf netaddr logring chachapoly
 # What `make test` lints beside PURE_CRATES: the kernel's package, and every
 # other workspace member for USER_TARGET. LINT_CRATES_PY prints those members
 # from cargo metadata (its first argument is the kernel's package, the rest the
@@ -3422,6 +3422,10 @@ test:
 	@# vectors are what stand between the crate and a key every node derives.
 	@echo "== PBKDF2 vectors vs hashlib"
 	@python3 scripts/gen-pbkdf2-vectors.py --check || exit 1
+	@# The chachapoly vectors are OpenSSL's answers and RFC 8439's: recomputed
+	@# here, so a hand edit of the table, or OpenSSL and the RFC parting, fails.
+	@echo "== ChaCha20/Poly1305 vectors vs OpenSSL and RFC 8439"
+	@python3 scripts/gen-chachapoly-vectors.py --check || exit 1
 	@# The published site abridges documents in this repo, and nothing lays the
 	@# two side by side - not the compiler, not a test, not review, because the
 	@# drift crosses a FILE FORMAT. The failure is silent and outward-facing: a
