@@ -23,6 +23,12 @@ use crate::chacha20::{block, xor, Counter};
 use crate::poly1305::{tags_equal, Poly1305};
 
 /// One direction's cipher: its 64 bytes of key, split.
+///
+/// The nonce is the sequence number and nothing else, so a sequence number
+/// used twice under one key repeats the keystream and the Poly1305 key,
+/// which gives away both packets and lets a tag be forged. The caller owns
+/// that: it must rekey before its 32-bit sequence number wraps (RFC 4344
+/// section 3.1; OpenSSH rekeys long before).
 pub struct SshCipher {
     /// K_2: the Poly1305 key and the packet.
     main: [u8; 32],

@@ -24,7 +24,9 @@ Prints `chachapoly/src/vectors.rs`. Regenerate with:
     python3 scripts/gen-chachapoly-vectors.py > chachapoly/src/vectors.rs
 
 and `--check` (run by `make test`) recomputes every value and compares the
-file whole. Needs `openssl` with ChaCha20 and Poly1305 (OpenSSL 3 or later).
+file whole. Needs OpenSSL 3 or later (`brew install openssl@3`), first on
+PATH or named by OPENSSL=; macOS's own /usr/bin/openssl is LibreSSL, which
+has no `mac` command, and is refused with a line saying so.
 
 The cases beyond the RFC's are chosen where these go wrong if they go wrong:
 lengths either side of the 64-byte block and the 16-byte Poly1305 block, an
@@ -39,6 +41,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "chachapoly", "src", "vectors.rs")
+OPENSSL = os.environ.get("OPENSSL", "openssl")
 
 RFC_BLOCK = [
     ("rfc8439_a1_1", "0000000000000000000000000000000000000000000000000000000000000000", 0, "000000000000000000000000", (
@@ -244,13 +247,13 @@ def det(label, n):
 def chacha(key, counter, nonce12, data):
     iv = counter.to_bytes(4, "little") + nonce12
     return subprocess.run(
-        ["openssl", "enc", "-chacha20", "-K", key.hex(), "-iv", iv.hex(), "-nosalt"],
+        [OPENSSL, "enc", "-chacha20", "-K", key.hex(), "-iv", iv.hex(), "-nosalt"],
         input=data, capture_output=True, check=True).stdout
 
 
 def poly(key, msg):
     return subprocess.run(
-        ["openssl", "mac", "-macopt", "hexkey:" + key.hex(), "-binary", "Poly1305"],
+        [OPENSSL, "mac", "-macopt", "hexkey:" + key.hex(), "-binary", "Poly1305"],
         input=msg, capture_output=True, check=True).stdout
 
 
@@ -358,7 +361,24 @@ def rust():
     return "\n".join(L)
 
 
+def openssl_problem():
+    """Why the `openssl` to be run cannot be the oracle, or None."""
+    try:
+        v = subprocess.run([OPENSSL, "version"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return f"no `{OPENSSL}` to run"
+    parts = v.split()
+    if len(parts) < 2 or parts[0] != "OpenSSL" or not parts[1].split(".")[0].isdigit() \
+            or int(parts[1].split(".")[0]) < 3:
+        return f"`{OPENSSL}` is {v or 'unknown'}, and ChaCha20 and Poly1305 need OpenSSL 3 or later"
+    return None
+
+
 def main():
+    why = openssl_problem()
+    if why:
+        print(f"gen-chachapoly-vectors: {why} (brew install openssl@3, or OPENSSL=/path/to/openssl)")
+        sys.exit(1)
     bad = problems_with_rfc()
     if bad:
         print("gen-chachapoly-vectors: OpenSSL disagrees with RFC 8439 on: " + ", ".join(bad))

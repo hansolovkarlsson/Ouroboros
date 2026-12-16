@@ -58,8 +58,8 @@ impl Poly1305 {
         let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
         let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
 
-        // A partial carry: every limb back under 2^26 but the first, which
-        // may be a little over until the next block or the final carry.
+        // A partial carry: every limb back under 2^26 but the second (h1),
+        // which may be a little over until the next block or the final carry.
         d1 += d0 >> 26;
         let mut h0 = (d0 as u32) & MASK;
         d2 += d1 >> 26;

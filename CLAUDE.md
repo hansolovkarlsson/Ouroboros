@@ -325,6 +325,8 @@ provides the aarch64 OVMF firmware). `make image` needs macOS's `hdiutil`,
 `make parallels-hdd` Parallels Desktop's `prl_disk_tool`, the ext2 targets
 e2fsprogs, and `make shell-bin` (so `make esp`/`make run`) `rustup component
 add llvm-tools` for `llvm-objcopy` (the Makefile's `OBJCOPY` comment says why).
+`make test` needs OpenSSL 3 or later (`brew install openssl@3`) first on `PATH`
+or named by `OPENSSL=`, for the `chachapoly` vectors; macOS's own is LibreSSL.
 
 The kernel and userland programs have no unit test suite; the **pure crates**
 (`accounts`, `regex`, `ed25519`, `clusterkeys`, `ninep-abi`, `keyseq`,
@@ -555,7 +557,7 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
                      FOREIGN OBSERVER for both directions of the export)
 ```
 
-Eighty-six-crate workspace (`cargo metadata`'s count, 2026-12-06). `kernel` and the shared libs (`ulib`,
+Eighty-seven-crate workspace (`cargo metadata`'s count, 2026-12-16). `kernel` and the shared libs (`ulib`,
 `syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,
