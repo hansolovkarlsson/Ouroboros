@@ -11,6 +11,13 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**ChaCha20 and Poly1305 (2026-12-16, SSH's step 1).** A new pure crate,
+`chachapoly`, with no heap: ChaCha20, Poly1305, RFC 8439's AEAD, and
+chacha20-poly1305@openssh.com, the cipher SSH will speak. Its test
+vectors are RFC 8439's own and OpenSSL's answers, and `make test`
+recomputes them all with OpenSSL. Nothing calls the crate yet: the
+kernel's random generator (step 2) and SSH will.
+
 **A program's memory comes from free RAM and is given back in any order
 (2026-12-16, found in SSH's step 0).** Each spawned program takes one
 2 MiB region. The kernel used to hand them out with a cursor moving down

@@ -119,4 +119,4 @@ what is now this directory.
 | [2026-12-12](2026-12-12.md) | 2 | 960 KiB byte for byte against the Mac's copy, the records (#526), the Pi net arc done · where the day ends |
 | [2026-12-14](2026-12-14.md) | 3 | fixes first and the networking list (#528) · the persist timer's plan (#529), rig and fix · the first review |
 | [2026-12-15](2026-12-15.md) | 3 | four more reviews of #530 · the board: a paused reader keeps every byte, a dead one is given up on in 3 min 14 s · where the day ends |
-| [2026-12-16](2026-12-16.md) | 3 | SSH's plan and its decisions (#532) · step 0, and a spawn's memory with no floor (#533) · the fix, the rig first: a pool of free RAM, and the firmware's runtime memory under the old cursor's first region |
+| [2026-12-16](2026-12-16.md) | 3 | SSH's plan and its decisions (#532) · step 0, and a spawn's memory with no floor (#533) · the fix, the rig first: a pool of free RAM, and the firmware's runtime memory under the old cursor's first region · step 1, `chachapoly`, its vectors from the RFC's text and OpenSSL |

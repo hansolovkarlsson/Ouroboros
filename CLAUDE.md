@@ -328,7 +328,7 @@ add llvm-tools` for `llvm-objcopy` (the Makefile's `OBJCOPY` comment says why).
 
 The kernel and userland programs have no unit test suite; the **pure crates**
 (`accounts`, `regex`, `ed25519`, `clusterkeys`, `ninep-abi`, `keyseq`,
-`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`) do, and `make test` runs them with the host-side checks. Such a
+`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`) do, and `make test` runs them with the host-side checks. Such a
 crate is a workspace member but not a default-member, so until something
 depends on it `cargo build`, `make build` and `make esp` stay green while it
 is broken: run `make test` before pushing anything that touches one.
@@ -532,6 +532,8 @@ logring/             the boot log's ring (roadmap-boot-log.md step 0): the first
                      read by absolute offset with an answer for a byte overwritten; owns its buffer, HEAD <= N at compile time.
                      The kernel's bootlog.rs is the ring's one caller; view.rs (step 2) is the log as a FILE, each reader's end
                      fixed at its read from 0 and a gap read as one line, which fsd's /proc/log reads through; host-tested in make test
+chachapoly/          ChaCha20, Poly1305, RFC 8439's AEAD and chacha20-poly1305@openssh.com (SshCipher), no heap (SSH step 1); its vectors
+                     are RFC 8439's and OpenSSL's, regenerated and checked by scripts/gen-chachapoly-vectors.py, whose --check is in make test
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one
@@ -554,7 +556,7 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
 ```
 
 Eighty-six-crate workspace (`cargo metadata`'s count, 2026-12-06). `kernel` and the shared libs (`ulib`,
-`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `nsresolve`) sit at the repo root; **every userland
+`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,
 `programs/fileutils/*`, `programs/textutils/*`, `programs/netutils/*`,
