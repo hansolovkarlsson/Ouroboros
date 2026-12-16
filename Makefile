@@ -2614,7 +2614,7 @@ test-spawn-memory: image
 
 # The RANDOM syscall answered by the kernel's generator (scripts/test-random.py,
 # SSH step 2): three boots, two with a virtio-rng whose reads differ within
-# and across boots, one without that answers unavailable. About two minutes.
+# and across boots, one without that answers unavailable. A few minutes.
 # Run it whenever random.rs, the RANDOM syscall, bootid.rs's entropy or the
 # virtio-rng changes.
 test-random: image

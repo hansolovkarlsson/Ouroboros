@@ -21,9 +21,10 @@
 //! `salt_from` degrades to a clock-derived value and says so loudly, which is
 //! the right trade for a password salt; it is **not** the right trade for a
 //! machine's identity, so this refuses outright when the `RANDOM` syscall
-//! reports no entropy device. On QEMU that means `-device virtio-rng-device`;
-//! Parallels and the Raspberry Pi have no virtio at all, so on those a key must
-//! be generated elsewhere and copied in.
+//! reports the kernel's generator unseeded. It is seeded from the firmware's
+//! RNG (the Pi has one) and a virtio-rng (QEMU's `-device virtio-rng-device`,
+//! which its firmware's RNG also needs); Parallels has neither, so there a key
+//! must be generated elsewhere and copied in.
 
 #![no_std]
 #![no_main]
@@ -132,9 +133,9 @@ fn generate(target: u64) -> u64 {
     // THE REFUSAL. Not a warning, not a weaker key: no entropy, no identity.
     let mut seed = [0u8; KEY_LEN];
     if ulib::random(&mut seed) != KEY_LEN {
-        out(target, b"clusterkey: no entropy device, so no key was generated.\r\n");
+        out(target, b"clusterkey: no random generator this boot, so no key was generated.\r\n");
         out(target, b"  A guessable machine key is worse than none: it looks like security.\r\n");
-        out(target, b"  On QEMU add '-device virtio-rng-device'. On hardware without one,\r\n");
+        out(target, b"  On QEMU add '-device virtio-rng-device'. Where the firmware has no RNG,\r\n");
         out(target, b"  generate the key elsewhere and copy /etc/cluster/id in.\r\n");
         return 1;
     }
@@ -258,9 +259,9 @@ fn realm(target: u64) -> u64 {
     }
     let mut raw = [0u8; 16];
     if ulib::random(&mut raw) != raw.len() {
-        out(target, b"clusterkey: no entropy device, so no realm was generated.\r\n");
+        out(target, b"clusterkey: no random generator this boot, so no realm was generated.\r\n");
         out(target, b"  A guessable realm lets one precomputed dictionary serve the cluster.\r\n");
-        out(target, b"  On QEMU add '-device virtio-rng-device'. On hardware without one,\r\n");
+        out(target, b"  On QEMU add '-device virtio-rng-device'. Where the firmware has no RNG,\r\n");
         out(target, b"  generate it elsewhere and copy /etc/cluster/realm in.\r\n");
         return 1;
     }

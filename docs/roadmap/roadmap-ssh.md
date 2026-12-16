@@ -10,7 +10,8 @@ same day ("I like the plan and recommended decisions"). Step 0 was read
 the same day. Its finding, that a spawn's memory has no floor, was fixed
 the same day, by Hans's choice to fix it first ("fixing it now is
 probably the best approach"). Step 1, the `chachapoly` crate, was built
-the same day. Step 2 is next.**
+the same day (#535), and step 2, the kernel's generator, after it. Step 3
+is next.**
 
 ## Decisions for Hans
 
@@ -350,6 +351,19 @@ the first byte.
 - Controls: a fixed seed makes the across-boot check fail, and an
   unseeded answer makes the third check fail.
 - Its entry in `architecture.md`'s syscall table is rewritten.
+
+*Done 2026-12-16.* `kernel/src/random.rs`: ChaCha20 with fast key erasure
+(each call's first 32 bytes of keystream are the next key). One thing
+changed from D3 as written. Seeding from the boot entropy would have let
+`netd`, which reads those bytes through `BOOT_ID_ENTROPY`, compute every
+answer `RANDOM` gives `sshd`. So the generator asks the firmware's RNG for
+32 bytes of its own, a second draw, and XORs in a virtio-rng's 32 where
+QEMU has one. It is seeded only when one source gave all 32 bytes. The
+virtio-rng is read once at boot and no longer kept. `make test-random`
+passed, and its three controls (a fixed seed, an unseeded answer, a key
+not moved on) each failed their own check and no other. `clusterkey`'s
+refusal now names the generator, since on the Pi it should no longer
+refuse. That and the Pi's boot line are to be seen on the board.
 
 **3. The protocol engine, `sshproto`, on the host first.**
 - A pure crate, with no heap and no I/O. Bytes go in, and bytes and

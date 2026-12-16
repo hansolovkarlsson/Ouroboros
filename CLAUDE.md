@@ -251,6 +251,7 @@ make test-fpsimd              # a task's FP/SIMD registers across the kernel
 make test-spawn-owner         # the owner of the kernel's spawn staging
 make test-spawn-size          # the size of a program file spawn accepts
 make test-spawn-memory        # a spawned program's memory given back in any order, and only free RAM
+make test-random              # RANDOM from the kernel's generator: reads differing within and across boots, unavailable unseeded
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
 make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
@@ -445,7 +446,9 @@ kernel/              every file annotated in full in `docs/source-map.md`; each 
   src/usb_msd.rs     USB mass storage: Bulk-Only Transport + SCSI over xhci's bulk endpoints, with BOT error recovery
   src/virtio_blk.rs  virtio-blk: feature negotiation, one virtqueue, polling sector read/write
   src/virtio_console.rs  transmit-only virtio-console - works on QEMU, NOT what Parallels' serial port is
-  src/virtio_rng.rs  virtio-rng, backing the RANDOM syscall; absent on Parallels/Pi and that is a supported case
+  src/virtio_rng.rs  virtio-rng, read once at boot into random.rs's seed; absent on Parallels/Pi and that is a supported case
+  src/random.rs      the RANDOM syscall's generator (SSH step 2): ChaCha20 with fast key erasure, seeded from a firmware RNG draw of
+                     its own (not netd's boot entropy) and a virtio-rng; unseeded (Parallels) answers RANDOM_UNAVAILABLE
   src/bootflags.rs   boot flag files at the ESP root: \NOXHCI, \XHCINOWR, \FBCON switch off one boot step to bisect a hang on hardware;
                      \MSDSTALL is a QEMU test fault (QEMU's stick only) for test-usb-hub.py --stall; \EARLYFAULT plants a fault in
                      the firmware's own code before the exit, and \WALKFAULT one inside the reporter's own image walk, both for
@@ -501,7 +504,7 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
   textutils/         the pipeline filters: upper wc grep head tail nl rev uniq sort (sort is the one that
                      cannot stream, so it is the one that uses the heap)
   netutils/          ping resolve fetch dial serve - reach netd via the TO_NET cap the shell delegates at spawn
-  shellutils/        echo uptime clear pwd readkey send recv selftest bootid man printenv id args edtest rdprobe fpprobe coreprobe vtprobe syscost stageprobe cursorprobe dirprobe mountprobe logprobe stackprobe openprobe dialprobe
+  shellutils/        echo uptime clear pwd readkey send recv selftest bootid man printenv id args edtest rdprobe fpprobe coreprobe vtprobe syscost stageprobe randprobe cursorprobe dirprobe mountprobe logprobe stackprobe openprobe dialprobe
   admin/             passwd useradd groupadd usermod clusterkey - root-only account + cluster-identity tools
   demos/             hello (how a program ends itself), pong (the IPC echo-server shape)
 

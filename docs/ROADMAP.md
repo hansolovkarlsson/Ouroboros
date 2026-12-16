@@ -261,6 +261,9 @@ the microkernel arc itself still leaves open):
    caps a cluster at about a dozen nodes (`AUTHORIZED_MAX`), where one secret
    scaled without limit, and key generation **refuses without real entropy**, so
    platforms with no RNG (Parallels, the Pi) need keys staged at build time.
+   (Since SSH's step 2, 2026-12-16, the kernel's generator is seeded from the
+   firmware's RNG, which the Pi has, so this is now Parallels alone; not yet
+   seen on the board.)
 
    All of it stays behind the **"leaving a trusted network" trigger**. Today's
    deployment is two QEMU VMs and, soon, two Raspberry Pi 4s on a home network,
@@ -919,6 +922,11 @@ not yet checked on this tree are marked (predicted).
       more crypto than this item lists (SHA-512 and HMAC are there too),
       and two things it did not: the boot entropy is `netd`'s alone, and
       there is no pty, so `READ_CHAR` reads the one keyboard.
+      **Steps 1 and 2 done 2026-12-16:** the `chachapoly` crate (#535), and
+      `RANDOM` answered by a ChaCha20 generator in the kernel, seeded from a
+      firmware RNG draw of its own (`make test-random`). The Pi's firmware
+      has an RNG, so `RANDOM` (and `clusterkey new`) should now answer on the
+      Pi; that is to be seen on the board.
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now

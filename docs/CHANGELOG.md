@@ -11,6 +11,15 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**Random numbers from the kernel, on the Pi too (2026-12-16, SSH's step
+2).** The `RANDOM` syscall used to answer only on QEMU with a virtio-rng.
+It now answers from a ChaCha20 generator in the kernel, seeded at boot from
+the firmware's RNG, which the Pi has, and from a virtio-rng where there is
+one. The boot log says `random: seeded from ...`, or `random: NOT SEEDED`
+on Parallels, where `RANDOM` still answers unavailable. Password salts and
+`clusterkey new` use it. New probe `/bin/randprobe` and rig
+`make test-random`.
+
 **ChaCha20 and Poly1305 (2026-12-16, SSH's step 1).** A new pure crate,
 `chachapoly`, with no heap: ChaCha20, Poly1305, RFC 8439's AEAD, and
 chacha20-poly1305@openssh.com, the cipher SSH will speak. Its test
