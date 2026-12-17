@@ -636,6 +636,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sshproto"
+version = "0.1.0"
+dependencies = [
+ "accounts",
+ "chachapoly",
+ "ed25519",
+]
+
+[[package]]
 name = "stackprobe"
 version = "0.1.0"
 dependencies = [
