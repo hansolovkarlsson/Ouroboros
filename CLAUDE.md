@@ -252,6 +252,7 @@ make test-spawn-owner         # the owner of the kernel's spawn staging
 make test-spawn-size          # the size of a program file spawn accepts
 make test-spawn-memory        # a spawned program's memory given back in any order, and only free RAM
 make test-random              # RANDOM from the kernel's generator: reads differing within and across boots, unavailable unseeded
+make test-sshproto            # SSH's protocol engine on the host, the Mac's own ssh run against it, four controls refused (also in make test)
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
 make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
@@ -331,7 +332,7 @@ or named by `OPENSSL=`, for the `chachapoly` vectors; macOS's own is LibreSSL.
 
 The kernel and userland programs have no unit test suite; the **pure crates**
 (`accounts`, `regex`, `ed25519`, `clusterkeys`, `ninep-abi`, `keyseq`,
-`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`) do, and `make test` runs them with the host-side checks. Such a
+`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `sshproto`) do, and `make test` runs them with the host-side checks. Such a
 crate is a workspace member but not a default-member, so until something
 depends on it `cargo build`, `make build` and `make esp` stay green while it
 is broken: run `make test` before pushing anything that touches one.
@@ -539,6 +540,9 @@ logring/             the boot log's ring (roadmap-boot-log.md step 0): the first
                      fixed at its read from 0 and a gap read as one line, which fsd's /proc/log reads through; host-tested in make test
 chachapoly/          ChaCha20, Poly1305, RFC 8439's AEAD and chacha20-poly1305@openssh.com (SshCipher), no heap (SSH step 1); its vectors
                      are RFC 8439's and OpenSSL's, regenerated and checked by scripts/gen-chachapoly-vectors.py, whose --check is in make test
+sshproto/            SSH's server side as a protocol engine, no heap, no I/O (SSH step 3): bytes in, bytes and events out, randomness and
+                     authorized keys through a Host trait the caller implements. examples/harness.rs serves it on 127.0.0.1 for the
+                     Mac's ssh (make test-sshproto, in make test); sshd (step 4) is to be its other caller
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one
@@ -560,8 +564,8 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
                      FOREIGN OBSERVER for both directions of the export)
 ```
 
-Eighty-seven-crate workspace (`cargo metadata`'s count, 2026-12-16). `kernel` and the shared libs (`ulib`,
-`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `nsresolve`) sit at the repo root; **every userland
+Eighty-nine-crate workspace (`cargo metadata`'s count, 2026-12-17). `kernel` and the shared libs (`ulib`,
+`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `sshproto`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,
 `programs/fileutils/*`, `programs/textutils/*`, `programs/netutils/*`,

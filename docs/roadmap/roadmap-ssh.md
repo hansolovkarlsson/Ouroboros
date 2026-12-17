@@ -10,8 +10,8 @@ same day ("I like the plan and recommended decisions"). Step 0 was read
 the same day. Its finding, that a spawn's memory has no floor, was fixed
 the same day, by Hans's choice to fix it first ("fixing it now is
 probably the best approach"). Step 1, the `chachapoly` crate, was built
-the same day (#535), and step 2, the kernel's generator, after it. Step 3
-is next.**
+the same day (#535), and step 2, the kernel's generator, after it. Step 3,
+the protocol engine, was built on 2026-12-17. Step 4 is next.**
 
 ## Decisions for Hans
 
@@ -391,6 +391,73 @@ refuse. That and the Pi's boot line are to be seen on the board.
     disconnect;
   - a relay that inserts an IGNORE during the exchange is refused by
     strict KEX.
+
+*Done 2026-12-17.* The crate is `sshproto`. Its interface: the caller
+passes the client's bytes to `receive` and calls `poll`, which answers by
+itself what it can and returns an `Event` (`Exec`, `Data`, `Eof`,
+`Closed`) for the rest. The bytes to send are in `output`. Randomness and
+whose key may log in come from a `Host` trait the caller implements.
+`authkeys` reads OpenSSH's `authorized_keys` lines and honours no line
+with options: a key whose line narrows it is refused, never widened.
+
+The rig was written first. `sshproto/examples/harness.rs` serves the
+engine on 127.0.0.1 with four built-in commands and runs nothing on the
+host. `scripts/test-sshproto.py` (`make test-sshproto`, and in
+`make test`) runs `ssh -vvv -o BatchMode=yes` against it. Against a stub
+it failed 14 of its 15 checks with `kex_exchange_identification:
+Connection closed by remote host`. The fifteenth was the relay reporting
+that it had reached its fault, which holds with any server.
+
+Against the engine all 15 passed:
+- `echo`, an exit status and an unknown command (127);
+- 4 MiB out, read slowly, with the client rekeying under
+  `RekeyLimit=1M`;
+- 1 MiB in, past our 64 KiB window;
+- the four controls above, the IGNORE both before and after the client's
+  KEXINIT.
+
+**OpenSSH cannot reach some refusals, because it never sends the bad
+request.** It always signs correctly, and it asks whether a key is
+authorised before it signs. So a client of my own in the unit tests sends
+what OpenSSH never does:
+- a signature by another key;
+- a signature over another session;
+- a signed request for a key that was never authorised;
+- six failures;
+- a channel before login;
+- an all-zero or short X25519 key;
+- a data packet over the size we allow.
+
+That client shares my reading of the RFCs, so it checks the engine's
+logic and not its interoperation.
+
+Nine mutations, each caught by the check meant for it. The first run of
+them found two holes:
+- **Strict KEX was decided from the client's marker alone.** With our own
+  marker removed, every check failed, where only the strict ones should
+  have. The engine now reads our own KEXINIT for the marker.
+- **A server that ignored the client's window still passed the 4 MiB
+  check**, because a client read at once opens its window as fast as data
+  arrives. The rig now leaves the output unread for two seconds, and
+  OpenSSH then drops data sent past its window.
+
+The other seven:
+- strict KEX's two refusals, each turned off;
+- the sequence number not reset at NEWKEYS;
+- a MAC failure ignored;
+- a user's signature not verified, and a signed key not checked against
+  `authorized_keys` (both caught by the unit tests alone);
+- a rekey's KEXINIT not answered.
+
+`SshCipher` passed its first foreign check unchanged: OpenSSH accepted
+every packet, and the engine accepted every one of OpenSSH's.
+
+Two choices, each written down in the crate:
+- **Padding is zeros.** RFC 4253 says it SHOULD be random, which matters
+  for CBC, but every byte after the length is XORed with ChaCha20's
+  keystream, and sending then needs no randomness.
+- **One session channel a connection.** A second one is refused with
+  `RESOURCE_SHORTAGE`.
 
 **4. `sshd` on QEMU, a command (D6(a)).**
 - `sshd` listens on port 22 through `/net/tcp`, and serves one session

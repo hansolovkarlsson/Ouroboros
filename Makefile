@@ -3455,6 +3455,12 @@ test:
 	@# here, so a hand edit of the table, or OpenSSL and the RFC parting, fails.
 	@echo "== ChaCha20/Poly1305 vectors vs OpenSSL and RFC 8439"
 	@python3 scripts/gen-chachapoly-vectors.py --check || exit 1
+	@# sshproto against the Mac's own ssh (SSH step 3): host-only and about
+	@# ten seconds, so it runs here and not only when someone remembers
+	@# make test-sshproto. The unit tests above share my reading of the RFCs;
+	@# this is the check that does not.
+	@echo "== sshproto against the Mac's ssh"
+	@python3 scripts/test-sshproto.py || exit 1
 	@# The published site abridges documents in this repo, and nothing lays the
 	@# two side by side - not the compiler, not a test, not review, because the
 	@# drift crosses a FILE FORMAT. The failure is silent and outward-facing: a
