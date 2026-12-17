@@ -1,0 +1,759 @@
+//! `sshd`: the SSH server (step 4 of `docs/roadmap/roadmap-ssh.md`, D6(a)).
+//!
+//! `sshproto`'s engine over a `/net/tcp` listener on port 22, one connection
+//! at a time. A connection logs in by key and runs one command as that user,
+//! its output and exit status sent back; then the next connection is taken.
+//! Run by root, as `exec /bin/sshd`, with `/net` mounted (`mount -n /net`);
+//! step 5 makes it a supervised server.
+//!
+//! **What it refuses to start without**, with a line on the console:
+//! - root's identity: it spawns commands as other users;
+//! - the host key, `/etc/ssh/host_ed25519` (`sshkeygen`), owned by root with
+//!   no group or other access, on a filesystem that records both;
+//! - `RANDOM`: every key exchange needs fresh secrets.
+//!
+//! **Who may log in (D5).** A user whose `<home>/.ssh/authorized_keys`, in
+//! OpenSSH's format, holds the key. The file, `.ssh` and the home directory
+//! must each be owned by the user or by root and be writable by no one else
+//! (OpenSSH's `StrictModes`), on a filesystem that records owners and modes:
+//! on FAT32 or exFAT anyone may write any file, so none is honoured there. A
+//! refusal for a file's modes is said on the console; a missing file is not.
+//!
+//! **The command** is split on spaces and tabs, its first word looked up in
+//! `/bin` unless it holds a `/`, and spawned as the user (uid, gid and the
+//! groups `/etc/group` gives), with the home directory as its working
+//! directory and this task as its stdout target: what it sends with
+//! `write_out` comes here as messages and goes to the client. Output a
+//! program writes with `con_write` goes to this machine's console (D6(a)'s
+//! limit, closed by D6(b)). A command that cannot be found exits 127, one
+//! that cannot be read 126, each with a line on the client's stderr.
+//!
+//! **Flow control.** A message is taken from the mailbox only once the last
+//! one has gone into the engine, which takes only what the client's window
+//! and its output buffer have room for, and the engine's output goes to the
+//! connection only as fast as netd takes it. A command whose output outruns
+//! the connection is held in its `pipe_out`, which gives up on a message
+//! after 150 ticks (3 s) with the mailbox full: a limit of `pipe_out`, met
+//! only by a connection stalled that long.
+//!
+//! **Timeouts.** A connection that has not logged in after 60 s is closed
+//! (the engine leaves that to its caller). Keepalive for one that stops
+//! answering is step 6 (D8); until then netd's own idle reap (12 s with no
+//! traffic either way) ends it.
+
+#![no_std]
+#![no_main]
+
+use core::cell::UnsafeCell;
+
+use sshproto::{hostkey, Event, Host, Server};
+use syscall_abi as abi;
+use ulib::{con_write, syscall, syscall4};
+
+const PORT: &[u8] = b"22";
+const LOGIN_GRACE_US: u64 = 60_000_000;
+/// After the exit status, how long the client has to close the channel
+/// before the connection is closed under it.
+const LINGER_US: u64 = 10_000_000;
+/// The most a `/net/tcp` data read or write carries.
+const IO: usize = 512;
+/// `/etc/passwd`, `/etc/group` and an `authorized_keys`, each read whole.
+const FILE_MAX: usize = 16 * 1024;
+/// A program file is read this much a request, as the shell's spawn does.
+const SPAWN_READ: usize = 8 * 1024;
+/// The longest command line taken.
+const CMD_MAX: usize = 256;
+/// The status sent for a command that ended without one of its own (it was
+/// killed, or faulted).
+const KILLED: u32 = 255;
+/// A command's status of its own, as `TASK_EXIT_CODE` answers it.
+const STATUS_MAX: u64 = 255;
+/// Supplementary groups passed to a command.
+const GROUPS_MAX: usize = 16;
+
+/// The engine, about 85 KB: too large for the stack (56 KB), so a static.
+/// `sshd` is one task on one thread, and `_start` takes the only reference.
+struct Engine(UnsafeCell<Server>);
+// SAFETY: one task, one thread; the one `&mut` is taken once, in `_start`.
+unsafe impl Sync for Engine {}
+static ENGINE: Engine = Engine(UnsafeCell::new(Server::new()));
+
+/// A path built from pieces, never longer than `PATH_MAX`.
+struct Path {
+    b: [u8; 160],
+    n: usize,
+}
+
+impl Path {
+    fn new() -> Self {
+        Path { b: [0; 160], n: 0 }
+    }
+    fn push(&mut self, s: &[u8]) -> &mut Self {
+        let k = s.len().min(self.b.len() - self.n);
+        self.b[self.n..self.n + k].copy_from_slice(&s[..k]);
+        self.n += k;
+        self
+    }
+    fn full(&self) -> bool {
+        self.n == self.b.len()
+    }
+    fn bytes(&self) -> &[u8] {
+        &self.b[..self.n]
+    }
+    fn str(&self) -> &str {
+        core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
+    }
+    /// `/net/tcp/<n>/<leaf>`.
+    fn conn(n: u64, leaf: &[u8]) -> Self {
+        let mut p = Path::new();
+        let mut d = [0u8; 20];
+        p.push(b"/net/tcp/").push(decimal(n, &mut d)).push(b"/").push(leaf);
+        p
+    }
+}
+
+fn decimal(mut v: u64, out: &mut [u8; 20]) -> &[u8] {
+    let mut i = out.len();
+    loop {
+        i -= 1;
+        out[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    &out[i..]
+}
+
+fn parse_decimal(b: &[u8]) -> Option<u64> {
+    let digits = b.split(|&c| c == b'\n').next()?;
+    if digits.is_empty() || digits.len() > 6 {
+        return None;
+    }
+    let mut v = 0u64;
+    for &c in digits {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        v = v * 10 + (c - b'0') as u64;
+    }
+    Some(v)
+}
+
+fn now_us() -> u64 {
+    ulib::monotonic_us()
+}
+
+/// One tick asleep: the loop's wait when nothing moved.
+fn nap() {
+    syscall(abi::SLEEP_UNTIL, now_us() + abi::TICK_MS * 1000);
+}
+
+fn fail(msg: &[u8]) -> ! {
+    con_write(b"sshd: ");
+    con_write(msg);
+    con_write(b"\r\n");
+    ulib::exit(1);
+}
+
+/// A whole small file into `buf`: its length, or the `FS_ERR_*` code. A file
+/// that does not fit is refused, not cut short.
+fn read_whole(path: &str, buf: &mut [u8]) -> Result<usize, u64> {
+    let mut off = 0usize;
+    loop {
+        if off == buf.len() {
+            return Err(abi::FS_ERR_DISK_FULL);
+        }
+        let r = ulib::fs_read_bulk(path, off as u64, &mut buf[off..]);
+        if ulib::is_fs_error(r) {
+            return Err(r);
+        }
+        if r == 0 {
+            return Ok(off);
+        }
+        off += (r as usize).min(buf.len() - off);
+    }
+}
+
+/// Why a file the login rests on is not honoured, or `None` when it may be:
+/// owned by `uid` or root, writable by no one else, on a filesystem that
+/// records both.
+fn not_safe(path: &str, uid: u32) -> Option<&'static [u8]> {
+    let mut info = [0u8; ninep_abi::STAT_INFO_LEN];
+    if ulib::is_fs_error(ulib::fs_stat(path, &mut info)) {
+        return Some(b"cannot be read");
+    }
+    let Some((mode, owner, _)) = ulib::stat_mode(&info) else {
+        return Some(b"is on a filesystem with no owners or modes");
+    };
+    if owner as u32 != uid && owner != 0 {
+        return Some(b"is owned by another user");
+    }
+    if mode & 0o022 != 0 {
+        return Some(b"is writable by group or others");
+    }
+    None
+}
+
+/// An account's uid, gid and home, copied out of `/etc/passwd`.
+struct Who {
+    uid: u32,
+    gid: u32,
+    home: Path,
+}
+
+fn lookup(user: &[u8], scratch: &mut [u8]) -> Option<Who> {
+    let n = read_whole("/etc/passwd", scratch).ok()?;
+    let acct = accounts::find_user_by_name(&scratch[..n], user)?;
+    let mut home = Path::new();
+    home.push(acct.home);
+    if home.full() || !acct.home.starts_with(b"/") {
+        return None;
+    }
+    Some(Who { uid: acct.uid, gid: acct.gid, home })
+}
+
+/// What the engine asks of this program.
+struct SshHost<'a> {
+    scratch: &'a mut [u8],
+}
+
+impl Host for SshHost<'_> {
+    fn random(&mut self, out: &mut [u8]) {
+        let mut off = 0;
+        while off < out.len() {
+            let n = ulib::random(&mut out[off..]);
+            if n == 0 {
+                // Checked at start; a generator that stops answering
+                // later is not one to make secrets without.
+                fail(b"RANDOM stopped answering, so no more key exchanges");
+            }
+            off += n;
+        }
+    }
+
+    fn authorized(&mut self, user: &[u8], key: &[u8; 32]) -> bool {
+        let Some(who) = lookup(user, self.scratch) else {
+            return false;
+        };
+        let mut dir = Path::new();
+        dir.push(who.home.bytes());
+        if dir.bytes() != b"/" {
+            dir.push(b"/");
+        }
+        dir.push(b".ssh");
+        let mut file = Path::new();
+        file.push(dir.bytes()).push(b"/authorized_keys");
+        if file.full() {
+            return false;
+        }
+        let mut probe = [0u8; ninep_abi::STAT_INFO_LEN];
+        if ulib::fs_stat(file.str(), &mut probe) == abi::FS_ERR_NOT_FOUND {
+            return false; // no keys: nothing to say
+        }
+        for path in [&who.home, &dir, &file] {
+            if let Some(why) = not_safe(path.str(), who.uid) {
+                con_write(b"sshd: ");
+                con_write(path.bytes());
+                con_write(b" ");
+                con_write(why);
+                con_write(b", so its keys are not honoured\r\n");
+                return false;
+            }
+        }
+        match read_whole(file.str(), self.scratch) {
+            Ok(n) => sshproto::authkeys::contains(&self.scratch[..n], key),
+            Err(_) => false,
+        }
+    }
+}
+
+/// This task as another user for the length of a spawn, and root again
+/// when it is dropped, early returns included (netd's `AsUser`). Root is
+/// this task's saved identity, which is what lets it come back.
+struct AsUser;
+
+impl AsUser {
+    fn enter(uid: u32, gid: u32, groups: &[u32]) -> Option<Self> {
+        if ulib::set_id(uid, gid, groups) != 0 {
+            return None;
+        }
+        Some(AsUser)
+    }
+}
+
+impl Drop for AsUser {
+    fn drop(&mut self) {
+        if ulib::set_id(0, 0, &[]) != 0 {
+            // Every later spawn would run as that user, and every later
+            // login be read with that user's rights: end, do not go on.
+            fail(b"could not take root's identity back after a spawn");
+        }
+    }
+}
+
+/// A command spawned: its slot and its identity, which its messages carry.
+#[derive(Clone, Copy)]
+struct Child {
+    slot: u64,
+    id: u64,
+}
+
+/// Why a command did not start: its status and the client's line.
+struct NoRun {
+    status: u32,
+    why: &'static [u8],
+}
+
+fn abandon_staging() {
+    syscall4(abi::SPAWN, 0, abi::CON_TASK, 0, 0);
+}
+
+/// Spawn `cmd` as `user`. `scratch` holds the account files for the
+/// length of the lookup, `read` a program file's pieces.
+fn run(cmd: &[u8], user: &[u8], scratch: &mut [u8], read: &mut [u8]) -> Result<Child, NoRun> {
+    let other = NoRun { status: 126, why: b"cannot be run" };
+    let Some(who) = lookup(user, scratch) else {
+        return Err(other);
+    };
+    let mut groups = [0u32; GROUPS_MAX];
+    let ngroups = match read_whole("/etc/group", scratch) {
+        Ok(n) => accounts::supplementary_gids(&scratch[..n], user, who.gid, &mut groups).min(GROUPS_MAX),
+        Err(_) => 0,
+    };
+
+    // argv: [argc:u32][(len:u32, bytes)...], split on spaces and tabs.
+    let mut blob = [0u8; abi::ARGV_MAX as usize];
+    let mut w = 4usize;
+    let mut argc = 0u32;
+    let mut prog = Path::new();
+    for tok in cmd.split(|&c| c == b' ' || c == b'\t').filter(|t| !t.is_empty()) {
+        if w + 4 + tok.len() > blob.len() {
+            return Err(NoRun { status: 126, why: b"has too many arguments" });
+        }
+        blob[w..w + 4].copy_from_slice(&(tok.len() as u32).to_le_bytes());
+        blob[w + 4..w + 4 + tok.len()].copy_from_slice(tok);
+        w += 4 + tok.len();
+        if argc == 0 {
+            if tok.starts_with(b"/") {
+                prog.push(tok);
+            } else if tok.contains(&b'/') {
+                prog.push(who.home.bytes()).push(b"/").push(tok);
+            } else {
+                prog.push(b"/bin/").push(tok);
+            }
+        }
+        argc += 1;
+    }
+    if argc == 0 || prog.full() {
+        return Err(other);
+    }
+    blob[..4].copy_from_slice(&argc.to_le_bytes());
+
+    // As the user from the first read: a user who may not read the
+    // program may not run it.
+    let Some(_as_user) = AsUser::enter(who.uid, who.gid, &groups[..ngroups]) else {
+        return Err(other);
+    };
+    let mut tries = 0;
+    loop {
+        match stage(prog.str(), read) {
+            Ok(total) => {
+                if syscall4(abi::ARGS_STAGE, blob.as_ptr() as u64, w as u64, 0, 0) != 0
+                    || syscall4(abi::CWD_STAGE, who.home.b.as_ptr() as u64, who.home.n as u64, 0, 0) != 0
+                {
+                    abandon_staging();
+                    return Err(other);
+                }
+                let slot = syscall4(abi::SPAWN, total, ulib::self_task(), w as u64, who.home.n as u64);
+                if ulib::is_fs_error(slot) {
+                    return Err(other);
+                }
+                // Every spawn may reach netd, as the shell's do.
+                syscall4(abi::DELEGATE, slot, abi::NET_TASK, 0, 0);
+                return Ok(Child { slot, id: ulib::task_identity(slot) });
+            }
+            Err(abi::SPAWN_ERR_STAGING_BUSY) if tries < 250 => {
+                // Another task is mid-spawn; it is a few ticks at most.
+                tries += 1;
+                nap();
+            }
+            Err(abi::FS_ERR_NOT_FOUND) | Err(abi::FS_ERR_NOT_A_DIRECTORY) => {
+                return Err(NoRun { status: 127, why: b"not found" })
+            }
+            Err(abi::FS_ERR_PERM) => return Err(NoRun { status: 126, why: b"permission denied" }),
+            Err(_) => return Err(other),
+        }
+    }
+}
+
+/// Stage the program at `path` for a `SPAWN`: its length, or why not.
+fn stage(path: &str, read: &mut [u8]) -> Result<u64, u64> {
+    let mut offset = 0u64;
+    loop {
+        let n = ulib::fs_read_bulk(path, offset, read);
+        if ulib::is_fs_error(n) {
+            if offset > 0 {
+                abandon_staging();
+            }
+            return Err(n);
+        }
+        if n == 0 {
+            break;
+        }
+        for chunk in read[..(n as usize).min(read.len())].chunks(512) {
+            let staged = syscall4(abi::SPAWN_STAGE, offset, chunk.as_ptr() as u64, chunk.len() as u64, 0);
+            if staged != 0 {
+                if offset > 0 {
+                    abandon_staging();
+                }
+                return Err(if staged == abi::SPAWN_ERR_STAGING_BUSY { staged } else { abi::FS_ERROR });
+            }
+            offset += chunk.len() as u64;
+        }
+    }
+    if offset == 0 {
+        return Err(abi::FS_ERROR);
+    }
+    Ok(offset)
+}
+
+/// The command's status once it has ended, reaping it; `None` while it runs.
+fn ended(c: Child) -> Option<u32> {
+    if ulib::task_identity(c.slot) != c.id {
+        return Some(KILLED); // killed: a killed task leaves no status
+    }
+    if syscall(abi::TASK_STATE, c.slot) != abi::TASK_STATE_ZOMBIE {
+        return None;
+    }
+    let code = syscall(abi::TASK_EXIT_CODE, c.slot);
+    // The code is this task's only if the slot still holds it; KILL_ID
+    // reaps the zombie it names and no other.
+    if syscall(abi::KILL_ID, c.id) != 0 || code > STATUS_MAX {
+        return Some(KILLED);
+    }
+    Some(code as u32)
+}
+
+/// One connection's state beside the engine.
+struct Session {
+    /// The command, while it runs.
+    child: Option<Child>,
+    /// Its identity, kept after it ends: its last messages may still be
+    /// queued, and a stranger's are not its.
+    child_id: u64,
+    /// Its status, once it has ended or could not start.
+    status: Option<u32>,
+    /// A message taken from the mailbox and not yet all in the engine.
+    pend: [u8; abi::MSG_MAX_LEN as usize],
+    pend_off: usize,
+    pend_len: usize,
+    /// A line for the client's stderr, and how much of it is sent.
+    err: [u8; 96],
+    err_len: usize,
+    err_sent: usize,
+    /// When the exit status went into the engine.
+    finished_at: Option<u64>,
+    /// The client closed the channel.
+    closed: bool,
+}
+
+/// The command's output, as much as the engine takes: whether any moved.
+fn pump(server: &mut Server, s: &mut Session) -> bool {
+    let mut moved = false;
+    if s.err_sent < s.err_len {
+        let k = server.send_stderr(&s.err[s.err_sent..s.err_len]);
+        s.err_sent += k;
+        moved |= k > 0;
+    }
+    let mut drained = s.child_id == 0;
+    loop {
+        if s.pend_off < s.pend_len {
+            let k = server.send_data(&s.pend[s.pend_off..s.pend_len]);
+            s.pend_off += k;
+            moved |= k > 0;
+            if s.pend_off < s.pend_len {
+                break; // the window or the buffer is full
+            }
+        }
+        if s.child_id == 0 {
+            break;
+        }
+        let r = syscall4(abi::MSG_TRY_RECV, s.pend.as_mut_ptr() as u64, s.pend.len() as u64, 0, 0);
+        if r == abi::NO_MSG || ulib::is_fs_error(r) {
+            drained = true;
+            break;
+        }
+        if ulib::sender_task() != s.child_id {
+            continue; // not the command's
+        }
+        // A zero-length message is its end of stream; its exit says the same.
+        s.pend_off = 0;
+        s.pend_len = ((r & 0xffff_ffff) as usize).min(s.pend.len());
+        moved = true;
+    }
+    if let Some(c) = s.child {
+        if drained {
+            if let Some(status) = ended(c) {
+                s.child = None;
+                s.status = Some(status);
+                // What it sent before it ended is still to be drained.
+                return true;
+            }
+        }
+        return moved;
+    }
+    // Its output all in, the status goes after it.
+    if drained && s.pend_off == s.pend_len && s.err_sent == s.err_len && s.finished_at.is_none() {
+        if let Some(status) = s.status {
+            if server.finish(status) {
+                s.finished_at = Some(now_us());
+                moved = true;
+            }
+        }
+    }
+    moved
+}
+
+/// The engine's output to the connection, as much as netd takes. `Err` when
+/// the connection is gone.
+fn flush(server: &mut Server, data: &str) -> Result<bool, ()> {
+    let mut moved = false;
+    while !server.output().is_empty() {
+        let out = server.output();
+        let k = out.len().min(IO);
+        let r = ulib::fs_write_inline(data, &out[..k]);
+        if ulib::is_fs_error(r) {
+            return Err(());
+        }
+        if r == 0 {
+            break; // netd's send buffer is full
+        }
+        server.consume_output((r as usize).min(k));
+        moved = true;
+    }
+    Ok(moved)
+}
+
+/// Whether the connection can still carry bytes.
+fn open(status: &str) -> bool {
+    let mut b = [0u8; 32];
+    let r = ulib::fs_read_file(status, &mut b);
+    if ulib::is_fs_error(r) {
+        return false;
+    }
+    let s = &b[..(r as usize).min(b.len())];
+    s.starts_with(b"Established") || s.starts_with(b"Accepting")
+}
+
+fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32], read: &mut [u8]) {
+    let data = Path::conn(conn, b"data");
+    let status = Path::conn(conn, b"status");
+    server.start(secret, host);
+    let start = now_us();
+    let mut s = Session {
+        child: None,
+        child_id: 0,
+        status: None,
+        pend: [0; abi::MSG_MAX_LEN as usize],
+        pend_off: 0,
+        pend_len: 0,
+        err: [0; 96],
+        err_len: 0,
+        err_sent: 0,
+        finished_at: None,
+        closed: false,
+    };
+    let mut buf = [0u8; IO];
+    let mut cmd = [0u8; CMD_MAX];
+    // A flush that fails is a connection gone.
+    while let Ok(moved) = flush(server, data.str()) {
+        let mut busy = moved;
+        if let Some(t) = s.finished_at {
+            if server.output().is_empty() && (s.closed || now_us() - t > LINGER_US) {
+                break;
+            }
+        } else if s.closed && s.child.is_none() && s.status.is_none() {
+            break; // closed before a command
+        }
+        if s.closed && s.child.is_some() {
+            break; // the client is gone: so is the command, below
+        }
+
+        let r = ulib::fs_read_file(data.str(), &mut buf);
+        if ulib::is_fs_error(r) {
+            break;
+        }
+        let n = (r as usize).min(buf.len());
+        if n == 0 && !open(status.str()) {
+            break;
+        }
+        let mut off = 0;
+        let mut refused = false;
+        let mut cmd_len = None;
+        while off < n && !refused {
+            let took = server.receive(&buf[off..n]);
+            off += took;
+            busy = true;
+            loop {
+                match server.poll(host) {
+                    Ok(None) => break,
+                    Ok(Some(Event::Exec(line))) => {
+                        if line.len() <= cmd.len() {
+                            cmd[..line.len()].copy_from_slice(line);
+                            cmd_len = Some(line.len());
+                        } else {
+                            cmd_len = Some(usize::MAX);
+                        }
+                    }
+                    // No input in D6(a): the engine counts it and opens
+                    // the window again by itself.
+                    Ok(Some(Event::Data(_))) | Ok(Some(Event::Eof)) => {}
+                    Ok(Some(Event::Closed)) => s.closed = true,
+                    Err(e) => {
+                        // A DISCONNECT is the usual end, and a broken rule the other.
+                        con_write(b"sshd: connection ended: ");
+                        con_write(e.0.as_bytes());
+                        con_write(b"\r\n");
+                        refused = true;
+                        break;
+                    }
+                }
+            }
+            if took == 0 && !refused {
+                // The engine took nothing and had nothing to say: it
+                // cannot be fed, and looping would never end.
+                refused = true;
+            }
+        }
+        if refused {
+            let _ = flush(server, data.str());
+            break;
+        }
+        if let Some(len) = cmd_len {
+            let mut user = [0u8; 64];
+            let ulen = server.user().map_or(0, |u| {
+                let k = u.len().min(user.len());
+                user[..k].copy_from_slice(&u[..k]);
+                k
+            });
+            let started = if len == usize::MAX {
+                Err(NoRun { status: 126, why: b"is too long" })
+            } else {
+                run(&cmd[..len], &user[..ulen], host.scratch, read)
+            };
+            con_write(b"sshd: ");
+            con_write(&user[..ulen]);
+            con_write(b" runs: ");
+            con_write(&cmd[..len.min(cmd.len())]);
+            con_write(b"\r\n");
+            match started {
+                Ok(c) => {
+                    s.child = Some(c);
+                    s.child_id = c.id;
+                }
+                Err(no) => {
+                    let name = cmd[..len.min(cmd.len())]
+                        .split(|&c| c == b' ' || c == b'\t')
+                        .find(|t| !t.is_empty())
+                        .unwrap_or(b"");
+                    let mut w = 0;
+                    for piece in [&b"sshd: "[..], &name[..name.len().min(48)], b": ", no.why, b"\n"] {
+                        s.err[w..w + piece.len()].copy_from_slice(piece);
+                        w += piece.len();
+                    }
+                    s.err_len = w;
+                    s.status = Some(no.status);
+                }
+            }
+        }
+
+        busy |= pump(server, &mut s);
+        if server.user().is_none() && now_us() - start > LOGIN_GRACE_US {
+            con_write(b"sshd: no login within 60 s, so the connection is closed\r\n");
+            break;
+        }
+        if !busy {
+            nap();
+        }
+    }
+    if let Some(c) = s.child {
+        // The client is gone, or it broke the protocol: so is its command.
+        syscall(abi::KILL_ID, c.id);
+    }
+    // Messages the command sent that will never be read: not the next
+    // connection's.
+    while syscall4(abi::MSG_TRY_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0) != abi::NO_MSG {}
+    let _ = ulib::fs_write_inline(Path::conn(conn, b"ctl").str(), b"close");
+}
+
+#[link_section = ".text.start"]
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    ulib::usage_if_requested(b"usage: sshd  (serve SSH on port 22; root, with /net mounted)\r\n");
+    if ulib::getuid() != 0 {
+        fail(b"only root may run sshd: it runs commands as the users who log in");
+    }
+
+    // The host key: root's alone, on a filesystem that says so.
+    let mut info = [0u8; ninep_abi::STAT_INFO_LEN];
+    if ulib::is_fs_error(ulib::fs_stat(hostkey::PATH, &mut info)) {
+        fail(b"no host key in /etc/ssh/host_ed25519: run sshkeygen");
+    }
+    match ulib::stat_mode(&info) {
+        None => fail(b"/etc/ssh/host_ed25519 is on a filesystem with no owners or modes, where any user could read it"),
+        Some((_, owner, _)) if owner != 0 => fail(b"/etc/ssh/host_ed25519 is not owned by root"),
+        Some((mode, _, _)) if mode & 0o077 != 0 => fail(b"/etc/ssh/host_ed25519 may be read by others than root: chmod 600 it"),
+        Some(_) => {}
+    }
+    let mut file = [0u8; hostkey::FILE_LEN + 1];
+    let Ok(n) = read_whole(hostkey::PATH, &mut file) else {
+        fail(b"/etc/ssh/host_ed25519 cannot be read");
+    };
+    let Some(secret) = hostkey::decode(&file[..n]) else {
+        fail(b"/etc/ssh/host_ed25519 is not a host key");
+    };
+    file.fill(0);
+    let mut probe = [0u8; 32];
+    if ulib::random(&mut probe) != probe.len() {
+        fail(b"no random generator this boot, and every key exchange needs one");
+    }
+
+    let heap = ulib::heap();
+    if heap.len() < FILE_MAX + SPAWN_READ {
+        fail(b"no heap for its buffers");
+    }
+    let (scratch, rest) = heap.split_at_mut(FILE_MAX);
+    let read = &mut rest[..SPAWN_READ];
+    let mut host = SshHost { scratch };
+    // SAFETY: the one reference to the engine, taken once (see `Engine`).
+    let server = unsafe { &mut *ENGINE.0.get() };
+
+    let mut nbuf = [0u8; 16];
+    let r = ulib::fs_read_file("/net/tcp/clone", &mut nbuf);
+    if ulib::is_fs_error(r) {
+        fail(b"no /net/tcp connection (is /net mounted? mount -n /net)");
+    }
+    let Some(listener) = parse_decimal(&nbuf[..(r as usize).min(nbuf.len())]) else {
+        fail(b"/net/tcp/clone gave no connection");
+    };
+    let mut announce = Path::new();
+    announce.push(b"announce ").push(PORT);
+    if ulib::is_fs_error(ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), announce.bytes())) {
+        let _ = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), b"close");
+        fail(b"port 22 refused (is another sshd listening?)");
+    }
+    con_write(b"sshd: listening on 22\r\n");
+    let listen = Path::conn(listener, b"listen");
+    loop {
+        let mut lbuf = [0u8; 16];
+        let r = ulib::fs_read_file(listen.str(), &mut lbuf);
+        if ulib::is_fs_error(r) {
+            fail(b"the listener is gone (did netd restart?)");
+        }
+        match parse_decimal(&lbuf[..(r as usize).min(lbuf.len())]) {
+            Some(conn) => session(conn, server, &mut host, &secret, read),
+            None => nap(),
+        }
+    }
+}

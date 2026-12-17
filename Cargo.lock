@@ -636,6 +636,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sshd"
+version = "0.1.0"
+dependencies = [
+ "accounts",
+ "ninep-abi",
+ "sshproto",
+ "syscall-abi",
+ "ulib",
+]
+
+[[package]]
+name = "sshkeygen"
+version = "0.1.0"
+dependencies = [
+ "ed25519",
+ "ninep-abi",
+ "sshproto",
+ "syscall-abi",
+ "ulib",
+]
+
+[[package]]
 name = "sshproto"
 version = "0.1.0"
 dependencies = [
