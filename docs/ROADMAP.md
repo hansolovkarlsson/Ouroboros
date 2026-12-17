@@ -1235,8 +1235,9 @@ The small open tails those arcs deliberately left:
   called free, given back in any order, an empty pool refusing the spawn
   (`SPAWN_ERR_NO_MEMORY`); `make test-spawn-memory`, which halted the old
   kernel after 27 rounds. Reading for it found the old cursor's first
-  region on QEMU already lay over the firmware's runtime memory. What was
-  found: `tasks::allocate_runtime_region` is a bump cursor
+  region on QEMU already lay over the firmware's runtime memory. Still to
+  see: the Pi's boot line, `runtime regions: N of 2 MiB ... K skipped as
+  not free`, on the board's next boot. What was found: `tasks::allocate_runtime_region` is a bump cursor
   down from the top of RAM that "never fails": no lower bound, no look at
   the memory map. A task that ends out of LIFO order leaks its 2 MiB
   region for the boot (`gap-analysis.md` has that much), so enough leaks
