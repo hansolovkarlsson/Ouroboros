@@ -107,6 +107,7 @@ const KEX_ALGS: [&[u8]; 2] = [b"curve25519-sha256", b"curve25519-sha256@libssh.o
 const HOST_KEY_ALG: &[u8] = b"ssh-ed25519";
 const CIPHER: &[u8] = b"chacha20-poly1305@openssh.com";
 const STRICT_C: &[u8] = b"kex-strict-c-v00@openssh.com";
+const STRICT_S: &[u8] = b"kex-strict-s-v00@openssh.com";
 
 // Message numbers (RFC 4250 section 4.1, RFC 8731, OpenSSH's PROTOCOL).
 const MSG_DISCONNECT: u8 = 1;
@@ -637,8 +638,12 @@ impl Server {
         let first_of = |l: &[u8]| -> usize { l.iter().position(|&b| b == b',').unwrap_or(l.len()) };
         let guessed_right = kex[..first_of(kex)] == *kex_alg && hostkey[..first_of(hostkey)] == *HOST_KEY_ALG;
         let skip_next = follows && !guessed_right;
-        // Strict key exchange is decided by the first KEXINIT alone.
-        let strict = first && list_has(kex, STRICT_C);
+        // Strict key exchange is decided by the first KEXINITs alone, and
+        // only when both sides offered it: ours is read from what we sent,
+        // not assumed from what send_kexinit writes.
+        let mut ours = Reader::new(&self.kex.ours[..self.kex.ours_len]);
+        let we_offered = ours.bytes(17).and_then(|_| ours.string()).is_some_and(|l| list_has(l, STRICT_S));
+        let strict = first && we_offered && list_has(kex, STRICT_C);
 
         let mut h = Sha256::new();
         hash_string(&mut h, &self.v_c[..self.v_c_len]);
@@ -752,11 +757,14 @@ impl Server {
         let mut w = Writer::new(&mut ours);
         w.byte(MSG_KEXINIT).bytes(&cookie);
         // The strict marker goes in the first KEXINIT only (PROTOCOL 1.10).
-        w.string(if first {
-            b"curve25519-sha256,curve25519-sha256@libssh.org,kex-strict-s-v00@openssh.com"
-        } else {
-            b"curve25519-sha256,curve25519-sha256@libssh.org"
-        });
+        let mut kex_list = [0u8; 128];
+        let mut k = Writer::new(&mut kex_list);
+        k.bytes(KEX_ALGS[0]).byte(b',').bytes(KEX_ALGS[1]);
+        if first {
+            k.byte(b',').bytes(STRICT_S);
+        }
+        let k_len = k.ok().expect("the list fits");
+        w.string(&kex_list[..k_len]);
         w.string(HOST_KEY_ALG).string(CIPHER).string(CIPHER);
         // No MAC: chacha20-poly1305 has its own, and OpenSSH chooses none
         // for a cipher that does.
