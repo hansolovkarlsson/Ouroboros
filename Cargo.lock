@@ -438,6 +438,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "outprobe"
+version = "0.1.0"
+dependencies = [
+ "syscall-abi",
+ "ulib",
+]
+
+[[package]]
 name = "parttable"
 version = "0.1.0"
 

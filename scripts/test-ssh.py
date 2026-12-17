@@ -19,13 +19,15 @@ From the Mac, `ssh -l user`:
 - `ls /` lists the root, `uptime` answers, both exit 0;
 - an unknown command exits 127 with sshd's line on stderr;
 - `cat /bin/useradd`, larger than 64 KiB, comes back byte for byte;
-- `cat /bin/sshd`, 108 KB, with the client rekeying every 16 KiB: while
-  a key exchange is under way the engine takes no data, so sshd must keep
-  the message it holds. Without it nothing here ever made the engine turn
-  a message away: QEMU's user networking and the Mac's sockets buffer
-  more than any file on the image, and OpenSSH's window is 2 MiB, so a
-  mutation that dropped such a message passed, as did a relay that
-  stalled the connection for 2 s;
+- `outprobe 262144`, 256 KiB of byte i = i % 251, written faster than the
+  connection carries it, with the client rekeying every 64 KiB: sshd's
+  engine fills, and takes part of a message or none of it (a key
+  exchange), so sshd must hold the rest. Byte for byte, so a message
+  dropped or sent twice shows. No file on the image did this: QEMU's
+  user networking and the Mac's sockets buffer more than the largest,
+  and `cat` is slower than the connection, so a mutation that dropped a
+  held message passed with `cat /bin/sshd` rekeyed every 16 KiB, and
+  through a relay that stalled the connection for 2 s;
 - a second `id` after all that: sshd serves one connection after another.
 
 The controls, each refused:
@@ -69,7 +71,7 @@ IMAGE = os.path.join(ROOT, "build", "test-ssh.img")
 TRANSCRIPT = os.path.join(ROOT, "build", "test-ssh.txt")
 # The image's /bin/useradd is the ESP's USERADD, copied by the ext2 build.
 BIG = os.path.join(ROOT, "build", "esp", "bin", "USERADD")
-BIGGER = os.path.join(ROOT, "build", "esp", "bin", "SSHD")
+FLOOD = 256 * 1024
 TIMEOUT = 120
 
 
@@ -101,12 +103,14 @@ class Client:
         if os.path.exists(log):
             os.remove(log)
         argv = sshproto_rig.ssh_argv(log, kh, os.path.join(self.tmp, key), port, user, command, extra)
+        t = time.time()
         try:
             r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
             rc, out, err = r.returncode, r.stdout, r.stderr.decode(errors="replace")
         except subprocess.TimeoutExpired as e:
             rc, out, err = "timeout", e.stdout or b"", (e.stderr or b"").decode(errors="replace")
         slog = open(log, errors="replace").read() if os.path.exists(log) else ""
+        print(f"{RIG}: {command!r}: {time.time() - t:.1f} s, {len(out)} bytes", file=sys.stderr)
         return rc, out, err, slog
 
 
@@ -149,7 +153,7 @@ def main() -> int:
             results["uptime"] = client.ssh("uptime")
             results["missing"] = client.ssh("frobnicate now")
             results["big"] = client.ssh("cat /bin/useradd")
-            results["rekeyed"] = client.ssh("cat /bin/sshd", extra=("-o", "RekeyLimit=16K"))
+            results["flood"] = client.ssh(f"outprobe {FLOOD}", extra=("-o", "RekeyLimit=64K"))
             results["id again"] = client.ssh("id")
             results["stranger"] = client.ssh("id", key="stranger")
             results["root"] = client.ssh("id", user="root")
@@ -181,8 +185,7 @@ def main() -> int:
 
     with open(BIG, "rb") as f:
         big = f.read()
-    with open(BIGGER, "rb") as f:
-        bigger = f.read()
+    flood = bytes(i % 251 for i in range(FLOOD))
     for name, (good, detail) in [
         ("`id` runs as the user", ok("id", 0, r"uid=1000\(user\)")),
         ("`ls /` lists the root", ok("ls", 0, r"bin")),
@@ -199,11 +202,11 @@ def main() -> int:
     checks.append((f"`cat /bin/useradd`: {len(big)} bytes, byte for byte",
                    r is not None and r[0] == 0 and r[1] == big,
                    "not run" if r is None else f"exit {r[0]}, {len(r[1])} bytes, stderr {r[2][-300:]!r}"))
-    r = results.get("rekeyed")
+    r = results.get("flood")
     # The first NEWKEYS is the connection's own; every one after is a rekey.
     newkeys = r[3].count("SSH2_MSG_NEWKEYS received") if r else 0
-    checks.append((f"`cat /bin/sshd` rekeyed every 16 KiB: {len(bigger)} bytes, byte for byte",
-                   r is not None and r[0] == 0 and r[1] == bigger and newkeys >= 3,
+    checks.append((f"`outprobe {FLOOD}`, rekeyed every 64 KiB: byte for byte",
+                   r is not None and r[0] == 0 and r[1] == flood and newkeys >= 3,
                    "not run" if r is None else f"exit {r[0]}, {len(r[1])} bytes, {newkeys} NEWKEYS, stderr {r[2][-300:]!r}"))
     checks.append(("sshd said why it refused the writable file",
                    re.search(r"sshd: .*authorized_keys.*(writ|others)", out) is not None))

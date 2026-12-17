@@ -1,0 +1,12 @@
+[package]
+name = "outprobe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+syscall-abi = { path = "../../../syscall-abi" }
+ulib = { path = "../../../ulib" }
+
+[[bin]]
+name = "outprobe"
+path = "src/main.rs"
