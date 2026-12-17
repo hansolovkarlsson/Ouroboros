@@ -88,24 +88,6 @@ pub fn block_device_installed() -> bool {
 /// pattern. `None` whenever no NIC was discovered this boot.
 static NET: SyncCell<Option<crate::nic::Nic>> = SyncCell::new(None);
 
-/// The virtio-rng device the `RANDOM` syscall draws from. `None` whenever the
-/// machine has no entropy device - the ordinary case on every platform except a
-/// QEMU run started with `-device virtio-rng-device`, which is why `RANDOM`
-/// answers `RANDOM_UNAVAILABLE` rather than treating absence as a failure.
-///
-/// Unlike `BLOCK`/`NET`, this one is **not** gated to a single privileged task:
-/// entropy is not a device anybody can misuse by reading it, there is no state
-/// to corrupt, and every account tool needs it. The cost of a hostile caller is
-/// draining the host's entropy pool, which QEMU's device does not meaningfully
-/// suffer from.
-static RNG: SyncCell<Option<crate::virtio_rng::Device>> = SyncCell::new(None);
-
-/// Installs the entropy source the `RANDOM` syscall serves (from
-/// `main.rs::init_entropy`).
-pub fn install_rng_device(device: crate::virtio_rng::Device) {
-    unsafe { *RNG.get() = Some(device) };
-}
-
 /// Whether a NIC is installed: `main.rs` asks before it brings up a second
 /// kind of one.
 pub fn net_device_installed() -> bool {
@@ -1432,23 +1414,19 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             total as u64
         }
         syscall_abi::RANDOM => {
-            // arg0 = out pointer, arg1 = out capacity. Fills the caller's buffer
-            // with hardware entropy, returning the byte count written - or
-            // RANDOM_UNAVAILABLE when this machine has no entropy device, which
-            // is the ordinary case rather than an error (see the ABI doc).
+            // arg0 = out pointer, arg1 = out capacity. Fills the caller's
+            // buffer from the kernel's generator (random.rs) and answers the
+            // count, or RANDOM_UNAVAILABLE where it is not seeded, which is the
+            // ordinary case on some machines rather than an error (the ABI doc).
+            // Any task may ask: an answer reveals nothing of the next one.
             if !valid_user_range(arg0, arg1) {
                 return syscall_abi::RANDOM_UNAVAILABLE;
             }
-            // SAFETY: single-core, dispatch is not re-entrant.
-            let cell = unsafe { &mut *RNG.get() };
-            match cell {
+            // SAFETY: out range validated above (at most MAX_USER_LEN bytes).
+            let out = unsafe { core::slice::from_raw_parts_mut(arg0 as *mut u8, arg1 as usize) };
+            match crate::random::fill(out) {
+                Some(n) => n as u64,
                 None => syscall_abi::RANDOM_UNAVAILABLE,
-                Some(dev) => {
-                    // SAFETY: out range validated above.
-                    let out = unsafe { core::slice::from_raw_parts_mut(arg0 as *mut u8, arg1 as usize) };
-                    // SAFETY: the device was installed after a successful init.
-                    unsafe { dev.fill(out) as u64 }
-                }
             }
         }
         syscall_abi::KBD_MODE => {

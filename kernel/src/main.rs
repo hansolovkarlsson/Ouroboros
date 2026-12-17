@@ -31,6 +31,7 @@ mod netscan;
 mod nic;
 mod pci;
 mod power;
+mod random;
 mod sdhci;
 mod sdscan;
 mod smp;
@@ -537,6 +538,9 @@ extern "C" fn kernel_main() -> ! {
     // file is on the ESP, which may be on USB), and read by the BOOT_ID
     // syscall afterwards.
     bootid::establish();
+    // The kernel generator's own seed (random.rs), a draw separate from the
+    // boot entropy above, which is netd's.
+    random::draw_firmware_seed();
 
     // xHCI controller discovery (kernel/src/xhci.rs) - boot-services-only
     // (PciRootBridgeIo and the controller's own PciIo), so it happens before
@@ -971,13 +975,15 @@ extern "C" fn kernel_main() -> ! {
         // PCI, a transport this project does not have yet. Silent when no NIC
         // is attached (only `make run-net` attaches one).
         init_net(&virtio);
-        // The entropy source behind the RANDOM syscall (password salts). The
-        // same "silent when absent" rule as the NIC: only a QEMU run started
-        // with `-device virtio-rng-device` has one, and userland is built to
-        // degrade loudly without it.
+        // A virtio-rng's 32 bytes into the RANDOM generator's seed
+        // (random.rs). The same "silent when absent" rule as the NIC: only a
+        // QEMU run started with `-device virtio-rng-device` has one.
         init_entropy(&virtio);
         held
     };
+    // The generator's seed is final: the firmware's draw and any virtio-rng's.
+    // One line says whether RANDOM answers this boot.
+    random::start();
 
     // The Pi 4's Ethernet (genetnic.rs), when the tables declared one and
     // no virtio NIC took the cell. Its receive area's mapping is logged
@@ -1805,10 +1811,10 @@ fn init_net(declared: &virtio_mmio::Transports) {
     console::println!("Ouroboros kernel: NIC installed for the network server");
 }
 
-/// Discovers and installs the virtio-rng entropy device the `RANDOM` syscall
-/// serves. Absence is the ordinary case (only `-device virtio-rng-device`
-/// provides one), so `NotFound` returns quietly - userland then sees
-/// `RANDOM_UNAVAILABLE` and falls back to its documented weak path.
+/// Discovers a virtio-rng and mixes 32 of its bytes into the `RANDOM`
+/// generator's seed (`random.rs`); the device is not used after. Absence is
+/// the ordinary case (only `-device virtio-rng-device` provides one), so
+/// `NotFound` returns quietly.
 fn init_entropy(declared: &virtio_mmio::Transports) {
     let mut device = match unsafe { virtio_rng::Device::discover(declared) } {
         Ok(d) => d,
@@ -1822,16 +1828,18 @@ fn init_entropy(declared: &virtio_mmio::Transports) {
         console::println!("Ouroboros kernel: virtio-rng init failed ({e})");
         return;
     }
-    // Prove the device actually answers before advertising it: a driver that
-    // initializes but returns nothing would hand userland a silent zero salt,
-    // which is worse than having no device at all.
-    match unsafe { device.next_u64() } {
-        Some(_) => {
-            syscall::install_rng_device(device);
-            console::println!("Ouroboros kernel: virtio-rng ready, entropy available to userland");
-        }
-        None => console::println!("Ouroboros kernel: virtio-rng returned no entropy - not installed"),
+    // All 32 bytes or none: a short answer is not counted as a seed, since a
+    // seed partly zeros presented as whole is the weakness this avoids.
+    let mut bytes = [0u8; 32];
+    // SAFETY: the device was initialized above.
+    let got = unsafe { device.fill(&mut bytes) };
+    if got == bytes.len() {
+        random::mix_device(&bytes);
+        console::println!("Ouroboros kernel: virtio-rng gave the generator 32 bytes");
+    } else {
+        console::println!("Ouroboros kernel: virtio-rng gave {got} of 32 bytes - not used");
     }
+    chachapoly::wipe(&mut bytes);
 }
 
 /// Parks the boot core for good before the exit, the firmware's line left

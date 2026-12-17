@@ -2,9 +2,9 @@
 //! (root only).
 //!
 //! Appends a `name:uid:gid:home:salt:hash` line to `/etc/passwd`, prompting for
-//! the initial password (echo off; the salt comes from the hardware RNG via
-//! `accounts::salt_from`, falling back - loudly - to the clock where there is no
-//! entropy device). The home directory is
+//! the initial password (echo off; the salt comes from the kernel's generator,
+//! `RANDOM`, via `accounts::salt_from`, falling back - loudly - to the clock
+//! where it is not seeded). The home directory is
 //! `/Users/<name>` - created (`mkdir`) and chowned to the new user (the chown/
 //! chmod themselves are best-effort: ext2 records the owner, FAT/exFAT can't and
 //! the "not supported" reply is ignored).

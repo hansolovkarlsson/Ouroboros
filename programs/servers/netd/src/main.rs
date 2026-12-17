@@ -5665,8 +5665,9 @@ fn ephemeral_secret(domain: &[u8], seed: &[u8; ed25519::SECRET_LEN], boot: u64, 
         h.update(&e[..(n as usize).min(e.len())]);
     }
     wipe(&mut e);
-    // Hardware entropy, absent on Parallels and the Pi: a short read is used
-    // for what it is, since every byte the device gave is still entropy.
+    // The kernel's generator (seeded from its own firmware draw, so not a
+    // copy of the boot entropy above), unseeded on Parallels: a short read is
+    // used for what it is.
     let mut r = [0u8; 32];
     let n = syscall4(syscall_abi::RANDOM, r.as_mut_ptr() as u64, r.len() as u64, 0, 0);
     if n != syscall_abi::RANDOM_UNAVAILABLE {

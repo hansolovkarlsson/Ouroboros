@@ -156,9 +156,9 @@ and since 2026-11-22 `netd` then reads `/etc/cluster` and `/etc/net` from it:
 again`, then its load's lines once more. Before, it kept what its boot-time
 load found, with nothing mounted, for the whole boot.
 
-Note that `clusterkey new` **cannot** generate an identity on Parallels: there is
-no virtio-rng, and generation refuses without real entropy rather than producing
-a guessable machine key. Copy one in from a machine that has entropy.
+Note that `clusterkey new` **cannot** generate an identity on Parallels: its
+firmware has no RNG and there is no virtio-rng, so the kernel's generator is not
+seeded, and generation refuses rather than producing a guessable machine key. Copy one in from a machine that has entropy.
 
 ## Part B: the cluster (blocked; the real path forward)
 

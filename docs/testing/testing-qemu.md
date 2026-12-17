@@ -1224,14 +1224,16 @@ see [`manual.md`](../manual.md)'s Parallels section.
 
 **A note on `virtio-rng`.** **Every** target that attaches a disk also attaches
 `-device virtio-rng-device`, so the `RANDOM` syscall works and `passwd`/`useradd`
-produce real random password salts (the boot log says `virtio-rng ready, entropy
-available to userland`).
+produce real random password salts. QEMU's firmware has an RNG only with that
+device, and the kernel's generator is seeded from both (SSH step 2): the boot log
+says `random: seeded from the firmware's RNG and a virtio-rng: RANDOM answers`.
+Without it the line is `random: NOT SEEDED`, which `make test-random` checks.
 
 It was briefly only two targets, on the theory that leaving it off elsewhere kept
 the degradation path exercised. That was the wrong trade and a code review said
 so: the default dev loop (`make run`) was then producing exactly the guessable
 clock-derived salt this device exists to replace, which is a poor default to
 ship and a poor one to develop against. The degradation path does not need a
-QEMU target to stay honest - Parallels and the Pi have no virtio-mmio at all, so
-it is the *permanent* state on every real machine, and `accounts::salt_from`
-reports it out loud (`no hardware RNG - using a weaker clock-derived salt`).
+QEMU target to stay honest: Parallels' firmware has no RNG, so it is the
+permanent state there (the Pi's firmware has one, so since SSH step 2 the Pi
+answers `RANDOM`), and `accounts::salt_from` reports it out loud (`no hardware RNG - using a weaker clock-derived salt`).

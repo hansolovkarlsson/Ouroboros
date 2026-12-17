@@ -17,24 +17,25 @@
 //! `len` field says how many bytes it actually wrote** - which the spec permits
 //! to be fewer than asked for, so [`Device::fill`] returns that count rather
 //! than assuming the buffer came back full. A caller that needs N bytes must
-//! loop; [`Device::next_u64`] is the one caller today and does exactly that.
+//! check the count; `main.rs`'s `init_entropy`, the one caller, asks once
+//! for 32 and uses them only if all 32 came.
 //!
 //! ## Why this exists
 //!
 //! Password salts were derived from the monotonic clock (`accounts::make_salt`),
 //! documented as weak from the day they shipped: an attacker who knows roughly
 //! when an account was created can guess the salt, which is most of what a salt
-//! is supposed to prevent. This device is the fix, and the `RANDOM` syscall is
-//! how userland reaches it.
+//! is supposed to prevent. This device was the first fix. Since SSH's step 2,
+//! `RANDOM` answers from the kernel's generator (`random.rs`) instead, and
+//! this device's 32 bytes, read once at boot, are mixed into its seed.
 //!
 //! ## Absent on most platforms, and that is a supported case
 //!
 //! QEMU only has this device when `-device virtio-rng-device` is passed;
 //! Parallels and the Pi declare no virtio-mmio transport, so nothing is
 //! probed there (`virtio_mmio.rs`'s module doc). So "no entropy device" is the *common* case,
-//! not an error path: discovery returns [`Error::NotFound`] quietly and the
-//! `RANDOM` syscall reports `RANDOM_UNAVAILABLE`, which callers are expected to
-//! handle by degrading loudly rather than failing.
+//! not an error path: discovery returns [`Error::NotFound`] quietly, and the
+//! generator is seeded from the firmware's RNG alone where it has one.
 
 use core::cell::UnsafeCell;
 use core::ptr::read_volatile;
@@ -310,21 +311,13 @@ impl Device {
         unsafe {
             core::ptr::copy_nonoverlapping(buf as *const u8, out.as_mut_ptr(), n);
         }
-        n
-    }
-
-    /// Eight bytes of entropy as a `u64`, or `None` if the device returned
-    /// short (rather than silently padding with zeros - a partially random
-    /// value presented as a full one is exactly the kind of quiet weakness this
-    /// device exists to remove).
-    ///
-    /// # Safety
-    /// Must be called after [`init`](Self::init).
-    pub unsafe fn next_u64(&mut self) -> Option<u64> {
-        let mut b = [0u8; 8];
-        if unsafe { self.fill(&mut b) } != 8 {
-            return None;
+        // The bytes are the caller's now, a seed among them: none stays in
+        // this static for the rest of the boot (random.rs's key erasure).
+        for i in 0..want {
+            // SAFETY: `buf` is this driver's static, `i < want <= BUF_LEN`,
+            // and the device has finished with it.
+            unsafe { core::ptr::write_volatile((buf as *mut u8).add(i), 0) };
         }
-        Some(u64::from_le_bytes(b))
+        n
     }
 }
