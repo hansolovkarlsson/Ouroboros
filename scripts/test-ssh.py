@@ -18,8 +18,15 @@ From the Mac, `ssh -l user`:
 - `id` runs as the user: `uid=1000(user)`;
 - `ls /` lists the root, `uptime` answers, both exit 0;
 - an unknown command exits 127 with sshd's line on stderr;
-- `cat /bin/useradd`, larger than 64 KiB, comes back byte for byte (the
-  window, and `/net/tcp`'s flow control under it);
+- `cat /bin/useradd`, larger than 64 KiB, comes back byte for byte;
+- `cat /bin/sshd`, 108 KB, through a relay that stops reading from the
+  guest for 2 s after its first 16 KiB, on a socket with a 4 KiB receive
+  buffer: the connection backs up, `/net/tcp` takes nothing, the command
+  gets ahead and sshd's engine fills, so sshd hands it a message it takes
+  only part of. Without the stall it never does: QEMU's user networking
+  buffers more than any file on the image, and a mutation that dropped
+  the rest of such a message passed. The stall is under `pipe_out`'s
+  3 s, after which a command drops output;
 - a second `id` after all that: sshd serves one connection after another.
 
 The controls, each refused:
@@ -41,6 +48,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +71,9 @@ IMAGE = os.path.join(ROOT, "build", "test-ssh.img")
 TRANSCRIPT = os.path.join(ROOT, "build", "test-ssh.txt")
 # The image's /bin/useradd is the ESP's USERADD, copied by the ext2 build.
 BIG = os.path.join(ROOT, "build", "esp", "bin", "USERADD")
+BIGGER = os.path.join(ROOT, "build", "esp", "bin", "SSHD")
+STALL_AFTER = 16 * 1024
+STALL_S = 2.0
 TIMEOUT = 120
 
 
@@ -72,6 +83,51 @@ def free_port():
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+class StallRelay:
+    """Listens on a port of its own and passes one connection's bytes to
+    `target_port` and back. The guest's direction stops being read for
+    STALL_S once STALL_AFTER bytes have come from it, and the socket it
+    reads has a small receive buffer, so the stall reaches the guest
+    instead of being soaked up on the Mac."""
+
+    def __init__(self, target_port):
+        self.target_port = target_port
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.port = self.sock.getsockname()[1]
+        self.stalled = False
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        c, _ = self.sock.accept()
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        s.connect(("127.0.0.1", self.target_port))
+        threading.Thread(target=self.pipe, args=(c, s, None), daemon=True).start()
+        self.pipe(s, c, STALL_AFTER)
+
+    def pipe(self, src, dst, stall_after):
+        seen = 0
+        try:
+            while True:
+                b = src.recv(4096)
+                if not b:
+                    break
+                dst.sendall(b)
+                seen += len(b)
+                if stall_after is not None and not self.stalled and seen >= stall_after:
+                    self.stalled = True
+                    time.sleep(STALL_S)
+        except OSError:
+            pass
+        for x in (src, dst):
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
 
 class Client:
@@ -85,14 +141,15 @@ class Client:
         with open(os.path.join(self.tmp, f"{name}.pub")) as f:
             return " ".join(f.read().split()[:2])
 
-    def ssh(self, command, user="user", key="id", hostkey=None):
+    def ssh(self, command, user="user", key="id", hostkey=None, port=None):
+        port = port or self.port
         kh = os.path.join(self.tmp, "known_hosts")
         with open(kh, "w") as f:
-            f.write(f"[127.0.0.1]:{self.port} {hostkey or self.hostkey}\n")
+            f.write(f"[127.0.0.1]:{port} {hostkey or self.hostkey}\n")
         log = os.path.join(self.tmp, "ssh.log")
         if os.path.exists(log):
             os.remove(log)
-        argv = sshproto_rig.ssh_argv(log, kh, os.path.join(self.tmp, key), self.port, user, command)
+        argv = sshproto_rig.ssh_argv(log, kh, os.path.join(self.tmp, key), port, user, command)
         try:
             r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
             rc, out, err = r.returncode, r.stdout, r.stderr.decode(errors="replace")
@@ -141,6 +198,9 @@ def main() -> int:
             results["uptime"] = client.ssh("uptime")
             results["missing"] = client.ssh("frobnicate now")
             results["big"] = client.ssh("cat /bin/useradd")
+            relay = StallRelay(port)
+            results["stalled"] = client.ssh("cat /bin/sshd", port=relay.port)
+            results["stall happened"] = relay.stalled
             results["id again"] = client.ssh("id")
             results["stranger"] = client.ssh("id", key="stranger")
             results["root"] = client.ssh("id", user="root")
@@ -172,6 +232,8 @@ def main() -> int:
 
     with open(BIG, "rb") as f:
         big = f.read()
+    with open(BIGGER, "rb") as f:
+        bigger = f.read()
     for name, (good, detail) in [
         ("`id` runs as the user", ok("id", 0, r"uid=1000\(user\)")),
         ("`ls /` lists the root", ok("ls", 0, r"bin")),
@@ -188,6 +250,10 @@ def main() -> int:
     checks.append((f"`cat /bin/useradd`: {len(big)} bytes, byte for byte",
                    r is not None and r[0] == 0 and r[1] == big,
                    "not run" if r is None else f"exit {r[0]}, {len(r[1])} bytes, stderr {r[2][-300:]!r}"))
+    r = results.get("stalled")
+    checks.append((f"`cat /bin/sshd` through a {STALL_S:.0f} s stall: {len(bigger)} bytes, byte for byte",
+                   r is not None and r[0] == 0 and r[1] == bigger and results.get("stall happened") is True,
+                   "not run" if r is None else f"exit {r[0]}, {len(r[1])} bytes, stalled {results.get('stall happened')}, stderr {r[2][-300:]!r}"))
     checks.append(("sshd said why it refused the writable file",
                    re.search(r"sshd: .*authorized_keys.*(writ|others)", out) is not None))
     checks.append(("no fault lines", faults == 0 and "EXCEPTION" not in out))

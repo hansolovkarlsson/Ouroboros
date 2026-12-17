@@ -1,0 +1,30 @@
+NAME
+    sshkeygen - this machine's SSH host key
+
+SYNOPSIS
+    sshkeygen [-f]
+    sshkeygen show
+
+DESCRIPTION
+    Makes the Ed25519 key sshd proves this machine's identity with, in
+    /etc/ssh/host_ed25519 (mode 600, root's), and prints its public half
+    as an OpenSSH line, which is also written to /etc/ssh/host_ed25519.pub:
+
+        sshkeygen: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA...
+
+    On the Mac, put that line in ~/.ssh/known_hosts after the board's
+    address, as [address]:port when the port is not 22.
+
+    It refuses, writing nothing:
+      - unless run by root;
+      - when this boot has no random generator (RANDOM unavailable): a
+        guessable host key lets anyone pose as this machine;
+      - when /etc is on a filesystem with no owners or modes (FAT32,
+        exFAT), where any user could read the key;
+      - when a host key already exists, unless given -f. Replacing it
+        makes every client that knows this machine refuse it.
+
+    show prints the existing key's public line, derived from the key.
+
+SEE ALSO
+    sshd
