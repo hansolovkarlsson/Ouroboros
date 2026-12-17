@@ -329,6 +329,8 @@ e2fsprogs, and `make shell-bin` (so `make esp`/`make run`) `rustup component
 add llvm-tools` for `llvm-objcopy` (the Makefile's `OBJCOPY` comment says why).
 `make test` needs OpenSSL 3 or later (`brew install openssl@3`) first on `PATH`
 or named by `OPENSSL=`, for the `chachapoly` vectors; macOS's own is LibreSSL.
+It also needs OpenSSH's `ssh` and `ssh-keygen` (macOS's own will do) and
+loopback TCP, for `scripts/test-sshproto.py`.
 
 The kernel and userland programs have no unit test suite; the **pure crates**
 (`accounts`, `regex`, `ed25519`, `clusterkeys`, `ninep-abi`, `keyseq`,

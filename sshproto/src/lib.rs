@@ -78,8 +78,11 @@ pub struct Error(pub &'static str);
 /// Our version line, without its CR LF.
 pub const VERSION: &[u8] = b"SSH-2.0-Ouroboros_sshproto_0.1";
 
-/// The longest packet accepted, its length field's value: RFC 4253
-/// section 6.1's floor for every implementation.
+/// The largest packet length field accepted. RFC 4253 section 6.1 says
+/// every implementation must handle packets of 35000 bytes in all; this
+/// bounds the length field at that, so a whole packet, with the length
+/// field itself and the tag, can be 20 bytes more, which is what
+/// `IN_MAX` holds.
 pub const MAX_PACKET: usize = 35000;
 const TAG: usize = 16;
 const IN_MAX: usize = 4 + MAX_PACKET + TAG;
@@ -101,6 +104,10 @@ const DATA_MAX: usize = 16 * 1024;
 /// Failed attempts at `publickey` before the client is sent away:
 /// OpenSSH's `MaxAuthTries`.
 const MAX_AUTH_FAILURES: u32 = 6;
+/// Authentication requests of any kind before login: `none` and a query
+/// for an authorised key are not failures, and still cost a reply and a
+/// read of `authorized_keys`.
+const MAX_AUTH_REQUESTS: u32 = 32;
 const USER_MAX: usize = 64;
 
 const KEX_ALGS: [&[u8]; 2] = [b"curve25519-sha256", b"curve25519-sha256@libssh.org"];
@@ -182,6 +189,18 @@ struct Kex {
     ours_len: usize,
 }
 
+impl Kex {
+    const NONE: Kex = Kex {
+        active: false,
+        got_kexinit: false,
+        skip_next: false,
+        hash: None,
+        next_recv: None,
+        ours: [0; 512],
+        ours_len: 0,
+    };
+}
+
 /// The one session channel.
 struct Channel {
     open: bool,
@@ -199,6 +218,22 @@ struct Channel {
     eof_received: bool,
     eof_sent: bool,
     close_sent: bool,
+}
+
+impl Channel {
+    const NONE: Channel = Channel {
+        open: false,
+        used: false,
+        remote_id: 0,
+        remote_window: 0,
+        remote_max: 0,
+        local_window: 0,
+        consumed: 0,
+        exec: false,
+        eof_received: false,
+        eof_sent: false,
+        close_sent: false,
+    };
 }
 
 /// What a packet asked of the caller: an [`Event`] by its place in the
@@ -240,6 +275,8 @@ pub struct Server {
     kex: Kex,
 
     auth_failures: u32,
+    /// Every request, failure or not ([`MAX_AUTH_REQUESTS`]).
+    auth_requests: u32,
     user: [u8; USER_MAX],
     user_len: usize,
     channel: Channel,
@@ -270,39 +307,46 @@ impl Server {
             send_cipher: None,
             strict: false,
             session_id: None,
-            kex: Kex {
-                active: false,
-                got_kexinit: false,
-                skip_next: false,
-                hash: None,
-                next_recv: None,
-                ours: [0; 512],
-                ours_len: 0,
-            },
+            kex: Kex::NONE,
             auth_failures: 0,
             user: [0; USER_MAX],
             user_len: 0,
-            channel: Channel {
-                open: false,
-                used: false,
-                remote_id: 0,
-                remote_window: 0,
-                remote_max: 0,
-                local_window: 0,
-                consumed: 0,
-                exec: false,
-                eof_received: false,
-                eof_sent: false,
-                close_sent: false,
-            },
+            channel: Channel::NONE,
+            auth_requests: 0,
         }
     }
 
     /// Begins a connection with `host_secret` as the host key: everything
     /// from an earlier one is forgotten, and our version line and KEXINIT
     /// are put in the output.
+    ///
+    /// Every field but the two buffers is set here, in place: building a
+    /// `Server::new()` to assign would put a whole `Server`, buffers and
+    /// all, on the stack, larger than a userland program's (the review of
+    /// #538). The buffers' contents are dead once their indices are zero.
+    /// A field added to `Server` is added here too, or it outlives its
+    /// connection.
     pub fn start(&mut self, host_secret: &[u8; 32], host: &mut impl Host) {
-        *self = Server::new();
+        self.in_start = 0;
+        self.in_end = 0;
+        self.in_drop = 0;
+        self.out_start = 0;
+        self.out_end = 0;
+        self.stage = Stage::Version;
+        self.v_c_len = 0;
+        self.recv_seq = 0;
+        self.send_seq = 0;
+        self.sent_under_key = 0;
+        // Dropping a cipher wipes its keys.
+        self.recv_cipher = None;
+        self.send_cipher = None;
+        self.strict = false;
+        self.session_id = None;
+        self.kex = Kex::NONE;
+        self.auth_failures = 0;
+        self.auth_requests = 0;
+        self.user_len = 0;
+        self.channel = Channel::NONE;
         let key = SigningKey::from_secret(host_secret);
         self.host_public = key.public();
         self.host_key = Some(key);
@@ -557,7 +601,7 @@ impl Server {
             // RFC 4252 section 5.1: after success, further requests are
             // ignored.
             MSG_USERAUTH_REQUEST if self.stage == Stage::Connected => Ok(Got::Nothing),
-            _ if self.stage != Stage::Connected => {
+            _ if self.stage != Stage::Connected && defined(msg) => {
                 Err(self.fail(DISCONNECT_PROTOCOL_ERROR, "a message out of order before login"))
             }
             MSG_GLOBAL_REQUEST => {
@@ -796,6 +840,10 @@ impl Server {
     }
 
     fn on_userauth(&mut self, start: usize, len: usize, host: &mut impl Host) -> Result<Got, Error> {
+        self.auth_requests += 1;
+        if self.auth_requests > MAX_AUTH_REQUESTS {
+            return Err(self.fail(DISCONNECT_NO_MORE_AUTH_METHODS, "too many authentication requests"));
+        }
         let payload = &self.inbuf[start..start + len];
         let mut r = Reader::new(payload);
         r.byte();
@@ -950,11 +998,14 @@ impl Server {
                     self.channel.local_window += add;
                     self.channel.consumed = 0;
                 }
-                // Standard error from a client means nothing to a command.
-                Ok(if msg == MSG_CHANNEL_DATA && n > 0 { Got::Data(at, n as usize) } else { Got::Nothing })
+                // Standard error from a client means nothing to a command,
+                // and once our CLOSE is out there is no command to give
+                // input to.
+                let wanted = msg == MSG_CHANNEL_DATA && n > 0 && !self.channel.close_sent;
+                Ok(if wanted { Got::Data(at, n as usize) } else { Got::Nothing })
             }
             MSG_CHANNEL_EOF => {
-                if core::mem::replace(&mut self.channel.eof_received, true) {
+                if core::mem::replace(&mut self.channel.eof_received, true) || self.channel.close_sent {
                     return Ok(Got::Nothing);
                 }
                 Ok(Got::Eof)
@@ -1105,6 +1156,14 @@ impl Default for Server {
     }
 }
 
+/// Whether `msg` has a meaning in the protocols this engine speaks (RFC
+/// 4250 section 4.1, RFC 8731, and EXT_INFO and NEWCOMPRESS from RFC
+/// 8308). One that does, out of order, ends the connection; one that does
+/// not is answered with UNIMPLEMENTED, as RFC 4253 section 11.4 requires.
+fn defined(msg: u8) -> bool {
+    matches!(msg, 1..=8 | 20 | 21 | 30 | 31 | 50..=53 | 60 | 80..=82 | 90..=100)
+}
+
 fn hash_string(h: &mut Sha256, s: &[u8]) {
     h.update(&(s.len() as u32).to_be_bytes());
     h.update(s);
@@ -1205,8 +1264,12 @@ mod tests {
             }
         }
 
-        /// Hands the server `bytes` and runs it until it wants more.
+        /// Hands the server `bytes` and runs it until it wants more. After
+        /// an error nothing more is fed, so the first error is the one kept.
         fn feed(&mut self, bytes: &[u8]) {
+            if self.error.is_some() {
+                return;
+            }
             let mut off = 0;
             while off < bytes.len() || off == 0 {
                 off += self.server.receive(&bytes[off..]);
@@ -1503,6 +1566,103 @@ mod tests {
         assert!(!c.kex(&[5; 32], Some(&[9; 31])));
         assert_eq!(c.error, Some(Error("the client's key is not 32 bytes")));
     }
+
+
+    /// The review of #538: `start` must not build a whole `Server` on the
+    /// stack. One kept in a static is started on a thread whose stack is
+    /// smaller than a `Server` and close to sshd's 56 KiB.
+    #[test]
+    fn start_does_not_put_a_server_on_the_stack() {
+        static S: std::sync::Mutex<Server> = std::sync::Mutex::new(Server::new());
+        assert!(core::mem::size_of::<Server>() > 64 * 1024);
+        let t = std::thread::Builder::new().stack_size(48 * 1024).spawn(|| {
+            let mut host = TestHost { next: 0, allowed: [0; 32] };
+            let mut s = S.lock().unwrap();
+            s.start(&HOST_SECRET, &mut host);
+            s.start(&HOST_SECRET, &mut host);
+            assert!(s.output().starts_with(VERSION));
+        });
+        t.unwrap().join().unwrap();
+    }
+
+    /// Requests that are not failures are counted too: `none` and a query
+    /// for an authorised key, repeated, end the connection.
+    #[test]
+    fn requests_that_are_not_failures_are_bounded() {
+        let mut c = Client::new();
+        assert!(c.kex(&[5; 32], None));
+        c.service();
+        let blob = key_blob(&ed25519::public_key(&USER_SECRET));
+        let mut answered = 0;
+        while c.error.is_none() && answered < 1000 {
+            c.send_packet(&payload(|w| {
+                w.byte(MSG_USERAUTH_REQUEST).string(b"test").string(b"ssh-connection").string(b"publickey");
+                w.boolean(false).string(b"ssh-ed25519").string(&blob);
+            }));
+            c.send_packet(&payload(|w| {
+                w.byte(MSG_USERAUTH_REQUEST).string(b"test").string(b"ssh-connection").string(b"none");
+            }));
+            answered += 1;
+        }
+        assert_eq!(c.error, Some(Error("too many authentication requests")));
+        // Two requests a round: the one past the limit is the next round's
+        // first.
+        assert_eq!(answered, MAX_AUTH_REQUESTS as usize / 2 + 1);
+    }
+
+    /// RFC 4253 section 11.4: a message number with no meaning is answered
+    /// with UNIMPLEMENTED, before login too, and the login goes on.
+    #[test]
+    fn an_unknown_message_before_login_is_unimplemented() {
+        let mut c = Client::new();
+        assert!(c.kex(&[5; 32], None));
+        c.service();
+        let seq = c.send_seq;
+        c.send_packet(&[192, 1, 2, 3]);
+        let u = c.expect(MSG_UNIMPLEMENTED);
+        assert_eq!(&u[1..5], &seq.to_be_bytes());
+        assert_eq!(c.error, None);
+        let user_pub = ed25519::public_key(&USER_SECRET);
+        let sid = c.session_id;
+        c.signed_auth(b"test", &user_pub, &USER_SECRET, &sid);
+        c.expect(MSG_USERAUTH_SUCCESS);
+        // A message that has a meaning, out of order, still ends it.
+        let mut c = Client::new();
+        assert!(c.kex(&[5; 32], None));
+        c.service();
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_DATA).u32(0).string(b"x");
+        }));
+        assert_eq!(c.error, Some(Error("a message out of order before login")));
+    }
+
+    /// Once our CLOSE is sent, the command is over: input still on its way
+    /// is dropped, not handed to the caller.
+    #[test]
+    fn no_input_after_the_command_has_ended() {
+        let mut c = Client::logged_in();
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_OPEN).string(b"session").u32(0).u32(1 << 20).u32(32768);
+        }));
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"exec").boolean(false).string(b"x");
+        }));
+        assert!(c.server.finish(0));
+        c.events.clear();
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_DATA).u32(0).string(b"late");
+        }));
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_EOF).u32(0);
+        }));
+        assert!(c.events.is_empty(), "{:?}", c.events);
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_CLOSE).u32(0);
+        }));
+        assert_eq!(c.events, ["Closed"]);
+        assert_eq!(c.error, None);
+    }
+
 
     /// The window is opened again once half of it is taken, and a packet
     /// of more data than we said we take is refused.

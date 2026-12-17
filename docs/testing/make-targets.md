@@ -149,7 +149,10 @@ why it isn't just on `PATH`. `make test` needs OpenSSL 3 or later
 (`brew install openssl@3`) first on `PATH`, or named by `OPENSSL=`, for
 `gen-chachapoly-vectors.py --check`: macOS's own `/usr/bin/openssl` is
 LibreSSL, which has no `mac` command, and the script refuses it with a line
-saying so.
+saying so. It also needs OpenSSH's `ssh` and `ssh-keygen` (macOS's own,
+10.5p1 when the rig was written) and loopback TCP, for
+`scripts/test-sshproto.py`, which refuses with a line saying so when
+either program is missing.
 
 The kernel and the userland programs have no unit test suite: they are
 pre-alpha code that mostly proves it boots, and most of it can only run on

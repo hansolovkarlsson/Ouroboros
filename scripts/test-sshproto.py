@@ -38,6 +38,7 @@ Run it whenever anything in sshproto, or chachapoly's SshCipher, changes.
 """
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -270,6 +271,9 @@ class Rig:
 
 
 def main():
+    missing = [p for p in ("ssh", "ssh-keygen") if shutil.which(p) is None]
+    if missing:
+        raise SystemExit(f"FAIL: test-sshproto needs OpenSSH's {' and '.join(missing)} on PATH")
     with tempfile.TemporaryDirectory(prefix="test-sshproto.") as tmp:
         rig = Rig(tmp)
         try:

@@ -92,6 +92,14 @@ impl SshCipher {
         Some(self.mac(seq, packet))
     }
 
+    /// Overwrites both keys with zeros. [`Drop`] calls it, so a cipher a
+    /// rekey replaces, or a connection's end drops, leaves no key behind
+    /// where Rust can reach it.
+    pub fn wipe(&mut self) {
+        crate::wipe(&mut self.main);
+        crate::wipe(&mut self.header);
+    }
+
     /// Checks the tag over the whole received `packet` (length included),
     /// and only if it is right decrypts it in place. `false`, with `packet`
     /// untouched, when the tag is wrong or the packet is shorter than the
@@ -103,6 +111,12 @@ impl SshCipher {
         let (len, rest) = packet.split_at_mut(4);
         xor(&self.header, tail(seq, 0), Counter::Bits64, len).is_some()
             && xor(&self.main, tail(seq, 1), Counter::Bits64, rest).is_some()
+    }
+}
+
+impl Drop for SshCipher {
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 
@@ -127,6 +141,16 @@ mod tests {
             assert!(c.open(*seq, &mut buf[..n], &arr(tag)), "{name} open");
             assert_eq!(&buf[..n], &plain[..n], "{name} round trip");
         }
+    }
+
+    /// The review of #538: a cipher's keys are wiped when it is dropped,
+    /// as they are when a rekey replaces it.
+    #[test]
+    fn wipe_clears_both_keys() {
+        let mut c = SshCipher::new(&[0xa5; 64]);
+        c.wipe();
+        assert_eq!(c.main, [0; 32]);
+        assert_eq!(c.header, [0; 32]);
     }
 
     /// The tag covers the length, the body and itself; the sequence number

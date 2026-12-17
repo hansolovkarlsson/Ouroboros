@@ -459,6 +459,27 @@ Two choices, each written down in the crate:
 - **One session channel a connection.** A second one is refused with
   `RESOURCE_SHORTAGE`.
 
+**The review of #538** found one defect that matters for step 4, and six
+smaller ones; each fix has a unit test that failed first.
+- **The defect:** `start` reset the engine by assigning a fresh
+  `Server::new()`, which built the whole 85 KB `Server` on the stack. A
+  userland stack is 56 KB, so `sshd` would have overflowed on its first
+  connection. `start` now resets each field in place. Its test starts an
+  engine kept in a static, on a thread with a 48 KB stack; that test
+  overflowed against the old code.
+- **The six smaller ones:**
+  - requests that are not failures (`none`, a query for an authorised
+    key) are now bounded too, at 32;
+  - a message number with no meaning, before login, is answered with
+    UNIMPLEMENTED instead of ending the connection (RFC 4253 section
+    11.4);
+  - an `SshCipher` wipes its keys when it is dropped, so a rekey leaves
+    no old key behind;
+  - input that arrives after our CLOSE is dropped;
+  - `MAX_PACKET`'s comment no longer overstates what it bounds;
+  - `make test`'s prerequisites now name OpenSSH, and the rig refuses
+    with a line saying so when it is missing.
+
 **4. `sshd` on QEMU, a command (D6(a)).**
 - `sshd` listens on port 22 through `/net/tcp`, and serves one session
   at a time.
