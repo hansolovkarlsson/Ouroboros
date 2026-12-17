@@ -23,6 +23,15 @@ fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
 
 /// One 64-byte block of keystream for `key` and the state's words 12 to 15.
 pub(crate) fn block(key: &[u8; 32], tail: [u32; 4]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    block_into(key, tail, &mut out);
+    out
+}
+
+/// [`block`] into the caller's buffer, the working state (which holds the
+/// key) overwritten before it returns: for a caller that must leave no copy
+/// of a key behind (the kernel's generator), with [`crate::wipe`] for its own.
+pub(crate) fn block_into(key: &[u8; 32], tail: [u32; 4], out: &mut [u8; 64]) {
     let mut init = [0u32; 16];
     init[..4].copy_from_slice(&SIGMA);
     for i in 0..8 {
@@ -40,11 +49,11 @@ pub(crate) fn block(key: &[u8; 32], tail: [u32; 4]) -> [u8; 64] {
         quarter(&mut s, 2, 7, 8, 13);
         quarter(&mut s, 3, 4, 9, 14);
     }
-    let mut out = [0u8; 64];
     for i in 0..16 {
         out[4 * i..4 * i + 4].copy_from_slice(&s[i].wrapping_add(init[i]).to_le_bytes());
     }
-    out
+    crate::wipe_words(&mut init);
+    crate::wipe_words(&mut s);
 }
 
 /// How wide the block counter is: RFC 8439's 32 bits (word 12 alone), or
@@ -101,6 +110,12 @@ pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64
     block(key, ietf_tail(counter, nonce))
 }
 
+/// [`chacha20_block`] into `out`, its working state overwritten before it
+/// returns, so the key is left nowhere but in the caller's hands.
+pub fn chacha20_block_into(key: &[u8; 32], counter: u32, nonce: &[u8; 12], out: &mut [u8; 64]) {
+    block_into(key, ietf_tail(counter, nonce), out)
+}
+
 /// RFC 8439's ChaCha20 (section 2.4): `data` XORed in place with the
 /// keystream from block `counter`. `None`, with `data` untouched, when the
 /// 32-bit counter would wrap first (more than 256 GiB from counter 0).
@@ -131,6 +146,9 @@ mod tests {
         for (name, key, counter, nonce, want) in BLOCK {
             let got = chacha20_block(&arr(key), *counter, &arr(nonce));
             assert_eq!(&got[..], &bytes(want)[..], "{name}");
+            let mut into = [0x55u8; 64];
+            chacha20_block_into(&arr(key), *counter, &arr(nonce), &mut into);
+            assert_eq!(&into[..], &bytes(want)[..], "{name} into");
         }
     }
 

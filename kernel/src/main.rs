@@ -1839,6 +1839,7 @@ fn init_entropy(declared: &virtio_mmio::Transports) {
     } else {
         console::println!("Ouroboros kernel: virtio-rng gave {got} of 32 bytes - not used");
     }
+    chachapoly::wipe(&mut bytes);
 }
 
 /// Parks the boot core for good before the exit, the firmware's line left

@@ -439,10 +439,12 @@ pub fn groups_of(task: u64, out: &mut [u32]) -> usize {
 /// Fill `buf` with random bytes (`RANDOM`, the kernel's generator), returning
 /// how many bytes were written: `0` when this boot's generator is not seeded,
 /// which is an ordinary case rather than an error (no firmware RNG and no
-/// virtio-rng: Parallels, and QEMU without `-device virtio-rng-device`). `buf` is bounded by `MAX_USER_LEN` (512) like every user pointer.
+/// virtio-rng: Parallels, and QEMU without `-device virtio-rng-device`).
+/// `buf` is bounded by `MAX_USER_LEN` (512) like every user pointer, so a
+/// longer one is a short read.
 ///
-/// The device may legitimately return fewer bytes than asked for, so a caller
-/// needing exactly N must check the count. See [`random_bytes8`].
+/// A caller needing exactly N checks the count, so that its meaning never
+/// rests on the generator filling every request. See [`random_bytes8`].
 pub fn random(buf: &mut [u8]) -> usize {
     if buf.is_empty() {
         return 0;

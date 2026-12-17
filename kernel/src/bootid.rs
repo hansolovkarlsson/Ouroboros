@@ -125,7 +125,7 @@ pub(crate) fn establish() {
     };
 
     let mut entropy = [0u8; ENTROPY_MAX];
-    let entropy_len = boot_entropy(&mut entropy);
+    let entropy_len = boot_entropy(&mut entropy, "boot identity");
 
     match counter {
         Some(c) => log::info!(
@@ -228,6 +228,14 @@ fn write_file(v: u64) {
     }
 }
 
+/// The firmware's RNG, asked for `out.len()` bytes: [`establish`]'s boot
+/// entropy, and the kernel generator's own seed (`random.rs`), a separate
+/// draw. `what` names the caller in a failure's log line. Before
+/// `exit_boot_services`.
+pub(crate) fn firmware_entropy(out: &mut [u8; ENTROPY_MAX], what: &str) -> usize {
+    boot_entropy(out, what)
+}
+
 /// Up to [`ENTROPY_MAX`] bytes from `EFI_RNG_PROTOCOL`, or 0 where the firmware
 /// offers none (on Parallels and the Pi, to be measured). Opened with
 /// `GetProtocol`, not exclusively: an exclusive open fails, or disconnects the
@@ -235,14 +243,7 @@ fn write_file(v: u64) {
 /// report "no entropy" on a platform that has it (review of #163). A protocol
 /// that is present but fails is logged apart from one that is absent, since
 /// which of the two a platform is is what step 3 measures.
-/// The firmware's RNG, asked for `out.len()` bytes: [`establish`]'s boot
-/// entropy, and the kernel generator's own seed (`random.rs`), a separate
-/// draw. Before `exit_boot_services`.
-pub(crate) fn firmware_entropy(out: &mut [u8; ENTROPY_MAX]) -> usize {
-    boot_entropy(out)
-}
-
-fn boot_entropy(out: &mut [u8; ENTROPY_MAX]) -> usize {
+fn boot_entropy(out: &mut [u8; ENTROPY_MAX], what: &str) -> usize {
     let Ok(handle) = boot::get_handle_for_protocol::<Rng>() else {
         return 0;
     };
@@ -254,7 +255,7 @@ fn boot_entropy(out: &mut [u8; ENTROPY_MAX]) -> usize {
     let mut rng = match opened {
         Ok(rng) => rng,
         Err(e) => {
-            log::warn!("Ouroboros kernel: boot identity: EFI_RNG_PROTOCOL present but would not open: {:?}", e.status());
+            log::warn!("Ouroboros kernel: {what}: EFI_RNG_PROTOCOL present but would not open: {:?}", e.status());
             return 0;
         }
     };
@@ -262,7 +263,7 @@ fn boot_entropy(out: &mut [u8; ENTROPY_MAX]) -> usize {
         Ok(()) => ENTROPY_MAX,
         Err(e) => {
             *out = [0; ENTROPY_MAX];
-            log::warn!("Ouroboros kernel: boot identity: EFI_RNG_PROTOCOL present but failed: {:?}", e.status());
+            log::warn!("Ouroboros kernel: {what}: EFI_RNG_PROTOCOL present but failed: {:?}", e.status());
             0
         }
     }

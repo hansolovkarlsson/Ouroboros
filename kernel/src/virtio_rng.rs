@@ -311,6 +311,13 @@ impl Device {
         unsafe {
             core::ptr::copy_nonoverlapping(buf as *const u8, out.as_mut_ptr(), n);
         }
+        // The bytes are the caller's now, a seed among them: none stays in
+        // this static for the rest of the boot (random.rs's key erasure).
+        for i in 0..want {
+            // SAFETY: `buf` is this driver's static, `i < want <= BUF_LEN`,
+            // and the device has finished with it.
+            unsafe { core::ptr::write_volatile((buf as *mut u8).add(i), 0) };
+        }
         n
     }
 }

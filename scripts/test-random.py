@@ -23,6 +23,18 @@ fixed at a constant makes the across-boot check fail; `fill` answering
 when unseeded makes boot 3's fail; the key not moved on makes the
 within-boot check fail.
 
+What it cannot see, recorded so it is not taken for checked:
+- That the generator is keyed from its own firmware draw and not from the
+  boot entropy `netd` reads (`BOOT_ID_ENTROPY`). A generator keyed from
+  `bootid`'s bytes would pass every check here, since the probe cannot read
+  what `netd` reads. The guard is `random::draw_firmware_seed`'s call of
+  `bootid::firmware_entropy`, and its module doc; a review that sees the
+  generator take `bootid::get().entropy` should refuse it.
+- The firmware-only seed, the Pi's case: QEMU's firmware RNG exists only
+  with the virtio-rng, so every QEMU boot is both sources or neither. The
+  Pi's boot line (`random: seeded from the firmware's RNG`) is its check.
+- That key material is wiped: no observer here reads the kernel's memory.
+
 Run it whenever random.rs, the RANDOM syscall, bootid.rs's entropy or the
 virtio-rng changes.
 """

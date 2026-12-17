@@ -26,6 +26,11 @@
 //! caller gets the bytes after them. The old key is overwritten before the
 //! call returns, so a later read of the kernel's memory does not reveal what
 //! was handed out before it (Bernstein's "fast-key-erasure RNG", 2017).
+//! "Overwritten" covers every copy Rust code can reach: the generator's own
+//! buffers by `chachapoly::wipe`, ChaCha20's working state inside
+//! `chachapoly::chacha20_block_into`, and the seed's buffers here, in
+//! `main.rs`'s `init_entropy` and in `virtio_rng`'s DMA buffer. A copy the
+//! compiler keeps in a register or spill slot is beyond any of them.
 //! A call is at most one user pointer's worth (`MAX_USER_LEN`, 512 bytes),
 //! nine blocks, so the counter never comes near wrapping.
 //!
@@ -55,13 +60,14 @@ static GEN: SyncCell<Generator> =
 /// `exit_boot_services`, and before [`mix_device`] and [`start`].
 pub(crate) fn draw_firmware_seed() {
     let mut seed = [0u8; SEED_LEN];
-    let whole = crate::bootid::firmware_entropy(&mut seed) == SEED_LEN;
+    let whole = crate::bootid::firmware_entropy(&mut seed, "random") == SEED_LEN;
     // SAFETY: single-core, before the exit: no task exists to read it.
     let g = unsafe { &mut *GEN.get() };
     if whole {
         xor_into(&mut g.key, &seed);
         g.firmware = true;
     }
+    chachapoly::wipe(&mut seed);
     log::info!(
         "Ouroboros kernel: random: the firmware's RNG {}",
         if whole { "gave the generator 32 bytes" } else { "gave the generator nothing" }
@@ -115,27 +121,27 @@ pub(crate) fn fill(out: &mut [u8]) -> Option<usize> {
         return None;
     }
     const NONCE: [u8; 12] = [0; 12];
-    let mut block = chachapoly::chacha20_block(&g.key, 0, &NONCE);
+    let mut block = [0u8; 64];
+    chachapoly::chacha20_block_into(&g.key, 0, &NONCE, &mut block);
     let mut next = [0u8; SEED_LEN];
     next.copy_from_slice(&block[..SEED_LEN]);
     // The rest of block 0, then whole blocks from 1.
     let mut written = 0;
-    let mut from = &block[SEED_LEN..];
+    let mut start = SEED_LEN;
     let mut counter = 1u32;
     while written < out.len() {
-        let take = from.len().min(out.len() - written);
-        out[written..written + take].copy_from_slice(&from[..take]);
+        let take = (64 - start).min(out.len() - written);
+        out[written..written + take].copy_from_slice(&block[start..start + take]);
         written += take;
         if written < out.len() {
-            block = chachapoly::chacha20_block(&g.key, counter, &NONCE);
+            chachapoly::chacha20_block_into(&g.key, counter, &NONCE, &mut block);
             counter += 1;
-            from = &block[..];
+            start = 0;
         }
     }
     g.key = next;
     // What this call held of the keystream, gone with the old key.
-    block = [0; 64];
-    next = [0; SEED_LEN];
-    core::hint::black_box((&block, &next));
+    chachapoly::wipe(&mut block);
+    chachapoly::wipe(&mut next);
     Some(written)
 }

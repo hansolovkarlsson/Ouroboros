@@ -25,10 +25,13 @@
 //!   rotations and XORs; Poly1305's final reduction picks by a mask; a tag
 //!   is compared byte for byte to the end ([`tags_equal`]).
 //!
-//! Keys are not wiped from memory when a value is dropped: there is no
-//! guarantee to give without the `zeroize` crate's volatile writes, and the
-//! callers (a session's keys, the generator's state) live as long as they
-//! are used. Recorded here so it is a decision and not an oversight.
+//! Keys are not wiped from memory when a value is dropped: a session's keys
+//! live as long as the session. The one caller that must leave no copy of a
+//! key behind, the kernel's generator (fast key erasure), has
+//! [`chacha20_block_into`], whose working state is overwritten before it
+//! returns, and [`wipe`] for its own buffers. Both use volatile writes, which
+//! the compiler may not drop; a copy it made in a register or a spill slot is
+//! beyond what any Rust code can reach, so this is the best effort there is.
 
 #![no_std]
 
@@ -38,9 +41,28 @@ mod ssh;
 
 pub mod aead;
 
-pub use chacha20::{chacha20_block, chacha20_xor};
+pub use chacha20::{chacha20_block, chacha20_block_into, chacha20_xor};
 pub use poly1305::{poly1305, tags_equal, Poly1305};
 pub use ssh::SshCipher;
+
+/// Overwrites `bytes` with zeros by volatile writes, which the compiler may
+/// not remove as dead stores: for a key or keystream that must not outlive
+/// its use.
+pub fn wipe(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        // SAFETY: a write through a valid `&mut u8`.
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn wipe_words(words: &mut [u32; 16]) {
+    for w in words.iter_mut() {
+        // SAFETY: a write through a valid `&mut u32`.
+        unsafe { core::ptr::write_volatile(w, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
 
 #[cfg(test)]
 mod vectors;
