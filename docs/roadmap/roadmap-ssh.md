@@ -11,7 +11,8 @@ the same day. Its finding, that a spawn's memory has no floor, was fixed
 the same day, by Hans's choice to fix it first ("fixing it now is
 probably the best approach"). Step 1, the `chachapoly` crate, was built
 the same day (#535), and step 2, the kernel's generator, after it. Step 3,
-the protocol engine, was built on 2026-12-17. Step 4 is next.**
+the protocol engine, was built on 2026-12-17, and step 4, `sshd` on QEMU,
+the same day. Step 5 is next.**
 
 ## Decisions for Hans
 
@@ -495,6 +496,69 @@ smaller ones; each fix has a unit test that failed first.
   - a wrong key, and the wrong host key;
   - a 64 KiB output, compared byte for byte, which checks the window and
     the slot's flow control.
+
+*Done 2026-12-17.* Two programs and a module:
+- **`sshd`** (`programs/servers/sshd`, `/bin/sshd` until step 5) serves
+  the engine on a `/net/tcp` listener, one connection at a time, one
+  command each. It refuses to start without root, without `RANDOM`, or
+  with a host key that is not root's alone. The command is spawned as the
+  user, with `/etc/group`'s groups, in the home directory; its output
+  comes back as messages, matched to it by its task identity, and its
+  status from `TASK_EXIT_CODE`. A connection not logged in after 60 s is
+  closed, and a client that goes kills its command.
+- **`sshkeygen`** (`programs/admin`) makes the host key, mode 600 before
+  the key lands, and prints its public line for `known_hosts`.
+- **`sshproto::hostkey`** is the key file's format, the one copy both
+  programs use.
+
+**The rig was written first.** Before `sshd` existed it failed every
+check but "no fault lines", at `unknown command: sshkeygen`. It departs
+from the plan above in three ways:
+- **It boots the ext2 image, not `esp.img`.** D5's rule cannot hold on
+  FAT32: `stat` there gives no owner or mode, and any user may write any
+  file. So `sshd` honours no `authorized_keys` there, and `sshkeygen`
+  writes no key where `/etc` has no modes.
+- **It forwards a free port on 127.0.0.1, not 2222**, so a port in use
+  does not fail the run.
+- **It checks more:** `id` (the command runs as the user), a second
+  connection after the others, root (who has no keys) refused, and an
+  `authorized_keys` made writable by others refused, with `sshd`'s line
+  saying why.
+
+**The large output took three tries to reach the path it is for.** Six
+mutations of `sshd` were run, and the first five runs of the one that
+drops a message the engine has turned away went unnoticed:
+- With `cat /bin/useradd` (72 KB), and then also `cat /bin/sshd`
+  (108 KB) rekeyed every 16 KiB, `sshd` never once held a message the
+  engine refused: counted, 160 offers for 108 KB and none short. On QEMU
+  the connection is faster than `cat`.
+- A relay that stopped reading for 2 s, on a socket with a 4 KiB receive
+  buffer, did not change that: the Mac's loopback sockets and QEMU's
+  user networking took the whole file.
+- `outprobe <n>`, a new probe, writes byte i = i % 251 as fast as
+  `write_out` takes it. 256 KiB of it with the client rekeying every
+  64 KiB fills the engine, and the mutation fails the byte-for-byte check.
+
+The six, each caught by the check meant for it:
+- StrictModes's write check off: the writable `authorized_keys` let in;
+- every key accepted: the stranger's key let in;
+- no `SET_ID` before the spawn: `id` says root;
+- a held message dropped: the flood's bytes differ;
+- every status sent as 0: the unknown command exits 0;
+- `sshd` ending after one connection: every check after the first fails.
+
+**`Server::new()` is now all zeros.** Its `dead: true` put the 85 KB
+engine in `sshd`'s `.data`, and the image was 193 KB. The flag is now
+`live`, false in `new()`, so the engine is `.bss` and the image 108 KB.
+
+**What it leaves, as D6(a) said:**
+- output a program writes with `con_write` (mostly error lines) goes to
+  the board's console;
+- no input, and no environment: `HOME` and `USER` are not staged;
+- one connection at a time. A client that vanishes is noticed only when
+  there is something to send it (netd gives up after its retries), so a
+  command that runs on silently holds the session until it ends. That is
+  step 6's keepalive.
 
 **5. A supervised server (D2).**
 - Slot 6, `SSHD.BIN` on the ESP, `check-supervised-images` covering it,

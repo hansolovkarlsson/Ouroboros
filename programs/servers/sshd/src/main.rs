@@ -37,9 +37,12 @@
 //! only by a connection stalled that long.
 //!
 //! **Timeouts.** A connection that has not logged in after 60 s is closed
-//! (the engine leaves that to its caller). Keepalive for one that stops
-//! answering is step 6 (D8); until then netd's own idle reap (12 s with no
-//! traffic either way) ends it.
+//! (the engine leaves that to its caller). A client that vanishes is
+//! noticed when there is something to send it: netd gives up on a segment
+//! after its retries (about 2 s) and the connection reads `Reset`. netd's
+//! idle reap never closes it, since every read of `data` here counts as
+//! activity. So a command that runs on and sends nothing holds the one
+//! session until it ends, however long; keepalive is step 6 (D8).
 
 #![no_std]
 #![no_main]

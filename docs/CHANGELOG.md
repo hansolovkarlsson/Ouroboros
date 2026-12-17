@@ -11,6 +11,21 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**A command over SSH, on QEMU (2026-12-17, SSH's step 4).** Two new
+programs. `sshkeygen` makes the machine's host key,
+`/etc/ssh/host_ed25519`, from `RANDOM`, root's alone, and prints its
+public line for `known_hosts`. It refuses where `RANDOM` cannot answer or
+`/etc` has no modes. `sshd`, run by root with `/net` mounted, serves SSH
+on port 22, one connection at a time: a user logs in with a key from
+`~/.ssh/authorized_keys` and runs one command, whose output and exit
+status come back. The file and the directories above it must be the
+user's or root's and writable by no one else, so no key is honoured on
+FAT32. `make test-ssh` boots the ext2 image and runs the Mac's `ssh`
+against it: commands run as the user, 72 KB and 256 KiB byte for byte,
+and four logins refused. Not yet: an interactive shell, a program's
+console output at the client, more than one connection, and `sshd` as a
+supervised server.
+
 **SSH's protocol, on the Mac first (2026-12-17, SSH's step 3).** A new
 pure crate, `sshproto`, with no heap and no I/O: the server side of SSH.
 It speaks one of each: `curve25519-sha256` key exchange with strict key
