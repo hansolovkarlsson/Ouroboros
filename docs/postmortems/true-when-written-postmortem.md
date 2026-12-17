@@ -1,7 +1,7 @@
 # True when written
 
 *A process retrospective, the twenty-ninth, covering 2026-09-03 and extended
-through 2026-11-16. Five PRs, no new subsystem, and four defects that were all
+through 2026-12-16. Five PRs, no new subsystem, and four defects that were all
 the same defect: a statement that was correct on the day someone typed it, and
 stopped being correct without anyone touching the file it lived in. The later
 sections, each dated, add the variants found since: claims false on arrival, a
@@ -19,7 +19,9 @@ board's newest log had overtaken, and a prediction from a store the board
 never had, and a roadmap item asking for what was already built, and four
 sentences about a device no emulator has, each written from memory or from
 an argument and none from the file it was about, and a comment on a wait
-that said it looked first, which it never had.*
+that said it looked first, which it never had, and a false comment I
+built a line of code on, and a module doc promising an erasure its code
+did not do.*
 
 The previous day's retrospective
 ([`blind-instruments-postmortem.md`](blind-instruments-postmortem.md)) had the
@@ -1484,6 +1486,54 @@ thing it guarded was a delay, and a delay is the one defect a green suite
 reports as correct. Where a comment claims a wait or a blocking path
 checks its condition first, read the call below it, and time the case
 the comment says is free.**
+
+## Built on a comment, and a promise written ahead of its code (2026-12-16)
+
+Three of the day's four pull requests had a review that found a sentence
+of this kind, and in two of them the sentence was the reason for code.
+
+*A line of code built on a comment.* The fix for a spawn's memory with no
+floor (#534) gave a region back when `install_task` replaced a wedged
+server, because `supervisor.rs` said "a wedged server is replaced without
+`end_task`". Both wedge branches in `on_tick` call `end_task` before the
+restart, so the region was always back already and the new free never
+ran. The review found it by reading `on_tick`, which the diff did not
+touch. The free is gone and the comment says what the code does. This is
+the 2026-09 shape, "an authority that was already wrong", with the cost
+moved: the false sentence did not hide a defect, it produced dead code
+that a later reader would have had to reason about.
+
+*A promise in a module doc that the code did not keep.* The kernel's
+random generator (#536) is there for fast key erasure, and its doc said a
+later read of kernel memory "does not reveal what was handed out before".
+The code overwrote its own key and nothing else. ChaCha20's working state,
+holding the key, stayed in a dead stack frame after every call. The
+virtio-rng's DMA buffer kept 32 seed bytes for the whole boot, and on a
+boot where the firmware's draw fails those bytes are the whole starting
+key. The seed's locals were never cleared. The review found it by reading
+the crate the generator calls. The fix makes the sentence true rather
+than rewording it: volatile wipes in the crate, the generator, the seed
+paths and the DMA buffer. The doc now says what no Rust code can reach (a
+copy in a register or a spill slot). A promise about memory is a check on
+a behaviour no test observes: `make test-random` reads answers, never the
+kernel's memory, and its docstring now says so.
+
+*A comment naming the wrong limb.* `chachapoly`'s Poly1305 said every
+limb is under 2^26 after the partial carry "but the first", when it is the
+second. Nothing was wrong in the code, but this is the sentence a later
+edit of the reduction would reason from (#535's review).
+
+And one in a plan, caught before any code: D3 of `roadmap-ssh.md` said the
+generator would be "seeded from the boot entropy" and that "the seed never
+leaves the kernel", and `netd` already reads the boot entropy. The two
+could not both hold. Reading `BOOT_ID`'s handler while writing the
+generator found it, and the kernel now asks the firmware's RNG for a draw
+of its own.
+
+**A sentence that is the reason for a line of code is checked before the
+line is written: read the code it describes, not the comment. And a
+module doc that promises a property of memory is written after the code
+that keeps it, with the list of the copies it covers.**
 
 ## What actually worked
 
