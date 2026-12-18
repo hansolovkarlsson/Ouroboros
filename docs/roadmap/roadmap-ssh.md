@@ -661,7 +661,13 @@ same way; a `SPAWN` that answered with the identity would close both.
   instead of leaking a slot a second, a refused `NS_SET` parks with a
   line naming it, `sshkeygen` prefixes `sshd`'s answer (the check matched
   `sshd`'s own console line and could not fail), and the stale rig
-  descriptions were brought up to date.
+  descriptions were brought up to date. Controls, each the old code put
+  back: a call from the command taken as output hung `sshkeygen -f` over
+  SSH with its 40-byte request in the client's output; no mail before a
+  command made the reload during a login wait 55.8 s; uncapped drains
+  under three flooders on four cores had `sshd` restarted three times in
+  10 s and given up. One flooder on two cores had restarted nothing, so
+  the flood check's first form could not fail.
 - **Rigs that named slots.** Four assumed 6 was the first spawnable slot
   (`test-keyboard-chain`, `test-held-keys`, `test-async-rmount`,
   `test-cred-client`) and now name 7.
