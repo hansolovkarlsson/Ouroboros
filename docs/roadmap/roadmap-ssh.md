@@ -739,6 +739,17 @@ Each control failed as it should:
   that; the shell, which takes its pipelines' output the same way, has
   the same exposure. A fix is the kernel's: room in a mailbox kept per
   sender, or output on a channel of its own.
+- **netd lets a second listener take a port** (found 2026-12-18 by the
+  control of the second review's rig, not yet put to Hans). `announce`
+  sets the slot's port with no check that another slot listens on it,
+  and an inbound SYN goes to the first listening slot found. So a local
+  program can announce 22 beside `sshd` and, from a lower slot, take its
+  connections: a client's ssh then fails host key verification, but
+  the program sees the connection. `sshd`'s "port 22 refused (held for
+  an sshd that died?)" line is never reached for that reason. A fix is
+  netd's: refuse an announce of a port a slot already listens on; and a
+  port below 1024 only to root, as Unix has it, is worth deciding with
+  it.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's
