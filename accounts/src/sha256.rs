@@ -35,19 +35,28 @@ const BLOCK: usize = 64;
 /// The SHA-256 digest size (bytes).
 pub const DIGEST: usize = 32;
 
-struct Sha256 {
+/// SHA-256 over input given in parts: for SSH's exchange hash and key
+/// derivation (`sshproto`), whose inputs are several fields long.
+#[derive(Clone)]
+pub struct Sha256 {
     h: [u32; 8],
     block: [u8; BLOCK],
     fill: usize,
     len: u64,
 }
 
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Sha256 {
-    fn new() -> Self {
+    pub const fn new() -> Self {
         Sha256 { h: H0, block: [0u8; BLOCK], fill: 0, len: 0 }
     }
 
-    fn update(&mut self, data: &[u8]) {
+    pub fn update(&mut self, data: &[u8]) {
         self.len = self.len.wrapping_add(data.len() as u64);
         let mut i = 0;
         while i < data.len() {
@@ -63,7 +72,7 @@ impl Sha256 {
         }
     }
 
-    fn finalize(mut self) -> [u8; DIGEST] {
+    pub fn finalize(mut self) -> [u8; DIGEST] {
         let bitlen = self.len.wrapping_mul(8);
         self.update(&[0x80u8]);
         while self.fill != BLOCK - 8 {

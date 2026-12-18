@@ -1,0 +1,21 @@
+[package]
+name = "sshproto"
+version = "0.1.0"
+edition = "2021"
+
+# Pure, no_std, no I/O, no syscalls, no heap: SSH's server side as a protocol
+# engine (step 3 of docs/roadmap/roadmap-ssh.md). Bytes from the client go
+# in; bytes to send and events (a command to run, its input, its end) come
+# out. The caller owns the socket, the randomness and the key files, so the
+# same engine runs in the host harness (examples/harness.rs) and in sshd.
+#
+# Host-testable: cargo test -p sshproto --target aarch64-apple-darwin, or
+# `make test`. Its check against a client that is not ours is
+# `make test-sshproto`: the Mac's own ssh against examples/harness.rs.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+accounts = { path = "../accounts" }
+chachapoly = { path = "../chachapoly" }
+ed25519 = { path = "../ed25519" }

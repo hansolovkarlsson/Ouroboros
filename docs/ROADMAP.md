@@ -927,6 +927,9 @@ not yet checked on this tree are marked (predicted).
       firmware RNG draw of its own (`make test-random`). The Pi's firmware
       has an RNG, so `RANDOM` (and `clusterkey new`) should now answer on the
       Pi; that is to be seen on the board.
+      **Step 3 done 2026-12-17:** `sshproto`, the protocol engine, on the
+      host, with the Mac's `ssh` run against it (`make test-sshproto`, in
+      `make test`). Step 4, `sshd` on QEMU, is next.
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now

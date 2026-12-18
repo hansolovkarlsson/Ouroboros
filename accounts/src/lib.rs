@@ -35,7 +35,7 @@
 
 pub mod sha256;
 
-pub use sha256::{digest_eq, sha256_two, DIGEST};
+pub use sha256::{digest_eq, sha256_two, Sha256, DIGEST};
 
 /// Maximum salt length we store/parse (bytes). We generate 8-byte salts; the
 /// parser accepts up to this so a hand-written or future longer salt still reads.

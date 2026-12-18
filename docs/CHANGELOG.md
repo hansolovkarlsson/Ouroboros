@@ -11,6 +11,21 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**SSH's protocol, on the Mac first (2026-12-17, SSH's step 3).** A new
+pure crate, `sshproto`, with no heap and no I/O: the server side of SSH.
+It speaks one of each: `curve25519-sha256` key exchange with strict key
+exchange (the Terrapin fix), an `ssh-ed25519` host key,
+chacha20-poly1305@openssh.com, login by Ed25519 key only, and one
+session running one command, with its output, input, exit status and
+the window both ways. A host harness serves it on `127.0.0.1`, and
+`make test-sshproto` (also run by `make test`) runs the Mac's own `ssh`
+against it: a command, its exit status, 4 MiB out with the client
+rekeying mid-stream, and 1 MiB in. It also checks that a changed host
+key, a key not authorised, a byte flipped in transit and a packet
+slipped into the key exchange are each refused. That run is also the
+first check of `chachapoly`'s SSH cipher against a client that is not
+ours. Nothing on the board runs it yet: `sshd` is step 4.
+
 **Random numbers from the kernel, on the Pi too (2026-12-16, SSH's step
 2).** The `RANDOM` syscall used to answer only on QEMU with a virtio-rng.
 It now answers from a ChaCha20 generator in the kernel, seeded at boot from
