@@ -1,0 +1,42 @@
+NAME
+    sshd - the SSH server
+
+SYNOPSIS
+    exec /bin/sshd
+
+DESCRIPTION
+    Serves SSH on port 22, one connection at a time. A connection logs in
+    by key and runs one command as that user; its output and exit status
+    go back to the client. From the Mac:
+
+        ssh -l user board ls /
+
+    Run it as root, with /net mounted (mount -n /net) and a host key made
+    by sshkeygen. It needs a random generator for every key exchange.
+
+    A user may log in with a key listed in their ~/.ssh/authorized_keys,
+    in OpenSSH's format, so a line from the Mac's ~/.ssh/id_ed25519.pub
+    works as it is. Only ssh-ed25519 keys, and no passwords. The file, the
+    .ssh directory and the home directory must each belong to the user or
+    to root and be writable by no one else (chmod 600 the file, 700 the
+    directory); otherwise the keys are not honoured, and sshd says why on
+    the console. On FAT32 or exFAT, where anyone may write any file, no
+    key is honoured.
+
+    The command is split on spaces, its first word looked up in /bin
+    unless it holds a /, and run in the user's home directory. One that
+    cannot be found exits 127, one that cannot be run 126.
+
+LIMITS
+    No interactive shell yet: a command only, with no input.
+    Output a program writes straight to the console (its error lines,
+    mostly) appears on this machine's console, not at the client.
+    One connection at a time; a connection with no command 60 seconds
+    after it opened is closed.
+    Output is buffered (512 KiB) while the client reads slowly. A client
+    that reads nothing for about 2 seconds while more waits has the
+    command ended, with status 255 and a line saying so, rather than
+    output lost.
+
+SEE ALSO
+    sshkeygen

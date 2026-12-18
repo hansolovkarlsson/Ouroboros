@@ -1,0 +1,19 @@
+[package]
+name = "sshd"
+version = "0.1.0"
+edition = "2021"
+
+# The SSH server: sshproto's engine over a /net/tcp listener on port 22, one
+# connection at a time, each running one command as the user who logged in
+# (D6(a)). Step 4 of docs/roadmap/roadmap-ssh.md; a /bin program until step 5
+# makes it a supervised server.
+[dependencies]
+syscall-abi = { path = "../../../syscall-abi" }
+ulib = { path = "../../../ulib" }
+ninep-abi = { path = "../../../ninep-abi" }
+accounts = { path = "../../../accounts" }
+sshproto = { path = "../../../sshproto" }
+
+[[bin]]
+name = "sshd"
+path = "src/main.rs"

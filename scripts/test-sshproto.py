@@ -161,6 +161,21 @@ class Relay:
         self.pipe(c, s)
 
 
+# ---- The client. ----
+
+def ssh_argv(log, known_hosts, key, port, user, command, extra=()):
+    """The Mac's ssh as every SSH rig runs it (this one and test-ssh.py):
+    no config file, no agent, the one key given, a known_hosts of its own
+    and strict checking, -vvv into `log`."""
+    return ["ssh", "-F", "/dev/null", "-vvv", "-E", log,
+            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10",
+            "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+            "-i", key, "-p", str(port), "-l", user,
+            *extra, "127.0.0.1", command]
+
+
 # ---- The checks. ----
 
 class Rig:
@@ -205,13 +220,7 @@ class Rig:
         log = os.path.join(self.tmp, "ssh.log")
         if os.path.exists(log):
             os.remove(log)
-        argv = ["ssh", "-F", "/dev/null", "-vvv", "-E", log,
-                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-                "-o", f"UserKnownHostsFile={kh}", "-o", "GlobalKnownHostsFile=/dev/null",
-                "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10",
-                "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
-                "-i", os.path.join(self.tmp, key), "-p", str(port), "-l", "test",
-                *extra, "127.0.0.1", command]
+        argv = ssh_argv(log, kh, os.path.join(self.tmp, key), port, "test", command, extra)
         start = os.path.getsize(self.log)
         p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)

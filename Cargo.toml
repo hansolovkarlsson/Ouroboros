@@ -21,7 +21,7 @@ members = [
     "programs/textutils/rev", "programs/textutils/uniq", "programs/textutils/sort",
     "programs/netutils/ping", "programs/netutils/resolve", "programs/netutils/fetch",
     "programs/netutils/dial", "programs/netutils/serve",
-    "programs/shellutils/echo", "programs/shellutils/uptime", "programs/shellutils/syscost", "programs/shellutils/coreprobe", "programs/shellutils/stageprobe", "programs/shellutils/randprobe", "programs/shellutils/cursorprobe", "programs/shellutils/dirprobe", "programs/shellutils/mountprobe", "programs/shellutils/logprobe", "programs/shellutils/stackprobe", "programs/shellutils/openprobe", "programs/shellutils/dialprobe", "programs/shellutils/clear",
+    "programs/shellutils/echo", "programs/shellutils/uptime", "programs/shellutils/syscost", "programs/shellutils/coreprobe", "programs/shellutils/stageprobe", "programs/shellutils/randprobe", "programs/shellutils/outprobe", "programs/shellutils/cursorprobe", "programs/shellutils/dirprobe", "programs/shellutils/mountprobe", "programs/shellutils/logprobe", "programs/shellutils/stackprobe", "programs/shellutils/openprobe", "programs/shellutils/dialprobe", "programs/shellutils/clear",
     "programs/shellutils/args", "programs/shellutils/pwd", "programs/shellutils/readkey",
     "programs/shellutils/send", "programs/shellutils/recv", "programs/shellutils/selftest", "programs/shellutils/bootid",
     "programs/shellutils/man", "programs/shellutils/printenv", "programs/shellutils/rdprobe", "programs/shellutils/fpprobe", "programs/shellutils/vtprobe", "programs/shellutils/id",
@@ -29,7 +29,8 @@ members = [
     "programs/shellutils/keyprobe",
     "programs/admin/passwd", "programs/admin/useradd",
     "programs/admin/groupadd", "programs/admin/usermod",
-    "programs/admin/clusterkey",
+    "programs/admin/clusterkey", "programs/admin/sshkeygen",
+    "programs/servers/sshd",
 ]
 # `shell`, `hello`, and `pong` are built explicitly with `--target
 # aarch64-unknown-none` (see the Makefile) - they must never be pulled

@@ -122,6 +122,8 @@ STACKPROBE_ELF := target/$(USER_TARGET)/release/stackprobe
 STACKPROBE_BIN := target/$(USER_TARGET)/release/stackprobe.bin
 RANDPROBE_ELF := target/$(USER_TARGET)/release/randprobe
 RANDPROBE_BIN := target/$(USER_TARGET)/release/randprobe.bin
+OUTPROBE_ELF := target/$(USER_TARGET)/release/outprobe
+OUTPROBE_BIN := target/$(USER_TARGET)/release/outprobe.bin
 OPENPROBE_ELF := target/$(USER_TARGET)/release/openprobe
 OPENPROBE_BIN := target/$(USER_TARGET)/release/openprobe.bin
 DIALPROBE_ELF := target/$(USER_TARGET)/release/dialprobe
@@ -138,6 +140,10 @@ GROUPADD_ELF := target/$(USER_TARGET)/release/groupadd
 GROUPADD_BIN := target/$(USER_TARGET)/release/groupadd.bin
 CLUSTERKEY_ELF := target/$(USER_TARGET)/release/clusterkey
 CLUSTERKEY_BIN := target/$(USER_TARGET)/release/clusterkey.bin
+SSHKEYGEN_ELF  := target/$(USER_TARGET)/release/sshkeygen
+SSHKEYGEN_BIN  := target/$(USER_TARGET)/release/sshkeygen.bin
+SSHD_ELF       := target/$(USER_TARGET)/release/sshd
+SSHD_BIN       := target/$(USER_TARGET)/release/sshd.bin
 USERMOD_ELF  := target/$(USER_TARGET)/release/usermod
 USERMOD_BIN  := target/$(USER_TARGET)/release/usermod.bin
 WRITE_ELF    := target/$(USER_TARGET)/release/write
@@ -510,7 +516,7 @@ ifeq ($(PROFILE),release)
 CARGO_FLAGS += --release
 endif
 
-.PHONY: all build check-site srcid-begin shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin netd-bin accountd-bin args-bin echo-bin uptime-bin syscost-bin clear-bin ls-bin cat-bin mkdir-bin rmdir-bin touch-bin rm-bin cp-bin mv-bin writeat-bin chmod-bin chown-bin tree-bin pwd-bin printenv-bin rdprobe-bin fpprobe-bin coreprobe-bin stageprobe-bin cursorprobe-bin dirprobe-bin mountprobe-bin logprobe-bin stackprobe-bin randprobe-bin openprobe-bin dialprobe-bin vtprobe-bin id-bin passwd-bin useradd-bin groupadd-bin usermod-bin clusterkey-bin chello-bin cdemo-bin cfile-bin cleak-bin cfidhold-bin nsdemo-bin cremote-bin cfidwait-bin cbig-bin cwrite-bin cpico-bin cmem-bin cmalloc-bin crename-bin cfstat-bin cargs-bin cargsh-bin cerrno-bin ccreat-bin cenv-bin cenvh-bin cclock-bin cwinsz-bin ctermios-bin cpoll-bin cpp-bin edit-bin write-bin readkey-bin more-bin send-bin recv-bin selftest-bin bootid-bin edtest-bin keyprobe-bin man-bin ping-bin resolve-bin fetch-bin dial-bin serve-bin wc-bin grep-bin head-bin sort-bin esp run run-virtio-console run-usb-kbd run-usb-multi run-usb-hub run-gicv3 image run-image run-image-9p run-image-9p-client run-image-2vm-a run-image-2vm-b run-image-2vm-ext2-a run-image-2vm-ext2-b image-gpt run-image-gpt image-exfat run-image-exfat image-ext2 run-image-ext2 disk run-disk run-sd images-2vm images-2vm-ext2 parallels-hdd sdcard stick bootstick run-bootstick release test check-relocs check-stack-chains check-xhci-barriers check-supervised-images check-statics check-disk-handle check-doc-pointers check-link-layout check-picolibc test-parallels test-keyboard-chain test-usb-hub image-stall test-early-fault test-netdump run-el2 test-el1-drop test-reentrant-session test-async-rmount test-call-interrupt test-held-keys test-run-callback test-run-orphan test-cred-client test-no-identity test-net-config test-net-flood test-echo-reply test-net-dial test-dial-download test-dial-persist test-heap test-malloc test-fpsimd test-spawn-owner test-spawn-size test-spawn-memory test-random test-sshproto test-proc-cpus test-boot-log test-stack-free test-sd test-boot-partition test-bootstick test-sdcard test-cond-vt test-nav-keys test-cwinsz test-kbd-queue test-kbd-mode test-kbd-cut test-ctermios test-cpoll test-smp measure-syscost test-listing-walk test-spawn-reads test-write-walk test-stale-cursor test-grow-dir test-edit test-cargs test-cerrno test-cenv test-cclock test-cfenv test-include test-cpp test-unmount test-mount-points test-log-copy test-crename test-mv-into test-fat-link test-mount-gate test-probe-ioerr test-blank-disk test-volume-bound test-ext2-blocks test-long-set test-disk-gate fsd-disk-gate-bin netd-restart-rig-bin fsd-restart-rig-bin cond-restart-rig-bin accountd-restart-rig-bin test-server-children test-fsd-restart test-cond-restart test-accountd-restart test-run-silent test-valid-length test-exfat-names test-fat32-names test-fat-extflags test-mv-undo test-dir-scan test-free-chain test-alloc-batch test-batch-refused clean
+.PHONY: all build check-site srcid-begin shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin netd-bin accountd-bin args-bin echo-bin uptime-bin syscost-bin clear-bin ls-bin cat-bin mkdir-bin rmdir-bin touch-bin rm-bin cp-bin mv-bin writeat-bin chmod-bin chown-bin tree-bin pwd-bin printenv-bin rdprobe-bin fpprobe-bin coreprobe-bin stageprobe-bin cursorprobe-bin dirprobe-bin mountprobe-bin logprobe-bin stackprobe-bin randprobe-bin outprobe-bin openprobe-bin dialprobe-bin vtprobe-bin id-bin passwd-bin useradd-bin groupadd-bin usermod-bin clusterkey-bin sshkeygen-bin sshd-bin chello-bin cdemo-bin cfile-bin cleak-bin cfidhold-bin nsdemo-bin cremote-bin cfidwait-bin cbig-bin cwrite-bin cpico-bin cmem-bin cmalloc-bin crename-bin cfstat-bin cargs-bin cargsh-bin cerrno-bin ccreat-bin cenv-bin cenvh-bin cclock-bin cwinsz-bin ctermios-bin cpoll-bin cpp-bin edit-bin write-bin readkey-bin more-bin send-bin recv-bin selftest-bin bootid-bin edtest-bin keyprobe-bin man-bin ping-bin resolve-bin fetch-bin dial-bin serve-bin wc-bin grep-bin head-bin sort-bin esp run run-virtio-console run-usb-kbd run-usb-multi run-usb-hub run-gicv3 image run-image run-image-9p run-image-9p-client run-image-2vm-a run-image-2vm-b run-image-2vm-ext2-a run-image-2vm-ext2-b image-gpt run-image-gpt image-exfat run-image-exfat image-ext2 run-image-ext2 disk run-disk run-sd images-2vm images-2vm-ext2 parallels-hdd sdcard stick bootstick run-bootstick release test check-relocs check-stack-chains check-xhci-barriers check-supervised-images check-statics check-disk-handle check-doc-pointers check-link-layout check-picolibc test-parallels test-keyboard-chain test-usb-hub image-stall test-early-fault test-netdump run-el2 test-el1-drop test-reentrant-session test-async-rmount test-call-interrupt test-held-keys test-run-callback test-run-orphan test-cred-client test-no-identity test-net-config test-net-flood test-echo-reply test-net-dial test-dial-download test-dial-persist test-heap test-malloc test-fpsimd test-spawn-owner test-spawn-size test-spawn-memory test-random test-sshproto test-ssh test-proc-cpus test-boot-log test-stack-free test-sd test-boot-partition test-bootstick test-sdcard test-cond-vt test-nav-keys test-cwinsz test-kbd-queue test-kbd-mode test-kbd-cut test-ctermios test-cpoll test-smp measure-syscost test-listing-walk test-spawn-reads test-write-walk test-stale-cursor test-grow-dir test-edit test-cargs test-cerrno test-cenv test-cclock test-cfenv test-include test-cpp test-unmount test-mount-points test-log-copy test-crename test-mv-into test-fat-link test-mount-gate test-probe-ioerr test-blank-disk test-volume-bound test-ext2-blocks test-long-set test-disk-gate fsd-disk-gate-bin netd-restart-rig-bin fsd-restart-rig-bin cond-restart-rig-bin accountd-restart-rig-bin test-server-children test-fsd-restart test-cond-restart test-accountd-restart test-run-silent test-valid-length test-exfat-names test-fat32-names test-fat-extflags test-mv-undo test-dir-scan test-free-chain test-alloc-batch test-batch-refused clean
 
 # Overridable by `make test-parallels VM_NAME=... CMDS=... BOOT_WAIT=...`.
 VM_NAME     ?= Ouroboros
@@ -751,6 +757,12 @@ randprobe-bin:
 	cargo build -p randprobe --target $(USER_TARGET) --release
 	"$(OBJCOPY)" --strip-all $(RANDPROBE_ELF) $(RANDPROBE_BIN)
 
+# n bytes of i % 251 as fast as write_out takes them (programs/shellutils/
+# outprobe): make test-ssh's output that outruns the connection.
+outprobe-bin:
+	cargo build -p outprobe --target $(USER_TARGET) --release
+	"$(OBJCOPY)" --strip-all $(OUTPROBE_ELF) $(OUTPROBE_BIN)
+
 # One raw NP_OPEN with any flag word (programs/shellutils/openprobe): fsd's
 # refusals no client's flags reach, checked by scripts/test-cerrno.py.
 openprobe-bin:
@@ -792,6 +804,16 @@ usermod-bin:
 clusterkey-bin:
 	cargo build -p clusterkey --target $(USER_TARGET) --release
 	"$(OBJCOPY)" --strip-all $(CLUSTERKEY_ELF) $(CLUSTERKEY_BIN)
+
+# SSH (docs/roadmap/roadmap-ssh.md step 4): sshkeygen makes the host key,
+# sshd serves port 22. /bin programs until step 5 supervises sshd.
+sshkeygen-bin:
+	cargo build -p sshkeygen --target $(USER_TARGET) --release
+	"$(OBJCOPY)" --strip-all $(SSHKEYGEN_ELF) $(SSHKEYGEN_BIN)
+
+sshd-bin:
+	cargo build -p sshd --target $(USER_TARGET) --release
+	"$(OBJCOPY)" --strip-all $(SSHD_ELF) $(SSHD_BIN)
 
 # The first C program (userland-libc arc): compile with clang, link with LLD to
 # the shared PIE linker script, strip to the same .bin shape a Rust program has.
@@ -1264,7 +1286,7 @@ srcid-begin:
 # below are not, so a BUILD_DIR containing whitespace fails the build noisily
 # (and can leave a stray directory) rather than deleting anything. That is the
 # right trade at 70-odd paths; quoting them all is churn without a hazard.
-esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin netd-bin accountd-bin args-bin echo-bin uptime-bin syscost-bin clear-bin ls-bin cat-bin mkdir-bin rmdir-bin touch-bin rm-bin cp-bin mv-bin writeat-bin chmod-bin chown-bin tree-bin pwd-bin printenv-bin rdprobe-bin fpprobe-bin coreprobe-bin stageprobe-bin cursorprobe-bin dirprobe-bin mountprobe-bin logprobe-bin stackprobe-bin randprobe-bin openprobe-bin dialprobe-bin vtprobe-bin id-bin passwd-bin useradd-bin groupadd-bin usermod-bin clusterkey-bin chello-bin cdemo-bin cfile-bin cleak-bin cfidhold-bin nsdemo-bin cremote-bin cfidwait-bin cbig-bin cwrite-bin cpico-bin cmem-bin cmalloc-bin crename-bin cfstat-bin cargs-bin cargsh-bin cerrno-bin ccreat-bin cenv-bin cenvh-bin cclock-bin cwinsz-bin ctermios-bin cpoll-bin write-bin readkey-bin more-bin send-bin recv-bin selftest-bin bootid-bin edtest-bin keyprobe-bin man-bin ping-bin resolve-bin fetch-bin dial-bin serve-bin wc-bin grep-bin head-bin tail-bin nl-bin rev-bin uniq-bin sort-bin $(if $(HAVE_CPP),cpp-bin) $(if $(HAVE_EDIT),edit-bin)
+esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin netd-bin accountd-bin args-bin echo-bin uptime-bin syscost-bin clear-bin ls-bin cat-bin mkdir-bin rmdir-bin touch-bin rm-bin cp-bin mv-bin writeat-bin chmod-bin chown-bin tree-bin pwd-bin printenv-bin rdprobe-bin fpprobe-bin coreprobe-bin stageprobe-bin cursorprobe-bin dirprobe-bin mountprobe-bin logprobe-bin stackprobe-bin randprobe-bin outprobe-bin openprobe-bin dialprobe-bin vtprobe-bin id-bin passwd-bin useradd-bin groupadd-bin usermod-bin clusterkey-bin sshkeygen-bin sshd-bin chello-bin cdemo-bin cfile-bin cleak-bin cfidhold-bin nsdemo-bin cremote-bin cfidwait-bin cbig-bin cwrite-bin cpico-bin cmem-bin cmalloc-bin crename-bin cfstat-bin cargs-bin cargsh-bin cerrno-bin ccreat-bin cenv-bin cenvh-bin cclock-bin cwinsz-bin ctermios-bin cpoll-bin write-bin readkey-bin more-bin send-bin recv-bin selftest-bin bootid-bin edtest-bin keyprobe-bin man-bin ping-bin resolve-bin fetch-bin dial-bin serve-bin wc-bin grep-bin head-bin tail-bin nl-bin rev-bin uniq-bin sort-bin $(if $(HAVE_CPP),cpp-bin) $(if $(HAVE_EDIT),edit-bin)
 	@test ! -e "$(ESP_DIR)" || test -f "$(ESP_DIR)/EFI/ORBS/INIT.CFG" || { \
 		echo "esp: $(ESP_DIR) is not an Ouroboros ESP tree - refusing to delete it"; \
 		echo "esp: (remove it by hand if that is really where you want the ESP staged)"; \
@@ -1341,6 +1363,7 @@ esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin n
 	cp $(LOGPROBE_BIN) $(ESP_DIR)/bin/LOGPROBE
 	cp $(STACKPROBE_BIN) $(ESP_DIR)/bin/STACKPROBE
 	cp $(RANDPROBE_BIN) $(ESP_DIR)/bin/RANDPROBE
+	cp $(OUTPROBE_BIN) $(ESP_DIR)/bin/OUTPROBE
 	cp $(OPENPROBE_BIN) $(ESP_DIR)/bin/OPENPROBE
 	cp $(DIALPROBE_BIN) $(ESP_DIR)/bin/DIALPROBE
 	cp $(VTPROBE_BIN) $(ESP_DIR)/bin/VTPROBE
@@ -1350,6 +1373,8 @@ esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin n
 	cp $(GROUPADD_BIN) $(ESP_DIR)/bin/GROUPADD
 	cp $(USERMOD_BIN) $(ESP_DIR)/bin/USERMOD
 	cp $(CLUSTERKEY_BIN) $(ESP_DIR)/bin/CLUSTERKEY
+	cp $(SSHKEYGEN_BIN) $(ESP_DIR)/bin/SSHKEYGEN
+	cp $(SSHD_BIN) $(ESP_DIR)/bin/SSHD
 	cp $(CHELLO_BIN) $(ESP_DIR)/bin/CHELLO
 	cp $(CDEMO_BIN) $(ESP_DIR)/bin/CDEMO
 	cp $(CFILE_BIN) $(ESP_DIR)/bin/CFILE
@@ -2631,6 +2656,20 @@ test-random: image
 # SshCipher, changes.
 test-sshproto:
 	python3 scripts/test-sshproto.py
+
+# sshd on QEMU, a command over SSH (scripts/test-ssh.py, SSH step 4): one
+# boot of a copy of the ext2 image with a host port forwarded to the guest's
+# 22; in the guest sshkeygen, the user's authorized_keys and `exec
+# /bin/sshd`; from the Mac `ssh -l user`: id (as the user), ls /, uptime, an
+# unknown command (127), a file over 64 KiB byte for byte, 256 KiB of
+# outprobe under rekeys, a second connection; a client stopped 45 s ends
+# the command visibly, a command that faults at once gets 255, a long or
+# escaped command is shown safely, a login with no command is closed at
+# 60 s; controls refused: another key, root with no keys, another host
+# key, authorized_keys writable by others. About three minutes. Run it
+# whenever sshd, sshkeygen, sshproto or the /net/tcp dial-in path changes.
+test-ssh: image-ext2
+	python3 scripts/test-ssh.py
 
 # The boot log's ring against the serial line (scripts/test-boot-log.py,
 # roadmap-boot-log.md step 1): one boot with a monitor socket; QEMU's

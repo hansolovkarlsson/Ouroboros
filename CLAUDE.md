@@ -253,6 +253,7 @@ make test-spawn-size          # the size of a program file spawn accepts
 make test-spawn-memory        # a spawned program's memory given back in any order, and only free RAM
 make test-random              # RANDOM from the kernel's generator: reads differing within and across boots, unavailable unseeded
 make test-sshproto            # SSH's protocol engine on the host, the Mac's own ssh run against it, four controls refused (also in make test)
+make test-ssh                 # sshd on QEMU: the Mac's ssh runs commands as a user, 256 KiB byte for byte under rekeys, four logins refused
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
 make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
@@ -502,13 +503,16 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
   servers/accountd/  THE ACCOUNT SERVER, protected slot 5. Exists because a setuid binary CANNOT work here:
                      the shell reads the binary, so "this is setuid" would be a claim by a task the capability
                      model distrusts. One op (ACCTOP_PASSWD); it authorizes on SENDER_ID, never GET_ID(sender)
+  servers/sshd/      THE SSH SERVER (SSH step 4): sshproto's engine on a /net/tcp listener on port 22, one connection
+                     at a time, one command each, spawned as the user who logged in by key. A /bin program run by
+                     root for now; step 5 makes it a supervised server
   fileutils/         ls cat mkdir rmdir touch rm cp mv writeat chmod chown tree write more (cp/mv REFUSE an
                      existing destination without -f - deliberate, on a system with no undo)
   textutils/         the pipeline filters: upper wc grep head tail nl rev uniq sort (sort is the one that
                      cannot stream, so it is the one that uses the heap)
   netutils/          ping resolve fetch dial serve - reach netd via the TO_NET cap the shell delegates at spawn
-  shellutils/        echo uptime clear pwd readkey send recv selftest bootid man printenv id args edtest rdprobe fpprobe coreprobe vtprobe syscost stageprobe randprobe cursorprobe dirprobe mountprobe logprobe stackprobe openprobe dialprobe
-  admin/             passwd useradd groupadd usermod clusterkey - root-only account + cluster-identity tools
+  shellutils/        echo uptime clear pwd readkey send recv selftest bootid man printenv id args edtest rdprobe fpprobe coreprobe vtprobe syscost stageprobe randprobe outprobe cursorprobe dirprobe mountprobe logprobe stackprobe openprobe dialprobe
+  admin/             passwd useradd groupadd usermod clusterkey sshkeygen - root-only account, cluster-identity and SSH host-key tools
   demos/             hello (how a program ends itself), pong (the IPC echo-server shape)
 
 ulib/                shared userland support library: syscall wrappers, argv/env, cwd + path resolution, the fs
@@ -544,7 +548,7 @@ chachapoly/          ChaCha20, Poly1305, RFC 8439's AEAD and chacha20-poly1305@o
                      are RFC 8439's and OpenSSL's, regenerated and checked by scripts/gen-chachapoly-vectors.py, whose --check is in make test
 sshproto/            SSH's server side as a protocol engine, no heap, no I/O (SSH step 3): bytes in, bytes and events out, randomness and
                      authorized keys through a Host trait the caller implements. examples/harness.rs serves it on 127.0.0.1 for the
-                     Mac's ssh (make test-sshproto, in make test); sshd (step 4) is to be its other caller
+                     Mac's ssh (make test-sshproto, in make test); sshd is its other caller, and hostkey.rs the host key file's one format
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one
@@ -566,7 +570,7 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
                      FOREIGN OBSERVER for both directions of the export)
 ```
 
-Eighty-nine-crate workspace (`cargo metadata`'s count, 2026-12-17). `kernel` and the shared libs (`ulib`,
+Ninety-two-crate workspace (`cargo metadata`'s count, 2026-12-17). `kernel` and the shared libs (`ulib`,
 `syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `sshproto`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,

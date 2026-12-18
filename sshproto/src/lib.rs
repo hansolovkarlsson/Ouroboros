@@ -38,6 +38,7 @@
 
 pub mod authkeys;
 pub mod base64;
+pub mod hostkey;
 pub mod wire;
 
 use accounts::Sha256;
@@ -258,7 +259,9 @@ pub struct Server {
     out_end: usize,
 
     stage: Stage,
-    dead: bool,
+    /// A connection is under way: [`Server::start`] began it and nothing
+    /// has ended it. False in [`Server::new`], so a new engine is all zeros.
+    live: bool,
     host_key: Option<SigningKey>,
     host_public: [u8; 32],
     v_c: [u8; 255],
@@ -284,7 +287,11 @@ pub struct Server {
 
 impl Server {
     /// An engine with nothing started: [`Server::start`] begins a
-    /// connection. `const`, so a program can keep one in a static.
+    /// connection. `const`, so a program can keep one in a static, and
+    /// every field zero, so that static is `.bss` and not 85 KB of the
+    /// program's file: one `true` here put `sshd`'s engine in `.data` and
+    /// its image went from 108 KB to 193 KB (step 4). A field added here
+    /// is zero, `false` or `None`.
     pub const fn new() -> Self {
         Server {
             inbuf: [0; IN_MAX],
@@ -295,7 +302,7 @@ impl Server {
             out_start: 0,
             out_end: 0,
             stage: Stage::Version,
-            dead: true,
+            live: false,
             host_key: None,
             host_public: [0; 32],
             v_c: [0; 255],
@@ -350,7 +357,7 @@ impl Server {
         let key = SigningKey::from_secret(host_secret);
         self.host_public = key.public();
         self.host_key = Some(key);
-        self.dead = false;
+        self.live = true;
         let n = VERSION.len();
         self.outbuf[..n].copy_from_slice(VERSION);
         self.outbuf[n..n + 2].copy_from_slice(b"\r\n");
@@ -382,14 +389,14 @@ impl Server {
     /// caller (`Some`) or more input is needed (`None`). An `Err` ends the
     /// connection: send the output, then close it.
     pub fn poll(&mut self, host: &mut impl Host) -> Result<Option<Event<'_>>, Error> {
-        if self.dead {
+        if !self.live {
             return Err(Error("the connection is over"));
         }
         self.in_start += core::mem::take(&mut self.in_drop);
         let got = match self.step(host) {
             Ok(g) => g,
             Err(e) => {
-                self.dead = true;
+                self.live = false;
                 return Err(e);
             }
         };
@@ -441,7 +448,7 @@ impl Server {
     /// or when the client closed the channel first and nothing can be.
     pub fn finish(&mut self, status: u32) -> bool {
         let c = &self.channel;
-        if !c.open || c.close_sent || self.dead {
+        if !c.open || c.close_sent || !self.live {
             return true;
         }
         if self.kex.active || self.room() < 3 * (OVERHEAD + 32) {
@@ -566,7 +573,7 @@ impl Server {
         let msg = self.inbuf[start];
 
         if msg == MSG_DISCONNECT {
-            self.dead = true;
+            self.live = false;
             return Err(Error("the client sent DISCONNECT"));
         }
 
@@ -1057,7 +1064,7 @@ impl Server {
 
     fn send_channel_data(&mut self, data: &[u8], ext: Option<u32>) -> usize {
         let c = &self.channel;
-        if self.dead || self.kex.active || !c.open || !c.exec || c.eof_sent {
+        if !self.live || self.kex.active || !c.open || !c.exec || c.eof_sent {
             return 0;
         }
         let room = self.room().saturating_sub(RESERVE + OVERHEAD + 12);
@@ -1094,12 +1101,12 @@ impl Server {
 
     /// Ends the connection with a DISCONNECT, when there is room for one.
     fn fail(&mut self, reason: u32, why: &'static str) -> Error {
-        if !self.dead {
+        if self.live {
             let _ = self.send(|w| {
                 w.byte(MSG_DISCONNECT).u32(reason).string(why.as_bytes()).string(b"");
             });
         }
-        self.dead = true;
+        self.live = false;
         Error(why)
     }
 
@@ -1119,11 +1126,11 @@ impl Server {
         let mut w = Writer::new(&mut self.outbuf[o + 5..limit]);
         f(&mut w);
         let Some(p) = w.ok() else {
-            self.dead = true;
+            self.live = false;
             return Err(Error("the output is full"));
         };
         if self.sent_under_key == u32::MAX {
-            self.dead = true;
+            self.live = false;
             return Err(Error("2^32 packets under one key: the client never rekeyed"));
         }
         let encrypted = self.send_cipher.is_some();

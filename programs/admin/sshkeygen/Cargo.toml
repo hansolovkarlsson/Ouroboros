@@ -1,0 +1,18 @@
+[package]
+name = "sshkeygen"
+version = "0.1.0"
+edition = "2021"
+
+# sshd's host key: make /etc/ssh/host_ed25519 (root-only) from RANDOM, and
+# print its public half as an OpenSSH line. Step 4 of
+# docs/roadmap/roadmap-ssh.md.
+[dependencies]
+syscall-abi = { path = "../../../syscall-abi" }
+ulib = { path = "../../../ulib" }
+ninep-abi = { path = "../../../ninep-abi" }
+ed25519 = { path = "../../../ed25519" }
+sshproto = { path = "../../../sshproto" }
+
+[[bin]]
+name = "sshkeygen"
+path = "src/main.rs"
