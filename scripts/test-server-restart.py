@@ -34,10 +34,14 @@ trigger only it receives:
   left running in the background: its connection dies with sshd). On a
   copy of espext2.img, since sshd uses a host key only where the
   filesystem has modes, with a host port forwarded to the guest's 22.
-  Before the rounds, three more checks: sshd booted with no host key says
-  so and does not listen (it holds no netd slot until there is one);
-  `sshkeygen` makes one and prints sshd's answer, `sshd: listening on 22`;
-  and the user's authorized_keys is written as test-ssh's is.
+  Two cores (`-smp 2`), so a spawned program runs beside sshd. Before the
+  rounds, four more checks: sshd booted with no host key says so and does
+  not listen (it holds no netd slot until there is one); `sshkeygen` makes
+  one and prints sshd's answer, `sshkeygen: sshd: listening on 22`; the
+  user's authorized_keys is written as test-ssh's is; and `send -s 8 6`
+  floods sshd's mailbox for 8 s from the other core without sshd being
+  restarted, which it was, as a loop wedge, before its drains were capped
+  (the review of #540).
 
 One boot, two rounds, a fault and then a spin. In each:
 
@@ -159,7 +163,7 @@ class Ssh:
 
     def qemu(self):
         return ["-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{self.port}-:22",
-                "-device", "virtio-net-device,netdev=net0"]
+                "-device", "virtio-net-device,netdev=net0", "-smp", "2"]
 
     def setup(self, g):
         text = g.transcript()
@@ -170,9 +174,9 @@ class Ssh:
         g.wait_for(PROMPT, timeout=60)
         text = g.transcript()
         found = re.findall(r"sshkeygen: (ssh-ed25519 [A-Za-z0-9+/=]+)", text)
-        # sshkeygen prints sshd's answer to its SSHOP_HOSTKEY on a line of
-        # its own; the console's line is `sshd: listening on 22` with \r\n.
-        check(bool(found) and re.search(r"\nsshd: listening on 22\r\n(?:.|\n)*\r\n# ", text) is not None,
+        # sshkeygen prints sshd's answer after its own name: sshd's console
+        # line alone passed the first form of this check (the review of #540).
+        check(bool(found) and "sshkeygen: sshd: listening on 22" in text,
               "sshkeygen makes a host key, and sshd answers that it is listening")
         self.client = self.test_ssh.Client(self.tmp, self.port, found[-1] if found else "ssh-ed25519 AAAA")
         ok = g.run([
@@ -185,6 +189,17 @@ class Ssh:
             ("# ", ""),
         ])
         check(ok, "the user's authorized_keys written")
+        # A local task floods sshd's mailbox from the other core.
+        mark = len(g.transcript())
+        g.type_line("send -s 8 6 flood")
+        sent = g.wait_for(r"send: \d+ sent, \d+ refused full", timeout=60)
+        g.wait_for(PROMPT, timeout=30)
+        text = g.transcript()[mark:]
+        restarted_now = re.findall(restarted(6), text)
+        ok, what = self.serves(g)
+        check(bool(sent) and not restarted_now and ok,
+              f"a local flood of sshd's mailbox for 8 s restarts nothing, and sshd serves after: "
+              f"{re.findall(r'send: [^\r\n]*', text)} restarts {restarted_now}; {what}")
 
     def login(self, user):
         def go(g):
@@ -325,8 +340,8 @@ def main(server):
         if os.path.exists(copy):
             os.unlink(copy)
     # passwd's two prompt checks, each time it runs: before, and twice a round.
-    # sshd's three before the rounds (Ssh.setup).
-    want = 4 + 2 * 3 + 2 + (2 * 5 if server == "accountd" else 0) + (3 if server == "sshd" else 0)
+    # sshd's four before the rounds (Ssh.setup).
+    want = 4 + 2 * 3 + 2 + (2 * 5 if server == "accountd" else 0) + (4 if server == "sshd" else 0)
     if checks != want and not failed:
         print(f"[FAIL] {checks} checks ran, want {want}", flush=True)
         return 1

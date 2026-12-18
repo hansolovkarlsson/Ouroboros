@@ -2674,16 +2674,20 @@ test-random: image
 test-sshproto:
 	python3 scripts/test-sshproto.py
 
-# sshd on QEMU, a command over SSH (scripts/test-ssh.py, SSH step 4): one
-# boot of a copy of the ext2 image with a host port forwarded to the guest's
-# 22; in the guest sshkeygen, the user's authorized_keys and `exec
-# /bin/sshd`; from the Mac `ssh -l user`: id (as the user), ls /, uptime, an
+# sshd on QEMU, a command over SSH (scripts/test-ssh.py, SSH steps 4 and 5):
+# one boot of a copy of the ext2 image with a host port forwarded to the
+# guest's 22; the supervised sshd waits for its host key, sshkeygen makes it
+# and tells sshd, then the user's authorized_keys; from the Mac
+# `ssh -l user`: id (as the user), ls /, uptime, an
 # unknown command (127), a file over 64 KiB byte for byte, 256 KiB of
 # outprobe under rekeys, a second connection; a client stopped 45 s ends
 # the command visibly, a command that faults at once gets 255, a long or
 # escaped command is shown safely, a login with no command is closed at
 # 60 s; controls refused: another key, root with no keys, another host
-# key, authorized_keys writable by others. About three minutes. Run it
+# key, authorized_keys writable by others; `sshkeygen reload` answered during
+# a login, a key of mode 644 refused and then served after chmod 600, and
+# root's `sshkeygen -f` over SSH ending with the next connection on the new
+# key; the supervisor never restarted sshd. About four minutes. Run it
 # whenever sshd, sshkeygen, sshproto or the /net/tcp dial-in path changes.
 test-ssh: image-ext2
 	python3 scripts/test-ssh.py

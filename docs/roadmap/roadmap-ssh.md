@@ -643,10 +643,25 @@ same way; a `SPAWN` that answered with the identity would close both.
   argument was wrong, or incomplete: the batch of rigs run after it had
   `sshd` restarted for a loop wedge ("no progress (runnable)") at its
   listener while the console was typed at, in `test-ssh` and in
-  `test-sshd-restart`, and the ack went back. Why it is seen runnable is
-  not known. Three runs without it passed and two failed, so those two
-  rigs fail without it some of the time and no more, which is a weak
-  check.
+  `test-sshd-restart`, and the ack went back. The review of #540 found
+  how: `on_tick` wakes sleepers before the supervisor samples, so a tick
+  at or after a nap's deadline finds `sshd` runnable, and a tick taken
+  late does that every time. The failing runs were on one core, typed at
+  as they failed; that their ticks came late is not shown. Three runs
+  without the ack passed and two failed, so those two rigs fail without
+  it some of the time and no more, which is a weak check.
+- **The review of #540** found three bugs and six smaller things, all
+  fixed in the PR. A call from the session's own command (`sshkeygen -f`
+  run over SSH) was taken as output and never answered, a hang; calls are
+  now mail. A key `sshd` could not use at boot could only be re-read by
+  making a new one: `sshkeygen reload` asks without making one. A local
+  flood of plain sends kept the mailbox drains going until the supervisor
+  restarted `sshd` as a loop wedge: each drain takes `MAIL_PASS` (16) and
+  beats. Mail is read before a command too, a bad clone answer parks
+  instead of leaking a slot a second, a refused `NS_SET` parks with a
+  line naming it, `sshkeygen` prefixes `sshd`'s answer (the check matched
+  `sshd`'s own console line and could not fail), and the stale rig
+  descriptions were brought up to date.
 - **Rigs that named slots.** Four assumed 6 was the first spawnable slot
   (`test-keyboard-chain`, `test-held-keys`, `test-async-rmount`,
   `test-cred-client`) and now name 7.

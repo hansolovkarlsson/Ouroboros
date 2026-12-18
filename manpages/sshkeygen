@@ -4,6 +4,7 @@ NAME
 SYNOPSIS
     sshkeygen [-f]
     sshkeygen show
+    sshkeygen reload
 
 DESCRIPTION
     Makes the Ed25519 key sshd proves this machine's identity with, in
@@ -16,8 +17,9 @@ DESCRIPTION
     address, as [address]:port when the port is not 22.
 
     Then it tells sshd, which reads the key again, and prints what sshd
-    answers: sshd: listening on 22, or why not. A key replaced while sshd
-    serves a connection is taken when that connection ends.
+    answers after its own name: sshkeygen: sshd: listening on 22, or why
+    not. A key replaced while sshd serves a connection is taken when that
+    connection ends.
 
     It refuses, writing nothing:
       - unless run by root;
@@ -29,6 +31,11 @@ DESCRIPTION
         makes every client that knows this machine refuse it.
 
     show prints the existing key's public line, derived from the key.
+
+    reload makes nothing and tells sshd to read the key again, as after a
+    new key: for a key sshd could not use when it looked (left readable by
+    others and since chmod 600, or on a root disk mounted after boot).
+    Root only.
 
 SEE ALSO
     sshd

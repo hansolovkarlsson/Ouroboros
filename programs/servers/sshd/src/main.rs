@@ -35,10 +35,15 @@
 //! listens or serves, so nothing else tells the supervisor it is making
 //! progress, and it was taken for a loop wedge at its listener (seen
 //! runnable 128 ticks running) and restarted, in a `test-ssh` and a
-//! `test-sshd-restart` of 2026-12-18 without the ack. The reason it was
-//! seen runnable is not known: a one-tick nap should be asleep at the next
-//! tick, and three runs without the ack, one under heavy load on the
-//! host, passed.
+//! `test-sshd-restart` of 2026-12-18 without the ack. How a nap is seen
+//! runnable: the kernel's `on_tick` wakes sleepers before the supervisor
+//! samples (`tasks.rs`), so any tick that comes at or after a nap's
+//! deadline finds `sshd` runnable. A nap is one tick long, so a tick taken
+//! late (the interrupt waiting while the console is busy) does it, and the
+//! runs that failed were typed at as they failed, on one core. That the
+//! ticks came late is not shown; three runs without the ack passed. Do not
+//! take the ack out for "a nap is asleep at the next tick" (the review of
+//! #540).
 //!
 //! **Who may log in (D5).** A user whose `<home>/.ssh/authorized_keys`, in
 //! OpenSSH's format, holds the key. The file, `.ssh` and the home directory
@@ -98,6 +103,13 @@ const OUT_RING: usize = 512 * 1024;
 /// How long a message may be held, in ticks, before the command is ended:
 /// under `pipe_out`'s 150, on the same clock.
 const STALL_TICKS: u64 = 100;
+/// The most messages taken from the mailbox in one pass of a loop. A local
+/// task may send `sshd` messages (`SSHOP_HOSTKEY` is anyone's to ask), and
+/// a drain until the mailbox is empty never ends while one sends as fast as
+/// `sshd` takes: `MSG_TRY_RECV` is not progress to the supervisor, which
+/// took that for a loop wedge (the review of #540). So each loop takes this
+/// many, then beats and goes on with its other work.
+const MAIL_PASS: usize = 16;
 /// After the exit status, how long the client has to close the channel
 /// before the connection is closed under it.
 const LINGER_US: u64 = 10_000_000;
@@ -662,7 +674,11 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
         }
     }
     // The mailbox into the ring, a held message first.
-    let mut drained = s.child_id == 0;
+    // Before a command (login, `ssh -N`) only others' messages come, and
+    // they are answered too: root's SSHOP_HOSTKEY, the supervisor's ping
+    // (the review of #540: both waited for the connection's end).
+    let mut drained = false;
+    let mut taken = 0;
     loop {
         if s.pend_len > 0 {
             if cap - s.ring_len < s.pend_len {
@@ -676,16 +692,21 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             s.pend_len = 0;
             moved = true;
         }
-        if s.child_id == 0 {
-            break;
+        if taken == MAIL_PASS {
+            break; // the rest next pass, after a beat (see MAIL_PASS)
         }
         let r = syscall4(abi::MSG_TRY_RECV, s.pend.as_mut_ptr() as u64, s.pend.len() as u64, 0, 0);
         if r == abi::NO_MSG || ulib::is_fs_error(r) {
             drained = true;
             break;
         }
-        if ulib::sender_task() != s.child_id {
-            // Not the command's: answered, since a caller waits on it.
+        taken += 1;
+        // A call is never output, the command's own included: `sshkeygen`
+        // run over SSH is the command, and its SSHOP_HOSTKEY is a call
+        // (the review of #540: it went to the client as output and was
+        // never answered). Output comes by plain send.
+        if s.child_id == 0 || ulib::sender_task() != s.child_id || syscall(abi::SENDER_CALL, 0) != abi::GET_ID_ERR {
+            // Not output: answered, since a caller waits on it.
             let len = ((r & 0xffff_ffff) as usize).min(s.pend.len());
             if let Some(call) = mail(&s.pend[..len]) {
                 answer(call, AFTER);
@@ -917,13 +938,15 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
     // Messages the command sent that will never be read: not the next
     // connection's. Anything else is answered.
     let _ = ulib::fs_write_inline(Path::conn(conn, b"ctl").str(), b"close");
+    // At most a pass of them (MAIL_PASS): what is left is the listener
+    // loop's, which answers it as anything else.
     let mut m = [0u8; abi::MSG_MAX_LEN as usize];
-    loop {
+    for _ in 0..MAIL_PASS {
         let r = syscall4(abi::MSG_TRY_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
         if r == abi::NO_MSG || ulib::is_fs_error(r) {
             break;
         }
-        if s.child_id != 0 && ulib::sender_task() == s.child_id {
+        if s.child_id != 0 && ulib::sender_task() == s.child_id && syscall(abi::SENDER_CALL, 0) == abi::GET_ID_ERR {
             continue;
         }
         if let Some(call) = mail(&m[..((r & 0xffff_ffff) as usize).min(m.len())]) {
@@ -964,7 +987,10 @@ fn listen() -> Result<u64, &'static [u8]> {
         return Err(b"no /net/tcp connection from netd yet; trying again each second");
     }
     let Some(listener) = parse_decimal(&nbuf[..(r as usize).min(nbuf.len())]) else {
-        return Err(b"/net/tcp/clone gave no connection; trying again each second");
+        // The slot it cloned cannot be named, so it cannot be closed, and a
+        // retry a second would leak one each time until sshd's share of
+        // clones is gone (the review of #540): say so and stop.
+        park(b"netd's /net/tcp/clone answer is not a connection number, so no SSH this boot");
     };
     let mut announce = Path::new();
     announce.push(b"announce ").push(PORT);
@@ -985,7 +1011,11 @@ fn bind_net() {
     ns[2] = 1;
     ns[3..3 + PREFIX.len()].copy_from_slice(PREFIX);
     ns[3 + PREFIX.len()] = b'/';
-    syscall4(abi::NS_SET, ns.as_ptr() as u64, ns.len() as u64, 0, 0);
+    if syscall4(abi::NS_SET, ns.as_ptr() as u64, ns.len() as u64, 0, 0) != 0 {
+        // Otherwise every listen fails as if netd were not there yet, and
+        // the line would blame netd (the review of #540).
+        park(b"could not bind /net in its namespace (NS_SET refused), so no SSH this boot");
+    }
 }
 
 /// About a second's naps, the mailbox answered between them: a root's
@@ -993,7 +1023,7 @@ fn bind_net() {
 fn wait_a_second() -> Option<u64> {
     let mut m = [0u8; abi::MSG_MAX_LEN as usize];
     for _ in 0..1000 / abi::TICK_MS {
-        loop {
+        for _ in 0..MAIL_PASS {
             let r = syscall4(abi::MSG_TRY_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
             if r == abi::NO_MSG || ulib::is_fs_error(r) {
                 break;
@@ -1041,7 +1071,7 @@ fn serve(listener: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 3
     let mut m = [0u8; abi::MSG_MAX_LEN as usize];
     loop {
         beat();
-        loop {
+        for _ in 0..MAIL_PASS {
             let r = syscall4(abi::MSG_TRY_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
             if r == abi::NO_MSG || ulib::is_fs_error(r) {
                 break;
