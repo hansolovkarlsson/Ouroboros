@@ -685,6 +685,14 @@ same way; a `SPAWN` that answered with the identity would close both.
     slot.
   - The third, a slow sub-call ending in a restart, is not fixed here:
     see "A slow call restarts `sshd`" under step 6.
+  - Controls, each fix reverted alone: the status waiting for an empty
+    mailbox made `ssh ls /` under 60 s floods take 58.4 s, ending as
+    they did (15.4 s with the fix); `give_up` reduced to `park` left the
+    client connected and a program's second clone refused; taking no
+    mail while output is held left `sshkeygen reload` unanswered 30 s.
+    Two checks' first forms could not fail: 20 s floods let the control
+    finish as they ended, and port 22 being free to announce passed with
+    `sshd` holding it, which is how netd's shared ports were found.
 - **Rigs that named slots.** Four assumed 6 was the first spawnable slot
   (`test-keyboard-chain`, `test-held-keys`, `test-async-rmount`,
   `test-cred-client`) and now name 7.
