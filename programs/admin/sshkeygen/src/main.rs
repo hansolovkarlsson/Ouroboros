@@ -15,6 +15,11 @@
 //! - where `/etc` is on a filesystem with no owners or modes (FAT32,
 //!   exFAT): any user could read the key there, and `sshd` would not use it.
 //!
+//! Once the key is written it tells `sshd` (`SSHOP_HOSTKEY`), which reads
+//! it again: an `sshd` that had no key starts listening, one already
+//! listening takes the new key (after the connection it is serving, if
+//! any). What `sshd` answers is printed as it says it.
+//!
 //! The file's format and paths are `sshproto::hostkey`'s, the one copy
 //! `sshd` reads with.
 
@@ -99,7 +104,35 @@ fn generate(target: u64, force: bool) -> u64 {
         ulib::con_write(b"sshkeygen: WARNING could not write /etc/ssh/host_ed25519.pub\r\n");
     }
     print_line(target, &line[..n]);
+    tell_sshd(target);
     0
+}
+
+/// `SSHOP_HOSTKEY` to the SSH server, and its answer printed: whether it
+/// is listening now, and if not, why.
+fn tell_sshd(target: u64) {
+    let mut req = [0u8; 40];
+    req[..8].copy_from_slice(&syscall_abi::SSHOP_HOSTKEY.to_le_bytes());
+    let mut reply = [0u8; syscall_abi::MSG_MAX_LEN as usize];
+    let packed = ulib::syscall4(
+        syscall_abi::MSG_CALL,
+        syscall_abi::SSHD_TASK,
+        req.as_ptr() as u64,
+        req.len() as u64,
+        reply.as_mut_ptr() as u64,
+    );
+    if packed >= syscall_abi::FS_ERR_MIN {
+        ulib::con_write(b"sshkeygen: no SSH server is running (is SSHD.BIN staged?)\r\n");
+        return;
+    }
+    let n = ((packed & 0xffff_ffff) as usize).min(reply.len());
+    let line = reply[..n].strip_suffix(b"\n").unwrap_or(&reply[..n]);
+    if line.is_empty() {
+        ulib::con_write(b"sshkeygen: the SSH server sent no answer\r\n");
+        return;
+    }
+    ulib::write_out(target, line);
+    ulib::write_out(target, b"\r\n");
 }
 
 /// The existing key's public line, derived from the key itself.

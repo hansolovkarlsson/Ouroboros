@@ -9,10 +9,12 @@ only where the filesystem says who may write it, and FAT32 says nothing
 (`sshd` refuses there). QEMU's user networking forwards a free port on
 127.0.0.1 to the guest's port 22.
 
-In the guest, as root: `mount -n /net`, `sshkeygen` (its public line is
-read off the console for known_hosts), the user `user`'s
-`~/.ssh/authorized_keys` made with a fresh test key, owned by `user`,
-mode 600 under a directory of mode 700, then `exec /bin/sshd`.
+`sshd` is the supervised server in slot 6 (step 5): it boots with no host
+key, says so and holds no listener. In the guest, as root: `sshkeygen`,
+whose public line is read off the console for known_hosts and which tells
+`sshd`, printing its answer, `sshd: listening on 22`; then the user `user`'s
+`~/.ssh/authorized_keys`, made with a fresh test key, owned by `user`, mode
+600 under a directory of mode 700.
 
 From the Mac, `ssh -l user`:
 - `id` runs as the user: `uid=1000(user)`;
@@ -213,8 +215,11 @@ def main() -> int:
     ])
     results = {}
     try:
-        driven = guest.run([("login:", "root"), ("assword", "root"), ("# ", "mount -n /net"),
-                            ("# ", "sshkeygen")])
+        driven = guest.run([("login:", "root"), ("assword", "root"), ("# ", "")])
+        boot = guest.transcript()
+        checks.append(("sshd booted with no host key says so, and does not listen",
+                       "sshd: no host key" in boot and "listening on 22" not in boot))
+        driven = driven and guest.run([("# ", "sshkeygen")])
         m = driven and guest.wait_for(r"sshkeygen: (ssh-ed25519 [A-Za-z0-9+/=]+)", timeout=60)
         hostkey = None
         if m:
@@ -230,9 +235,12 @@ def main() -> int:
                 ("# ", "chown user /Users/user/.ssh"),
                 ("# ", "chmod 600 /Users/user/.ssh/authorized_keys"),
                 ("# ", "chmod 700 /Users/user/.ssh"),
-                ("# ", "exec /bin/sshd"),
-            ]) and bool(guest.wait_for(r"sshd: listening on 22", timeout=60))
-            checks.append(("sshd started and listening", driven))
+                ("# ", ""),
+            ])
+            # sshkeygen prints sshd's answer to its SSHOP_HOSTKEY.
+            text = guest.transcript()
+            listening = text.find("\nsshd: listening on 22\r\n", text.find("sshkeygen: ssh-ed25519"))
+            checks.append(("sshkeygen told sshd, and sshd answered that it is listening", driven and listening >= 0))
         if hostkey and driven:
             results["id"] = client.ssh("id")
             results["ls"] = client.ssh("ls /")

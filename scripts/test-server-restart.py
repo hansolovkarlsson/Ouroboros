@@ -11,10 +11,10 @@ review-and-split postmortem). `scripts/check-supervised-images.py` holds the
 built images to the supervisor's arena at every `make esp`; this rig is the
 other half, the restart itself, end to end, one server a run:
 
-    python3 scripts/test-server-restart.py fsd|cond|accountd
+    python3 scripts/test-server-restart.py fsd|cond|accountd|sshd
 
-(`make test-fsd-restart`, `test-cond-restart`, `test-accountd-restart`, which
-build the server's rig and name it in RIG_BIN.) netd's restart is
+(`make test-fsd-restart`, `test-cond-restart`, `test-accountd-restart`,
+`test-sshd-restart`, which build the server's rig and name it in RIG_BIN.) netd's restart is
 `test-server-children`, which checks the children it ends as well.
 
 No request makes a shipped server fault or spin, so the boot runs the
@@ -29,7 +29,15 @@ trigger only it receives:
   `restart-rig-echo` cond answers with a line of its own (the serving check
   below);
 - accountd: a request naming the account (`passwd restart-rig-fault` as
-  root, after its two prompts).
+  root, after its two prompts);
+- sshd: a login naming the user (`ssh -l restart-rig-fault`, from the Mac,
+  left running in the background: its connection dies with sshd). On a
+  copy of espext2.img, since sshd uses a host key only where the
+  filesystem has modes, with a host port forwarded to the guest's 22.
+  Before the rounds, three more checks: sshd booted with no host key says
+  so and does not listen (it holds no netd slot until there is one);
+  `sshkeygen` makes one and prints sshd's answer, `sshd: listening on 22`;
+  and the user's authorized_keys is written as test-ssh's is.
 
 One boot, two rounds, a fault and then a spin. In each:
 
@@ -40,7 +48,7 @@ One boot, two rounds, a fault and then a spin. In each:
   `/EFI/ORBS` naming FSD.BIN, cond a line of its own for a third staged
   file (`restart-rig-echo`: any other text is printed by the kernel when
   cond is gone), accountd `passwd`'s `no such user` for an account that does
-  not exist.
+  not exist, sshd the Mac's `ssh -l user id` answered as uid 1000.
 
 And over the boot: no line saying an image was too large to keep, the
 restarts numbered 1 and 2, and the guest alive at the end.
@@ -65,6 +73,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -80,6 +89,7 @@ def load(name, file):
 drive_qemu = load("drive_qemu", "drive-qemu.py")
 
 IMAGE = os.path.join(ROOT, "build", "esp.img")
+EXT2_IMAGE = os.path.join(ROOT, "build", "espext2.img")
 TOO_LARGE = "image too large to keep for crash recovery"
 PROMPT = r"\r\n# "
 
@@ -134,6 +144,68 @@ def no_such_user(g):
     return "passwd: no such user" in out, f"`passwd nosuchaccount` says no such user: {out.strip()[-80:]!r}"
 
 
+class Ssh:
+    """sshd's half: the Mac's ssh through a forwarded port, the host key
+    made after boot, and the triggers' clients, which never end on their own
+    (their connection dies with sshd), so they run in the background and are
+    killed after."""
+
+    def __init__(self):
+        self.test_ssh = load("test_ssh", "test-ssh.py")
+        self.port = self.test_ssh.free_port()
+        self.tmp = tempfile.mkdtemp(prefix="test-sshd-restart.")
+        self.client = None
+        self.background = []
+
+    def qemu(self):
+        return ["-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{self.port}-:22",
+                "-device", "virtio-net-device,netdev=net0"]
+
+    def setup(self, g):
+        text = g.transcript()
+        check("no host key" in text and "sshd: listening on 22" not in text,
+              "sshd booted with no host key says so, and does not listen")
+        g.type_line("sshkeygen")
+        g.wait_for(r"sshkeygen: ssh-ed25519 [A-Za-z0-9+/=]+", timeout=60)
+        g.wait_for(PROMPT, timeout=60)
+        text = g.transcript()
+        found = re.findall(r"sshkeygen: (ssh-ed25519 [A-Za-z0-9+/=]+)", text)
+        # sshkeygen prints sshd's answer to its SSHOP_HOSTKEY on a line of
+        # its own; the console's line is `sshd: listening on 22` with \r\n.
+        check(bool(found) and re.search(r"\nsshd: listening on 22\r\n(?:.|\n)*\r\n# ", text) is not None,
+              "sshkeygen makes a host key, and sshd answers that it is listening")
+        self.client = self.test_ssh.Client(self.tmp, self.port, found[-1] if found else "ssh-ed25519 AAAA")
+        ok = g.run([
+            ("", "mkdir /Users/user/.ssh"),
+            ("# ", f"write /Users/user/.ssh/authorized_keys {self.client.pub('id')} test"),
+            ("# ", "chown user /Users/user/.ssh/authorized_keys"),
+            ("# ", "chown user /Users/user/.ssh"),
+            ("# ", "chmod 600 /Users/user/.ssh/authorized_keys"),
+            ("# ", "chmod 700 /Users/user/.ssh"),
+            ("# ", ""),
+        ])
+        check(ok, "the user's authorized_keys written")
+
+    def login(self, user):
+        def go(g):
+            _, argv = self.client.argv("id", user=user, log_name=f"{user}.log")
+            self.background.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        return go
+
+    def serves(self, g):
+        rc, out, err, _ = self.client.ssh("id")
+        text = out.decode(errors="replace")
+        return rc == 0 and "uid=1000(user)" in text, f"`ssh -l user id`: exit {rc}, {text.strip()[:60]!r} {err.strip()[-80:]!r}"
+
+    def stop(self):
+        for p in self.background:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
 SERVERS = {
     "fsd": dict(
         slot=2, file="FSD.BIN", ready="fsd: filesystem server ready",
@@ -152,6 +224,9 @@ SERVERS = {
         slot=5, file="ACCOUNTD.BIN", ready="accountd: account server ready",
         fault=passwd("restart-rig-fault"), spin=passwd("restart-rig-spin"), serves=no_such_user, files={},
     ),
+    # Its triggers and its serving check need the forwarded port, made in
+    # main: `ssh` there.
+    "sshd": dict(slot=6, file="SSHD.BIN", ready="sshd: listening on 22", files={}, image=EXT2_IMAGE),
 }
 
 failed = 0
@@ -178,7 +253,7 @@ def stage(server, s, copy, rig_bin):
     removed, as the Makefile's image recipes do)."""
     if not os.path.exists(rig_bin):
         sys.exit(f"test-{server}-restart: RIG_BIN {rig_bin} does not exist - `make test-{server}-restart` builds it")
-    shutil.copyfile(IMAGE, copy)
+    shutil.copyfile(s.get("image", IMAGE), copy)
     mp = drive_qemu.attach(copy, readonly=False)
     try:
         shutil.copyfile(rig_bin, os.path.join(mp, "EFI", "ORBS", s["file"]))
@@ -213,18 +288,24 @@ def round_(g, server, s, label, trigger, reason):
 
 def main(server):
     s = SERVERS[server]
+    ssh = None
+    if server == "sshd":
+        ssh = Ssh()
+        s = dict(s, fault=ssh.login("restart-rig-fault"), spin=ssh.login("restart-rig-spin"), serves=ssh.serves)
     copy = os.path.join(ROOT, "build", f"{server}-restart.img")
     g = None
     try:
         # Inside the try, so a staging that fails part way still removes
         # its copy of the image.
         stage(server, s, copy, drive_qemu.required_env("RIG_BIN", f"test-{server}-restart"))
-        g = drive_qemu.Guest(copy, label=f"[{server}-restart] ")
+        g = drive_qemu.Guest(copy, label=f"[{server}-restart] ", extra_args=ssh.qemu() if ssh else ())
         if not check(g.run([("login:", "root"), ("assword", "root"), ("# ", "")]), "the guest boots to root's shell"):
             return failed
         text = g.transcript()
         check(f"{server}: the restart rig's build" in text, f"{server} is the restart rig's build")
         check(TOO_LARGE not in text, "no supervised image was too large to keep")
+        if ssh:
+            ssh.setup(g)
         ok, what = s["serves"](g)
         check(ok, f"before: {what}")
         round_(g, server, s, "fault", s["fault"], f"EL0 FAULT task={s['slot']}")
@@ -239,10 +320,13 @@ def main(server):
             g.stop()
             with open(os.path.join(ROOT, "build", f"{server}-restart.txt"), "w") as f:
                 f.write(transcript)
+        if ssh:
+            ssh.stop()
         if os.path.exists(copy):
             os.unlink(copy)
     # passwd's two prompt checks, each time it runs: before, and twice a round.
-    want = 4 + 2 * 3 + 2 + (2 * 5 if server == "accountd" else 0)
+    # sshd's three before the rounds (Ssh.setup).
+    want = 4 + 2 * 3 + 2 + (2 * 5 if server == "accountd" else 0) + (3 if server == "sshd" else 0)
     if checks != want and not failed:
         print(f"[FAIL] {checks} checks ran, want {want}", flush=True)
         return 1

@@ -2,7 +2,7 @@ NAME
     sshd - the SSH server
 
 SYNOPSIS
-    exec /bin/sshd
+    (a server: started at boot from SSHD.BIN, never by hand)
 
 DESCRIPTION
     Serves SSH on port 22, one connection at a time. A connection logs in
@@ -11,8 +11,12 @@ DESCRIPTION
 
         ssh -l user board ls /
 
-    Run it as root, with /net mounted (mount -n /net) and a host key made
-    by sshkeygen. It needs a random generator for every key exchange.
+    It starts at every boot, and the kernel restarts it if it faults or
+    hangs. It listens once there is a host key: on a machine with none it
+    says so on the console and waits, and sshkeygen tells it when one is
+    made, printing its answer (sshd: listening on 22). It needs a random
+    generator for every key exchange: a boot with none (Parallels) has no
+    SSH, and sshd says so.
 
     A user may log in with a key listed in their ~/.ssh/authorized_keys,
     in OpenSSH's format, so a line from the Mac's ~/.ssh/id_ed25519.pub

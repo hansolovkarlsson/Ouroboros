@@ -558,6 +558,14 @@ pub const NET_TASK: u64 = 4;
 /// unforgeable, and decide for itself.
 pub const ACCT_TASK: u64 = 5;
 
+/// The **SSH server**'s task slot: the sixth boot-loaded, supervised,
+/// protected server (step 5 of `docs/roadmap/roadmap-ssh.md`, D2). A board
+/// is reached over the network because nobody is at it, so `sshd` must be
+/// there after every boot and come back after a fault, which an ordinary
+/// program started by hand is not. It listens only once it has a usable
+/// host key; [`SSHOP_HOSTKEY`] tells it one has been made.
+pub const SSHD_TASK: u64 = 6;
+
 /// `(offset, chunk ptr, chunk len)` -> `0` on success or
 /// [`SPAWN_ERROR`]. Copies one chunk of a program image into the
 /// kernel's fixed spawn staging buffer ([`SPAWN_STAGING_SIZE`]) at `offset` - the feed
@@ -1402,6 +1410,18 @@ pub const ACCTOP_SALT: u64 = 2;
 /// Replies `0`, or `ACCT_ERR_*` ([`ACCT_ERR_BAD_REQUEST`] for a secret that is
 /// not an upgradable version-1 one).
 pub const ACCTOP_UPGRADE: u64 = 3;
+
+/// **Read the host key again** ([`SSHD_TASK`]): `sshkeygen` sends it after
+/// writing `/etc/ssh/host_ed25519`, so an `sshd` that found no usable key
+/// at boot starts listening, and one already listening takes the new key.
+/// The 40-byte `NP_*`-shaped header alone, no payload. ROOT ONLY, by
+/// [`SENDER_ID`]: anyone may ask, as anyone may ask `accountd`, and
+/// `sshd` answers anyone else with a line saying no.
+///
+/// Replies with a line of text for the caller to print: what `sshd` did
+/// (listening on 22, or why not), or, while it serves a connection, that it
+/// reads the key again when that ends.
+pub const SSHOP_HOSTKEY: u64 = 1;
 
 /// Bytes of a password hash in an `ACCTOP_*` payload: SHA-256's for version 1,
 /// PBKDF2's first 32 for version 2.

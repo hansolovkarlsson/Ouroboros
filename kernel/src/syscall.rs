@@ -1573,7 +1573,9 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
                 // emergency console still works, but the shell wouldn't
                 // render), the network server (4 -
                 // block-syscall-privileged for the NIC), and the account
-                // server (5 - the only task that may write /etc/shadow).
+                // server (5 - the only task that may write /etc/shadow),
+                // and the SSH server (6 - a board reached by nobody at it
+                // must find it there).
                 // The only case where EXIT returns to its caller.
                 return syscall_abi::EXIT_DENIED;
             }

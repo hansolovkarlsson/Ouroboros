@@ -41,9 +41,9 @@ FSD_GATE_BIN := $(FSD_GATE_DIR)/$(USER_TARGET)/release/fsd.bin
 NETD_RESTART_DIR := target/restart-rig
 NETD_RESTART_ELF := $(NETD_RESTART_DIR)/$(USER_TARGET)/release/netd
 NETD_RESTART_BIN := $(NETD_RESTART_DIR)/$(USER_TARGET)/release/netd.bin
-# fsd, cond and accountd built for their restart rigs alone (each one's
+# fsd, cond, accountd and sshd built for their restart rigs alone (each one's
 # `restart-rig` feature), apart from target/ for the reason FSD_GATE_DIR is.
-# One dir for the three: the binaries are named apart, and the crates they
+# One dir for the four: the binaries are named apart, and the crates they
 # share (ulib, syscall-abi, ninep-abi, accounts) are built once, not once a
 # rig (the review of #474). netd's rig keeps NETD_RESTART_DIR.
 RESTART_RIGS_DIR := target/restart-rigs
@@ -56,6 +56,9 @@ COND_RESTART_BIN := $(COND_RESTART_DIR)/$(USER_TARGET)/release/cond.bin
 ACCOUNTD_RESTART_DIR := $(RESTART_RIGS_DIR)
 ACCOUNTD_RESTART_ELF := $(ACCOUNTD_RESTART_DIR)/$(USER_TARGET)/release/accountd
 ACCOUNTD_RESTART_BIN := $(ACCOUNTD_RESTART_DIR)/$(USER_TARGET)/release/accountd.bin
+SSHD_RESTART_DIR := $(RESTART_RIGS_DIR)
+SSHD_RESTART_ELF := $(SSHD_RESTART_DIR)/$(USER_TARGET)/release/sshd
+SSHD_RESTART_BIN := $(SSHD_RESTART_DIR)/$(USER_TARGET)/release/sshd.bin
 UPPER_ELF    := target/$(USER_TARGET)/release/upper
 UPPER_BIN    := target/$(USER_TARGET)/release/upper.bin
 COND_ELF     := target/$(USER_TARGET)/release/cond
@@ -516,7 +519,7 @@ ifeq ($(PROFILE),release)
 CARGO_FLAGS += --release
 endif
 
-.PHONY: all build check-site srcid-begin shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin netd-bin accountd-bin args-bin echo-bin uptime-bin syscost-bin clear-bin ls-bin cat-bin mkdir-bin rmdir-bin touch-bin rm-bin cp-bin mv-bin writeat-bin chmod-bin chown-bin tree-bin pwd-bin printenv-bin rdprobe-bin fpprobe-bin coreprobe-bin stageprobe-bin cursorprobe-bin dirprobe-bin mountprobe-bin logprobe-bin stackprobe-bin randprobe-bin outprobe-bin openprobe-bin dialprobe-bin vtprobe-bin id-bin passwd-bin useradd-bin groupadd-bin usermod-bin clusterkey-bin sshkeygen-bin sshd-bin chello-bin cdemo-bin cfile-bin cleak-bin cfidhold-bin nsdemo-bin cremote-bin cfidwait-bin cbig-bin cwrite-bin cpico-bin cmem-bin cmalloc-bin crename-bin cfstat-bin cargs-bin cargsh-bin cerrno-bin ccreat-bin cenv-bin cenvh-bin cclock-bin cwinsz-bin ctermios-bin cpoll-bin cpp-bin edit-bin write-bin readkey-bin more-bin send-bin recv-bin selftest-bin bootid-bin edtest-bin keyprobe-bin man-bin ping-bin resolve-bin fetch-bin dial-bin serve-bin wc-bin grep-bin head-bin sort-bin esp run run-virtio-console run-usb-kbd run-usb-multi run-usb-hub run-gicv3 image run-image run-image-9p run-image-9p-client run-image-2vm-a run-image-2vm-b run-image-2vm-ext2-a run-image-2vm-ext2-b image-gpt run-image-gpt image-exfat run-image-exfat image-ext2 run-image-ext2 disk run-disk run-sd images-2vm images-2vm-ext2 parallels-hdd sdcard stick bootstick run-bootstick release test check-relocs check-stack-chains check-xhci-barriers check-supervised-images check-statics check-disk-handle check-doc-pointers check-link-layout check-picolibc test-parallels test-keyboard-chain test-usb-hub image-stall test-early-fault test-netdump run-el2 test-el1-drop test-reentrant-session test-async-rmount test-call-interrupt test-held-keys test-run-callback test-run-orphan test-cred-client test-no-identity test-net-config test-net-flood test-echo-reply test-net-dial test-dial-download test-dial-persist test-heap test-malloc test-fpsimd test-spawn-owner test-spawn-size test-spawn-memory test-random test-sshproto test-ssh test-proc-cpus test-boot-log test-stack-free test-sd test-boot-partition test-bootstick test-sdcard test-cond-vt test-nav-keys test-cwinsz test-kbd-queue test-kbd-mode test-kbd-cut test-ctermios test-cpoll test-smp measure-syscost test-listing-walk test-spawn-reads test-write-walk test-stale-cursor test-grow-dir test-edit test-cargs test-cerrno test-cenv test-cclock test-cfenv test-include test-cpp test-unmount test-mount-points test-log-copy test-crename test-mv-into test-fat-link test-mount-gate test-probe-ioerr test-blank-disk test-volume-bound test-ext2-blocks test-long-set test-disk-gate fsd-disk-gate-bin netd-restart-rig-bin fsd-restart-rig-bin cond-restart-rig-bin accountd-restart-rig-bin test-server-children test-fsd-restart test-cond-restart test-accountd-restart test-run-silent test-valid-length test-exfat-names test-fat32-names test-fat-extflags test-mv-undo test-dir-scan test-free-chain test-alloc-batch test-batch-refused clean
+.PHONY: all build check-site srcid-begin shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin netd-bin accountd-bin args-bin echo-bin uptime-bin syscost-bin clear-bin ls-bin cat-bin mkdir-bin rmdir-bin touch-bin rm-bin cp-bin mv-bin writeat-bin chmod-bin chown-bin tree-bin pwd-bin printenv-bin rdprobe-bin fpprobe-bin coreprobe-bin stageprobe-bin cursorprobe-bin dirprobe-bin mountprobe-bin logprobe-bin stackprobe-bin randprobe-bin outprobe-bin openprobe-bin dialprobe-bin vtprobe-bin id-bin passwd-bin useradd-bin groupadd-bin usermod-bin clusterkey-bin sshkeygen-bin sshd-bin chello-bin cdemo-bin cfile-bin cleak-bin cfidhold-bin nsdemo-bin cremote-bin cfidwait-bin cbig-bin cwrite-bin cpico-bin cmem-bin cmalloc-bin crename-bin cfstat-bin cargs-bin cargsh-bin cerrno-bin ccreat-bin cenv-bin cenvh-bin cclock-bin cwinsz-bin ctermios-bin cpoll-bin cpp-bin edit-bin write-bin readkey-bin more-bin send-bin recv-bin selftest-bin bootid-bin edtest-bin keyprobe-bin man-bin ping-bin resolve-bin fetch-bin dial-bin serve-bin wc-bin grep-bin head-bin sort-bin esp run run-virtio-console run-usb-kbd run-usb-multi run-usb-hub run-gicv3 image run-image run-image-9p run-image-9p-client run-image-2vm-a run-image-2vm-b run-image-2vm-ext2-a run-image-2vm-ext2-b image-gpt run-image-gpt image-exfat run-image-exfat image-ext2 run-image-ext2 disk run-disk run-sd images-2vm images-2vm-ext2 parallels-hdd sdcard stick bootstick run-bootstick release test check-relocs check-stack-chains check-xhci-barriers check-supervised-images check-statics check-disk-handle check-doc-pointers check-link-layout check-picolibc test-parallels test-keyboard-chain test-usb-hub image-stall test-early-fault test-netdump run-el2 test-el1-drop test-reentrant-session test-async-rmount test-call-interrupt test-held-keys test-run-callback test-run-orphan test-cred-client test-no-identity test-net-config test-net-flood test-echo-reply test-net-dial test-dial-download test-dial-persist test-heap test-malloc test-fpsimd test-spawn-owner test-spawn-size test-spawn-memory test-random test-sshproto test-ssh test-proc-cpus test-boot-log test-stack-free test-sd test-boot-partition test-bootstick test-sdcard test-cond-vt test-nav-keys test-cwinsz test-kbd-queue test-kbd-mode test-kbd-cut test-ctermios test-cpoll test-smp measure-syscost test-listing-walk test-spawn-reads test-write-walk test-stale-cursor test-grow-dir test-edit test-cargs test-cerrno test-cenv test-cclock test-cfenv test-include test-cpp test-unmount test-mount-points test-log-copy test-crename test-mv-into test-fat-link test-mount-gate test-probe-ioerr test-blank-disk test-volume-bound test-ext2-blocks test-long-set test-disk-gate fsd-disk-gate-bin netd-restart-rig-bin fsd-restart-rig-bin cond-restart-rig-bin accountd-restart-rig-bin sshd-restart-rig-bin test-server-children test-fsd-restart test-cond-restart test-accountd-restart test-sshd-restart test-run-silent test-valid-length test-exfat-names test-fat32-names test-fat-extflags test-mv-undo test-dir-scan test-free-chain test-alloc-batch test-batch-refused clean
 
 # Overridable by `make test-parallels VM_NAME=... CMDS=... BOOT_WAIT=...`.
 VM_NAME     ?= Ouroboros
@@ -572,8 +575,9 @@ netd-restart-rig-bin:
 	cargo build -p netd --target $(USER_TARGET) --release --features restart-rig --target-dir $(NETD_RESTART_DIR)
 	"$(OBJCOPY)" --strip-all $(NETD_RESTART_ELF) $(NETD_RESTART_BIN)
 
-# The restart rigs' fsd, cond and accountd (see FSD_RESTART_DIR): staged by
-# test-server-restart.py on a copy of esp.img, never by `esp`.
+# The restart rigs' fsd, cond, accountd and sshd (see FSD_RESTART_DIR): staged
+# by test-server-restart.py on a copy of esp.img (espext2.img for sshd), never
+# by `esp`.
 fsd-restart-rig-bin:
 	cargo build -p fsd --target $(USER_TARGET) --release --features restart-rig --target-dir $(FSD_RESTART_DIR)
 	"$(OBJCOPY)" --strip-all $(FSD_RESTART_ELF) $(FSD_RESTART_BIN)
@@ -583,6 +587,9 @@ cond-restart-rig-bin:
 accountd-restart-rig-bin:
 	cargo build -p accountd --target $(USER_TARGET) --release --features restart-rig --target-dir $(ACCOUNTD_RESTART_DIR)
 	"$(OBJCOPY)" --strip-all $(ACCOUNTD_RESTART_ELF) $(ACCOUNTD_RESTART_BIN)
+sshd-restart-rig-bin:
+	cargo build -p sshd --target $(USER_TARGET) --release --features restart-rig --target-dir $(SSHD_RESTART_DIR)
+	"$(OBJCOPY)" --strip-all $(SSHD_RESTART_ELF) $(SSHD_RESTART_BIN)
 
 # The disk-gate rig's fsd (see FSD_GATE_DIR): staged by test-long-set.py
 # --disk-gate on a copy of esp.img, never by `esp`.
@@ -805,8 +812,9 @@ clusterkey-bin:
 	cargo build -p clusterkey --target $(USER_TARGET) --release
 	"$(OBJCOPY)" --strip-all $(CLUSTERKEY_ELF) $(CLUSTERKEY_BIN)
 
-# SSH (docs/roadmap/roadmap-ssh.md step 4): sshkeygen makes the host key,
-# sshd serves port 22. /bin programs until step 5 supervises sshd.
+# SSH (docs/roadmap/roadmap-ssh.md steps 4 and 5): sshkeygen (/bin) makes the
+# host key, and sshd, the supervised server in slot 6 (EFI/ORBS/SSHD.BIN),
+# serves port 22.
 sshkeygen-bin:
 	cargo build -p sshkeygen --target $(USER_TARGET) --release
 	"$(OBJCOPY)" --strip-all $(SSHKEYGEN_ELF) $(SSHKEYGEN_BIN)
@@ -1321,6 +1329,7 @@ esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin n
 	cp $(COND_BIN) $(ESP_DIR)/EFI/ORBS/COND.BIN
 	cp $(NETD_BIN) $(ESP_DIR)/EFI/ORBS/NETD.BIN
 	cp $(ACCTD_BIN) $(ESP_DIR)/EFI/ORBS/ACCOUNTD.BIN
+	cp $(SSHD_BIN) $(ESP_DIR)/EFI/ORBS/SSHD.BIN
 	cp $(ARGS_BIN) $(ESP_DIR)/EFI/ORBS/ARGS.BIN
 	printf '\\EFI\\ORBS\\SH.BIN' > $(ESP_DIR)/EFI/ORBS/INIT.CFG
 	# The boot counter's ESP store (kernel/src/bootid.rs): one fixed-width
@@ -1374,7 +1383,6 @@ esp: srcid-begin build shell-bin hello-bin pong-bin fsd-bin upper-bin cond-bin n
 	cp $(USERMOD_BIN) $(ESP_DIR)/bin/USERMOD
 	cp $(CLUSTERKEY_BIN) $(ESP_DIR)/bin/CLUSTERKEY
 	cp $(SSHKEYGEN_BIN) $(ESP_DIR)/bin/SSHKEYGEN
-	cp $(SSHD_BIN) $(ESP_DIR)/bin/SSHD
 	cp $(CHELLO_BIN) $(ESP_DIR)/bin/CHELLO
 	cp $(CDEMO_BIN) $(ESP_DIR)/bin/CDEMO
 	cp $(CFILE_BIN) $(ESP_DIR)/bin/CFILE
@@ -2498,6 +2506,15 @@ test-cond-restart: image cond-restart-rig-bin
 test-accountd-restart: image accountd-restart-rig-bin
 	RIG_BIN=$(ACCOUNTD_RESTART_BIN) python3 scripts/test-server-restart.py accountd
 
+# sshd faulted and spun on request (a login as restart-rig-fault or
+# restart-rig-spin), restarted from the image the kernel kept, and serving
+# the Mac's ssh again: the pattern of test-accountd-restart, on the ext2
+# image, since sshd uses a host key only where the filesystem has modes
+# (scripts/test-server-restart.py, SSH step 5). Run it whenever sshd, the
+# supervisor or slot 6 changes.
+test-sshd-restart: image-ext2 sshd-restart-rig-bin
+	RIG_BIN=$(SSHD_RESTART_BIN) python3 scripts/test-server-restart.py sshd
+
 # netd's client sends a user credential (step 8 of docs/roadmap/roadmap-user-keys.md,
 # scripts/test-cred-client.py): on the two-node ext2 pair, `user` logged in on B
 # is served at A by a path verb, a keyed session and `cpu`; after the logout, or
@@ -3471,14 +3488,16 @@ test:
 	@# same reason.
 	@echo "== cargo clippy -p netd --features restart-rig"
 	@cargo clippy -q -p netd --target $(USER_TARGET) --release --features restart-rig --target-dir $(NETD_RESTART_DIR) -- -D warnings || exit 1
-	@# fsd's, cond's and accountd's restart-rig features (their restart
-	@# rigs' builds), for the same reason.
+	@# fsd's, cond's, accountd's and sshd's restart-rig features (their
+	@# restart rigs' builds), for the same reason.
 	@echo "== cargo clippy -p fsd --features restart-rig"
 	@cargo clippy -q -p fsd --target $(USER_TARGET) --release --features restart-rig --target-dir $(FSD_RESTART_DIR) -- -D warnings || exit 1
 	@echo "== cargo clippy -p cond --features restart-rig"
 	@cargo clippy -q -p cond --target $(USER_TARGET) --release --features restart-rig --target-dir $(COND_RESTART_DIR) -- -D warnings || exit 1
 	@echo "== cargo clippy -p accountd --features restart-rig"
 	@cargo clippy -q -p accountd --target $(USER_TARGET) --release --features restart-rig --target-dir $(ACCOUNTD_RESTART_DIR) -- -D warnings || exit 1
+	@echo "== cargo clippy -p sshd --features restart-rig"
+	@cargo clippy -q -p sshd --target $(USER_TARGET) --release --features restart-rig --target-dir $(SSHD_RESTART_DIR) -- -D warnings || exit 1
 	@# The host 9P peer's docstring lists which verbs it serves, and nothing
 	@# compared that prose to its dispatch chain - so when a range test silently
 	@# swallowed the five fid verbs, the prose went on claiming otherwise. This

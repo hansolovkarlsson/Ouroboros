@@ -464,6 +464,9 @@ pub enum LoaderError {
     /// [`ACCT_PATH`] couldn't be read - kept distinct so a missing account
     /// server is named for what it is.
     Accountd(uefi::fs::Error),
+    /// [`SSHD_PATH`] couldn't be read - kept distinct so a missing SSH
+    /// server is named for what it is.
+    Sshd(uefi::fs::Error),
     Alloc(uefi::Error),
     /// File is smaller than a bare ELF header, or a header/table field
     /// points past the end of the file - either a corrupt/truncated file
@@ -526,6 +529,7 @@ impl core::fmt::Display for LoaderError {
             LoaderError::Cond(e) => write!(f, "couldn't read {CON_PATH}: {e}"),
             LoaderError::Netd(e) => write!(f, "couldn't read {NET_PATH}: {e}"),
             LoaderError::Accountd(e) => write!(f, "couldn't read {ACCT_PATH}: {e}"),
+            LoaderError::Sshd(e) => write!(f, "couldn't read {SSHD_PATH}: {e}"),
             LoaderError::ProgramEmpty => write!(f, "program named in {CONFIG_PATH} is empty"),
             LoaderError::Alloc(e) => write!(f, "couldn't allocate memory for the program: {e}"),
             LoaderError::Truncated => write!(f, "program file is truncated or has an invalid ELF header/table offset"),
@@ -722,13 +726,36 @@ pub fn load_accountd() -> Result<LoadedProgram, LoaderError> {
     }
     // Report WHY: a full registry and an oversized image are different
     // problems with different fixes, and naming the wrong one sends the
-    // reader to measure a binary that was never too big. accountd takes the
-    // LAST free MAX_SUPERVISED slot, so this is the call site where a full
-    // registry stops being theoretical.
+    // reader to measure a binary that was never too big.
     if let Some(why) = crate::supervisor::register(syscall_abi::ACCT_TASK as usize, &program_bytes).why()
     {
         log::warn!(
             "Ouroboros kernel: ACCOUNTD.BIN - {} - the account server won't be restartable this boot",
+            why
+        );
+    }
+    load_elf_into_el0_region(&program_bytes)
+}
+
+/// The SSH server's image. Missing SSHD.BIN is not fatal: the board is
+/// reached at its console alone, as it was before there was one.
+const SSHD_PATH: &str = "\\EFI\\ORBS\\SSHD.BIN";
+
+/// Loads the SSH server ([`SSHD_PATH`]) - the [`load_accountd`] shape.
+pub fn load_sshd() -> Result<LoadedProgram, LoaderError> {
+    let fs_proto = boot::get_image_file_system(boot::image_handle()).map_err(LoaderError::Protocol)?;
+    let mut fs = FileSystem::new(fs_proto);
+    let path = CString16::try_from(SSHD_PATH).unwrap();
+    let program_bytes = fs.read(path.as_ref()).map_err(LoaderError::Sshd)?;
+    if program_bytes.is_empty() {
+        return Err(LoaderError::ProgramEmpty);
+    }
+    // Report WHY, as the others do. sshd takes the LAST free
+    // MAX_SUPERVISED slot, so this is the call site where a full registry
+    // stops being theoretical.
+    if let Some(why) = crate::supervisor::register(syscall_abi::SSHD_TASK as usize, &program_bytes).why() {
+        log::warn!(
+            "Ouroboros kernel: SSHD.BIN - {} - the SSH server won't be restartable this boot",
             why
         );
     }

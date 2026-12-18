@@ -83,7 +83,7 @@ use crate::tasks;
 const IMAGE_ARENA: usize = 768 * 1024;
 
 /// How many servers can be supervised at once. **Exactly saturated today** by
-/// fsd/cond/netd/accountd, so a FIFTH server needs this raised. An entry
+/// fsd/cond/netd/accountd/sshd, so a SIXTH server needs this raised. An entry
 /// costs only its bookkeeping now; its image's bytes come from
 /// [`IMAGE_ARENA`], so this is a count, not a memory trade.
 ///
@@ -91,7 +91,7 @@ const IMAGE_ARENA: usize = 768 * 1024;
 /// not fit, because with no slack left the next server to move out of the
 /// kernel is the one that hits this, and a warning blaming the arena would
 /// send its reader to measure images that were never the problem.
-const MAX_SUPERVISED: usize = 4;
+const MAX_SUPERVISED: usize = 5;
 
 /// Per-boot restart cap per server (covers crashes *and* wedges together):
 /// a server that fails on its own startup would otherwise restart forever.
