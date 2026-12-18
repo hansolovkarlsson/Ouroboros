@@ -27,10 +27,18 @@
 //!   died.
 //!
 //! **Its mailbox.** Every message it takes is answered: the supervisor's
-//! ping (and an unprompted ack once a tick, as netd sends, since a nap or a
-//! call to netd is a wait the ping cannot wake), and any call, which would
-//! otherwise wait for good. A command's output is the one thing it takes
-//! and does not answer.
+//! ping, and any call, which would otherwise wait for good. A command's
+//! output is the one thing it takes and does not answer.
+//!
+//! **An ack once a tick** ([`beat`]), unprompted, as netd sends from its
+//! busy loops. `sshd` never comes back to a blocking receive while it
+//! listens or serves, so nothing else tells the supervisor it is making
+//! progress, and it was taken for a loop wedge at its listener (seen
+//! runnable 128 ticks running) and restarted, in a `test-ssh` and a
+//! `test-sshd-restart` of 2026-12-18 without the ack. The reason it was
+//! seen runnable is not known: a one-tick nap should be asleep at the next
+//! tick, and three runs without the ack, one under heavy load on the
+//! host, passed.
 //!
 //! **Who may log in (D5).** A user whose `<home>/.ssh/authorized_keys`, in
 //! OpenSSH's format, holds the key. The file, `.ssh` and the home directory
@@ -214,10 +222,10 @@ static LAST_BEAT: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// "Alive" to the supervisor, at most once a tick (netd's heartbeat). A
 /// `MSG_REPLY` to `KERNEL_SENDER` is taken as the ack of a ping whether or
-/// not one was sent, and clears the count that sends one: `sshd` naps and
-/// calls netd, waits no ping wakes, so a ping could otherwise time out
-/// behind one. A wedged `sshd` never gets here, and the passive check
-/// still catches it.
+/// not one was sent, and it starts the passive count over
+/// (`supervisor::note_ack`), which is what a listening `sshd` needs (the
+/// module doc). A wedged `sshd` never gets here, and the passive check
+/// still catches it; a blocked one never sends it, and the ping does.
 fn beat() {
     let t = ulib::get_ticks();
     if LAST_BEAT.swap(t, Ordering::Relaxed) != t {

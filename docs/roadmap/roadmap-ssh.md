@@ -633,14 +633,20 @@ same way; a `SPAWN` that answered with the identity would close both.
   may be starting, or restarting, or still holding port 22 for an
   `sshd` that died. netd closes a dead owner's slots at the top of every
   pass, so a restarted `sshd` listens again within a second.
-- **No unprompted ack.** netd sends one from its busy loops. `sshd`
-  sent one too, once a tick, until a control with it a no-op passed
-  `test-ssh` whole, under 24 busy loops on the Mac's 12 cores as well.
-  The reason: every wait but the key's is a one-tick nap, and a nap
-  started after a tick is still asleep at the next one, so the
-  supervisor sees `sshd` blocked and its runnable count starts over. A
-  probe that logged every ping `sshd` took saw one in a whole run, during
-  the key's wait, where `mail()` answers it.
+- **An unprompted ack once a tick**, as netd sends from its busy loops.
+  It was taken out once: a control with it a no-op passed `test-ssh`
+  whole, under 24 busy loops on the Mac's 12 cores as well, and a probe
+  logging every ping `sshd` took saw one in a whole run, during the
+  key's wait, where `mail()` answers it. The argument was that a one-tick
+  nap started after a tick is still asleep at the next one, so the
+  supervisor sees `sshd` blocked and starts its runnable count over. The
+  argument was wrong, or incomplete: the batch of rigs run after it had
+  `sshd` restarted for a loop wedge ("no progress (runnable)") at its
+  listener while the console was typed at, in `test-ssh` and in
+  `test-sshd-restart`, and the ack went back. Why it is seen runnable is
+  not known. Three runs without it passed and two failed, so those two
+  rigs fail without it some of the time and no more, which is a weak
+  check.
 - **Rigs that named slots.** Four assumed 6 was the first spawnable slot
   (`test-keyboard-chain`, `test-held-keys`, `test-async-rmount`,
   `test-cred-client`) and now name 7.
@@ -663,8 +669,8 @@ Each control failed as it should:
 - `mail()` leaving the ping unanswered: `test-ssh` failed only the
   restart check, `sshd` restarted for a ping timeout while it waited for
   its key. The first of two such runs also showed two restarts for a
-  runnable wedge later, while it listened. The second did not, and no
-  run of the shipped build has shown one.
+  runnable wedge later, while it listened: the fault the unprompted ack
+  answers, seen first here.
 
 **6. Capacity and keepalive (D7, D8).**
 - `MAX_DIAL` raised.
