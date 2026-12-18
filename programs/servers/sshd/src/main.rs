@@ -671,6 +671,10 @@ struct Session<'a> {
     /// `pend`, and with both held nothing more is taken.
     side: [u8; abi::MSG_MAX_LEN as usize],
     side_len: usize,
+    /// The command was ended for a client that stopped reading: its
+    /// messages still queued are dropped, so others' mail gets through
+    /// (the client gets a whole prefix, as it would have anyway).
+    dropping: bool,
     /// Messages taken since the command was seen to have ended. The
     /// mailbox is a FIFO `MSG_QUEUE_DEPTH` deep, so once that many are
     /// taken all the command sent is out, however many others send: an
@@ -722,6 +726,7 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
     // (the review of #540: both waited for the connection's end).
     let mut drained = false;
     let mut taken = 0;
+    let mut scratch = [0u8; abi::MSG_MAX_LEN as usize];
     loop {
         if s.pend_len > 0 && cap - s.ring_len >= s.pend_len {
             let tail = (s.ring_head + s.ring_len) % cap;
@@ -738,13 +743,20 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             s.side_len = 0;
             continue;
         }
-        if taken == MAIL_PASS || s.side_len > 0 {
+        if taken == MAIL_PASS || (s.side_len > 0 && !s.dropping) {
             // A pass's worth, the rest after a beat (see MAIL_PASS); or two
             // of the command's held, until the client reads.
             break;
         }
         let into_side = s.pend_len > 0;
-        let buf = if into_side { &mut s.side } else { &mut s.pend };
+        let into_scratch = s.side_len > 0;
+        let buf = if into_scratch {
+            &mut scratch[..]
+        } else if into_side {
+            &mut s.side[..]
+        } else {
+            &mut s.pend[..]
+        };
         let r = syscall4(abi::MSG_TRY_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0);
         if r == abi::NO_MSG || ulib::is_fs_error(r) {
             drained = true;
@@ -767,6 +779,9 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             }
             continue;
         }
+        if into_scratch {
+            continue; // the ended command's, dropped (see `dropping`)
+        }
         // A zero-length message is its end of stream; its exit says the same.
         if into_side {
             s.side_len = len;
@@ -786,6 +801,7 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             s.child = None;
             s.status = Some(KILLED);
             s.since_end = Some(0);
+            s.dropping = true;
             const WHY: &[u8] = b"sshd: the client stopped reading, so the command was ended\n";
             s.err[..WHY.len()].copy_from_slice(WHY);
             s.err_len = WHY.len();
@@ -865,6 +881,7 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
         pend_len: 0,
         side: [0; abi::MSG_MAX_LEN as usize],
         side_len: 0,
+        dropping: false,
         since_end: None,
         last_take: 0,
         err: [0; 96],
