@@ -46,7 +46,7 @@ make esp                    # stage the full ESP directory layout
 
 The workspace has 62 crates: `kernel` (a UEFI application,
 `aarch64-unknown-uefi`); every userland program under `programs/` (the
-shell, the four servers, and the `/bin` commands, `aarch64-unknown-none`);
+shell, the five servers, and the `/bin` commands, `aarch64-unknown-none`);
 and the shared libraries both sides import, of which `syscall-abi` is the
 one that matters most, since it is why syscall numbers can never silently
 drift. Userland
@@ -630,7 +630,7 @@ statuses). `NO_FS` (`MAX-1`) means no filesystem is mounted this boot.
 | 7–14 | *(gap)* | | *Deliberate gaps: the old `fs_*` syscalls: the filesystem lives in userland now (the fsd server); their contracts survive as the `FSOP_*` request protocol below* |
 | 15 | `read_char` | none | Blocking read: the task is suspended until a byte arrives and it owns the keyboard |
 | 16 | `spawn` | staged total len | Start a program image previously fed in via `spawn_stage` as a new task alongside the caller; returns the new task's slot index. Only the task that staged may spawn, and the staging is released whatever the answer (a total of 0 is how a stager gives up: refused as empty, released) |
-| 17 | `exit` | code | Destroy the calling task; status kept (masked to 0–255) until `wait`ed. Slots 0–5 (the shell, idle, and the four servers) refused (`EXIT_DENIED`) |
+| 17 | `exit` | code | Destroy the calling task; status kept (masked to 0–255) until `wait`ed. Slots 0–6 (the shell, idle, and the five servers) refused (`EXIT_DENIED`) |
 | 18 | `task_state` | index | `UNUSED`/`RUNNABLE`/`BLOCKED`/`ZOMBIE`, or `TASK_STATE_INVALID` past the last slot |
 | 19 | `kill` | index | Destroy another task (reaps immediately). The permanent slots (below the first spawnable one) refused with `TASK_ERR_PROTECTED`, the caller's own slot with `TASK_ERR_SELF` |
 | 80 | `kill_id` | packed task identity | `kill` of the task that identity names and of no other (a slot outlives its occupant); collects one that has already exited, without blocking |

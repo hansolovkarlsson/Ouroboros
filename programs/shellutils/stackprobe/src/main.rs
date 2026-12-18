@@ -5,7 +5,7 @@
 //! prints both answers:
 //!
 //! ```text
-//! stackprobe: slot 6 size 57344 free 56912 then 48176
+//! stackprobe: slot 7 size 57344 free 56912 then 48176
 //! ```
 //!
 //! `stackprobe <levels> [zero] [hold]`. `zero` writes zeros where the default

@@ -627,8 +627,8 @@ make test-async-rmount        # rebuilds the image, then the three boots (script
    inside the guest's 5 s deadline and past the driver's ~2.5 s between the
    two `cat`s; at 1.5 s the reply landed before the second caller existed and
    the check could not fail, measured);
-   `exec /bin/cat /mnt/h/HELLO.TXT` parks as task 6, `kill 6`, then `cat
-   /mnt/h/SUB/NOTE.TXT` takes slot 6 and parks too. The first reply lands
+   `exec /bin/cat /mnt/h/HELLO.TXT` parks as task 7, `kill 7`, then `cat
+   /mnt/h/SUB/NOTE.TXT` takes slot 7 and parks too. The first reply lands
    while the second caller is parked and must reach nobody: the second `cat`
    prints the note. Control: a kernel sending the parked reply by SLOT
    (revert the identity arm in `syscall.rs`'s `MSG_SEND`) hands the second
@@ -731,8 +731,8 @@ python3 scripts/drive-qemu.py --hostfwd=tcp::5640-:564 build/esp.img \
 
 `touch` never ends its stream, so the child exits into a zombie while the
 connection still names its slot; the third step keys on the kernel's exit
-line, `ps` shows slot 6 as *exited*, `wait 6` reaps it, and the `ping` lands
-in slot 6. Expected: `reply from 10.0.2.2`. Against the pre-fix `netd` the
+line, `ps` shows slot 7 as *exited*, `wait 7` reaps it, and the `ping` lands
+in slot 7. Expected: `reply from 10.0.2.2`. Against the pre-fix `netd` the
 ping's request is captured as the child's output and the prompt never
 returns (the harness times out on the last steps). The same `--hostfwd` rig
 with `run 'ls /'` is the control: the host prints the guest's root listing,

@@ -931,7 +931,10 @@ not yet checked on this tree are marked (predicted).
       host, with the Mac's `ssh` run against it (`make test-sshproto`, in
       `make test`). **Step 4 done 2026-12-17:** `sshd` and `sshkeygen` on
       QEMU, a command over SSH from the Mac's `ssh` (`make test-ssh`).
-      Step 5, `sshd` as a supervised server, is next.
+      **Step 5 done 2026-12-18:** `sshd` is the supervised server in slot
+      6, listening once `sshkeygen` has made a host key and restarted after
+      a fault or a wedge (`make test-sshd-restart`). Step 6, capacity and
+      keepalive, is next.
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now

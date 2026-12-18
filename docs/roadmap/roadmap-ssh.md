@@ -601,6 +601,71 @@ same way; a `SPAWN` that answered with the identity would close both.
   `sshd` faulted on request, restarted from its image, and serving the
   next `ssh`.
 
+**Done 2026-12-18.** `sshd` is loaded from `EFI/ORBS/SSHD.BIN` into slot
+6 (`SSHD_TASK`) at boot and restarted from its kept image:
+- **The slots.** `NUM_TASKS` 12 and `FIRST_SPAWNABLE` 7, so five slots
+  are still spawnable; `MAX_SUPERVISED` 5. The five kept images take
+  550 KB of the 768 KB arena (`sshd` 111 KB).
+- **Its capabilities.** Slot 6 holds `TO_FSD`, `TO_CON` and `TO_NET`.
+  Every spawnable slot gains `TO_SSHD`, as every one holds `TO_ACCT`,
+  for one op: `SSHOP_HOSTKEY`, "read the host key again", which `sshd`
+  takes from root alone, by `SENDER_ID`.
+- **What a server cannot do that a program could.** It cannot exit (the
+  kernel refuses `EXIT` to a protected slot, and `ulib::exit` then
+  spins, which the supervisor would take for a wedge). So without root
+  or `RANDOM`, neither of which comes later in a boot, it parks: it
+  says why and answers its mailbox for good. It has no shell to
+  `mount -n /net`, so it binds `/net` itself with `NS_SET`.
+- **No host key, no slot.** Without a usable key `sshd` takes no
+  `/net/tcp` slot and blocks in `MSG_RECV`. `sshkeygen` sends
+  `SSHOP_HOSTKEY` once it has written one and prints `sshd`'s answer:
+  `sshd: listening on 22`, or why not. No image has a key until
+  `sshkeygen` runs, and FAT32 cannot hold one, so on every rig but the
+  SSH ones `sshd` holds nothing at netd (D7's three slots stay three)
+  and reads nothing more from the disk. Polling for the key was the
+  alternative, and it would put reads under the rigs that count them.
+- **Every message answered.** A call `sshd` takes and drops would leave
+  its caller waiting for good, so every message but a command's output
+  is answered: the supervisor's ping, a root's `SSHOP_HOSTKEY` (during a
+  connection, with "it reads the key again when that ends"), anything
+  else with a line saying no.
+- **The listener** is tried again each second until netd gives it: netd
+  may be starting, or restarting, or still holding port 22 for an
+  `sshd` that died. netd closes a dead owner's slots at the top of every
+  pass, so a restarted `sshd` listens again within a second.
+- **No unprompted ack.** netd sends one from its busy loops. `sshd`
+  sent one too, once a tick, until a control with it a no-op passed
+  `test-ssh` whole, under 24 busy loops on the Mac's 12 cores as well.
+  The reason: every wait but the key's is a one-tick nap, and a nap
+  started after a tick is still asleep at the next one, so the
+  supervisor sees `sshd` blocked and its runnable count starts over. A
+  probe that logged every ping `sshd` took saw one in a whole run, during
+  the key's wait, where `mail()` answers it.
+- **Rigs that named slots.** Four assumed 6 was the first spawnable slot
+  (`test-keyboard-chain`, `test-held-keys`, `test-async-rmount`,
+  `test-cred-client`) and now name 7.
+
+The checks:
+- `make test-sshd-restart`, 15 checks: before the rounds, `sshd` booted
+  with no host key says so and does not listen, and `sshkeygen`'s answer
+  is `listening on 22`; then a login as `restart-rig-fault` faults the
+  rig's build and `restart-rig-spin` spins it, each restarted and
+  serving the Mac's `ssh -l user id` after.
+- `make test-ssh` boots with the supervised `sshd` (no `mount -n /net`,
+  no `exec /bin/sshd`), 23 checks, two new: `sshd` waits for its key,
+  and the supervisor never restarted it, through the 45 s stall and the
+  60 s idle login.
+
+Each control failed as it should:
+- `register` refusing slot 6: `test-sshd-restart` failed 7 of 15, the
+  seven `accountd`'s control fails. `MAX_SUPERVISED` left at 4 never
+  reached the rig: `make esp`'s check refused five images.
+- `mail()` leaving the ping unanswered: `test-ssh` failed only the
+  restart check, `sshd` restarted for a ping timeout while it waited for
+  its key. The first of two such runs also showed two restarts for a
+  runnable wedge later, while it listened. The second did not, and no
+  run of the shipped build has shown one.
+
 **6. Capacity and keepalive (D7, D8).**
 - `MAX_DIAL` raised.
 - Two sessions at once, and a third refused cleanly.

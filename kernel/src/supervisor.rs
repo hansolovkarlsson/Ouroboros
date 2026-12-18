@@ -79,7 +79,8 @@ use crate::tasks;
 /// not be restarted cannot be staged. It reads this line, so keep its shape.
 ///
 /// The same 768 KB of kernel `.bss` the four fixed slots took, against
-/// 414 KB of images today (fsd 197, netd 168, accountd 36, cond 14).
+/// 550 KB of images on 2026-12-18 (fsd 208, netd 180, sshd 111, accountd
+/// 35, cond 14), read by `make esp`'s check.
 const IMAGE_ARENA: usize = 768 * 1024;
 
 /// How many servers can be supervised at once. **Exactly saturated today** by
