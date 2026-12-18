@@ -2661,9 +2661,12 @@ test-sshproto:
 # boot of a copy of the ext2 image with a host port forwarded to the guest's
 # 22; in the guest sshkeygen, the user's authorized_keys and `exec
 # /bin/sshd`; from the Mac `ssh -l user`: id (as the user), ls /, uptime, an
-# unknown command (127), a file over 64 KiB byte for byte, a second
-# connection; controls refused: another key, root with no keys, another
-# host key, authorized_keys writable by others. A few minutes. Run it
+# unknown command (127), a file over 64 KiB byte for byte, 256 KiB of
+# outprobe under rekeys, a second connection; a client stopped 45 s ends
+# the command visibly, a command that faults at once gets 255, a long or
+# escaped command is shown safely, a login with no command is closed at
+# 60 s; controls refused: another key, root with no keys, another host
+# key, authorized_keys writable by others. About three minutes. Run it
 # whenever sshd, sshkeygen, sshproto or the /net/tcp dial-in path changes.
 test-ssh: image-ext2
 	python3 scripts/test-ssh.py

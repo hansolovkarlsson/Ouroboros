@@ -28,16 +28,24 @@
 //! limit, closed by D6(b)). A command that cannot be found exits 127, one
 //! that cannot be read 126, each with a line on the client's stderr.
 //!
-//! **Flow control.** A message is taken from the mailbox only once the last
-//! one has gone into the engine, which takes only what the client's window
-//! and its output buffer have room for, and the engine's output goes to the
-//! connection only as fast as netd takes it. A command whose output outruns
-//! the connection is held in its `pipe_out`, which gives up on a message
-//! after 150 ticks (3 s) with the mailbox full: a limit of `pipe_out`, met
-//! only by a connection stalled that long.
+//! **Flow control.** The command's messages go into a buffer of
+//! `OUT_RING` bytes whenever there is room, and the engine is fed from it
+//! as the client's window and the engine's own buffer allow; the engine's
+//! output goes to the connection as fast as netd takes it. When the buffer
+//! is full one message is held, and the command waits in `pipe_out`. That
+//! wait cannot be left to `pipe_out`, which gives up on a message after
+//! 150 ticks with the mailbox full and goes on: the client would get its
+//! output with a hole in it and status 0 (the review of #539, seen with a
+//! 45 s stall). So a message held for `STALL_TICKS` (100) since the last
+//! one was taken ends the command, with status 255 and a line on the
+//! client's stderr. Any message still waiting started after that last
+//! take, on the same clock, so none has been given up on yet: the client
+//! gets a whole prefix of the output and is told the rest is missing.
 //!
-//! **Timeouts.** A connection that has not logged in after 60 s is closed
-//! (the engine leaves that to its caller). A client that vanishes is
+//! **Timeouts.** A connection with no command 60 s after it opened is
+//! closed, logged in or not (the engine leaves both to its caller): until
+//! the command there is nothing to send, so a client gone would never be
+//! noticed (the review of #539). A client that vanishes is
 //! noticed when there is something to send it: netd gives up on a segment
 //! after its retries (about 2 s) and the connection reads `Reset`. netd's
 //! idle reap never closes it, since every read of `data` here counts as
@@ -54,7 +62,13 @@ use syscall_abi as abi;
 use ulib::{con_write, syscall, syscall4};
 
 const PORT: &[u8] = b"22";
-const LOGIN_GRACE_US: u64 = 60_000_000;
+/// From the connection to its command: login and the `exec` request.
+const COMMAND_GRACE_US: u64 = 60_000_000;
+/// The command's output buffered here while the client is slower.
+const OUT_RING: usize = 512 * 1024;
+/// How long a message may be held, in ticks, before the command is ended:
+/// under `pipe_out`'s 150, on the same clock.
+const STALL_TICKS: u64 = 100;
 /// After the exit status, how long the client has to close the channel
 /// before the connection is closed under it.
 const LINGER_US: u64 = 10_000_000;
@@ -141,6 +155,27 @@ fn parse_decimal(b: &[u8]) -> Option<u64> {
         v = v * 10 + (c - b'0') as u64;
     }
     Some(v)
+}
+
+/// A client's byte as it may be shown: printable ASCII as it is, anything
+/// else `?`. The console parses escape sequences, and a C1 byte is one.
+fn shown(b: u8) -> u8 {
+    if (0x20..0x7f).contains(&b) {
+        b
+    } else {
+        b'?'
+    }
+}
+
+/// `bytes` from a client on the console, each through [`shown`].
+fn con_write_shown(bytes: &[u8]) {
+    for chunk in bytes.chunks(64) {
+        let mut b = [0u8; 64];
+        for (d, &c) in b.iter_mut().zip(chunk) {
+            *d = shown(c);
+        }
+        con_write(&b[..chunk.len()]);
+    }
 }
 
 fn now_us() -> u64 {
@@ -423,6 +458,13 @@ fn stage(path: &str, read: &mut [u8]) -> Result<u64, u64> {
 
 /// The command's status once it has ended, reaping it; `None` while it runs.
 fn ended(c: Child) -> Option<u32> {
+    // Gone before its identity was read: commands run on the other cores,
+    // so one that faults at once can be freed between SPAWN and
+    // TASK_IDENTITY. Its slot then answers GET_ID_ERR on both sides of the
+    // test below, and it would never end (the review of #539).
+    if c.id == abi::GET_ID_ERR {
+        return Some(KILLED);
+    }
     if ulib::task_identity(c.slot) != c.id {
         return Some(KILLED); // killed: a killed task leaves no status
     }
@@ -439,7 +481,7 @@ fn ended(c: Child) -> Option<u32> {
 }
 
 /// One connection's state beside the engine.
-struct Session {
+struct Session<'a> {
     /// The command, while it runs.
     child: Option<Child>,
     /// Its identity, kept after it ends: its last messages may still be
@@ -447,10 +489,15 @@ struct Session {
     child_id: u64,
     /// Its status, once it has ended or could not start.
     status: Option<u32>,
-    /// A message taken from the mailbox and not yet all in the engine.
+    /// The command's output not yet in the engine, `OUT_RING` bytes.
+    ring: &'a mut [u8],
+    ring_head: usize,
+    ring_len: usize,
+    /// A message taken from the mailbox that the ring had no room for.
     pend: [u8; abi::MSG_MAX_LEN as usize],
-    pend_off: usize,
     pend_len: usize,
+    /// When the last message was taken (ticks).
+    last_take: u64,
     /// A line for the client's stderr, and how much of it is sent.
     err: [u8; 96],
     err_len: usize,
@@ -469,15 +516,32 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
         s.err_sent += k;
         moved |= k > 0;
     }
+    // The ring into the engine, oldest first.
+    let cap = s.ring.len();
+    while s.ring_len > 0 {
+        let run = s.ring_len.min(cap - s.ring_head);
+        let k = server.send_data(&s.ring[s.ring_head..s.ring_head + run]);
+        s.ring_head = (s.ring_head + k) % cap;
+        s.ring_len -= k;
+        moved |= k > 0;
+        if k < run {
+            break; // the window or the engine's buffer is full
+        }
+    }
+    // The mailbox into the ring, a held message first.
     let mut drained = s.child_id == 0;
     loop {
-        if s.pend_off < s.pend_len {
-            let k = server.send_data(&s.pend[s.pend_off..s.pend_len]);
-            s.pend_off += k;
-            moved |= k > 0;
-            if s.pend_off < s.pend_len {
-                break; // the window or the buffer is full
+        if s.pend_len > 0 {
+            if cap - s.ring_len < s.pend_len {
+                break; // held
             }
+            let tail = (s.ring_head + s.ring_len) % cap;
+            for (i, &b) in s.pend[..s.pend_len].iter().enumerate() {
+                s.ring[(tail + i) % cap] = b;
+            }
+            s.ring_len += s.pend_len;
+            s.pend_len = 0;
+            moved = true;
         }
         if s.child_id == 0 {
             break;
@@ -491,11 +555,23 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             continue; // not the command's
         }
         // A zero-length message is its end of stream; its exit says the same.
-        s.pend_off = 0;
         s.pend_len = ((r & 0xffff_ffff) as usize).min(s.pend.len());
+        s.last_take = ulib::get_ticks();
         moved = true;
     }
     if let Some(c) = s.child {
+        if s.pend_len > 0 && ulib::get_ticks().saturating_sub(s.last_take) > STALL_TICKS {
+            // The client stopped reading: end the command before its
+            // pipe_out gives up on a message (see the module doc).
+            syscall(abi::KILL_ID, c.id);
+            s.child = None;
+            s.status = Some(KILLED);
+            const WHY: &[u8] = b"sshd: the client stopped reading, so the command was ended\n";
+            s.err[..WHY.len()].copy_from_slice(WHY);
+            s.err_len = WHY.len();
+            s.err_sent = 0;
+            return true;
+        }
         if drained {
             if let Some(status) = ended(c) {
                 s.child = None;
@@ -507,7 +583,7 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
         return moved;
     }
     // Its output all in, the status goes after it.
-    if drained && s.pend_off == s.pend_len && s.err_sent == s.err_len && s.finished_at.is_none() {
+    if drained && s.pend_len == 0 && s.ring_len == 0 && s.err_sent == s.err_len && s.finished_at.is_none() {
         if let Some(status) = s.status {
             if server.finish(status) {
                 s.finished_at = Some(now_us());
@@ -549,7 +625,7 @@ fn open(status: &str) -> bool {
     s.starts_with(b"Established") || s.starts_with(b"Accepting")
 }
 
-fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32], read: &mut [u8]) {
+fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32], read: &mut [u8], ring: &mut [u8]) {
     let data = Path::conn(conn, b"data");
     let status = Path::conn(conn, b"status");
     server.start(secret, host);
@@ -558,9 +634,12 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
         child: None,
         child_id: 0,
         status: None,
+        ring,
+        ring_head: 0,
+        ring_len: 0,
         pend: [0; abi::MSG_MAX_LEN as usize],
-        pend_off: 0,
         pend_len: 0,
+        last_take: 0,
         err: [0; 96],
         err_len: 0,
         err_sent: 0,
@@ -602,12 +681,11 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
                 match server.poll(host) {
                     Ok(None) => break,
                     Ok(Some(Event::Exec(line))) => {
-                        if line.len() <= cmd.len() {
-                            cmd[..line.len()].copy_from_slice(line);
-                            cmd_len = Some(line.len());
-                        } else {
-                            cmd_len = Some(usize::MAX);
-                        }
+                        // Too long, its start is kept for the lines that
+                        // name it (the review of #539: they were zeros).
+                        let k = line.len().min(cmd.len());
+                        cmd[..k].copy_from_slice(&line[..k]);
+                        cmd_len = Some(if line.len() > cmd.len() { usize::MAX } else { k });
                     }
                     // No input in D6(a): the engine counts it and opens
                     // the window again by itself.
@@ -645,10 +723,11 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
             } else {
                 run(&cmd[..len], &user[..ulen], host.scratch, read)
             };
+            // The client's bytes, never raw: the console parses escapes.
             con_write(b"sshd: ");
-            con_write(&user[..ulen]);
+            con_write_shown(&user[..ulen]);
             con_write(b" runs: ");
-            con_write(&cmd[..len.min(cmd.len())]);
+            con_write_shown(&cmd[..len.min(cmd.len())]);
             con_write(b"\r\n");
             match started {
                 Ok(c) => {
@@ -665,6 +744,10 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
                         s.err[w..w + piece.len()].copy_from_slice(piece);
                         w += piece.len();
                     }
+                    // The name is the client's: shown, not sent raw.
+                    for b in &mut s.err[6..6 + name.len().min(48)] {
+                        *b = shown(*b);
+                    }
                     s.err_len = w;
                     s.status = Some(no.status);
                 }
@@ -672,8 +755,12 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
         }
 
         busy |= pump(server, &mut s);
-        if server.user().is_none() && now_us() - start > LOGIN_GRACE_US {
-            con_write(b"sshd: no login within 60 s, so the connection is closed\r\n");
+        if s.child.is_none() && s.status.is_none() && now_us() - start > COMMAND_GRACE_US {
+            con_write(if server.user().is_none() {
+                b"sshd: no login within 60 s, so the connection is closed\r\n"
+            } else {
+                b"sshd: no command within 60 s, so the connection is closed\r\n"
+            });
             break;
         }
         if !busy {
@@ -723,11 +810,12 @@ pub extern "C" fn _start() -> ! {
     }
 
     let heap = ulib::heap();
-    if heap.len() < FILE_MAX + SPAWN_READ {
+    if heap.len() < FILE_MAX + SPAWN_READ + OUT_RING {
         fail(b"no heap for its buffers");
     }
     let (scratch, rest) = heap.split_at_mut(FILE_MAX);
-    let read = &mut rest[..SPAWN_READ];
+    let (read, rest) = rest.split_at_mut(SPAWN_READ);
+    let ring = &mut rest[..OUT_RING];
     let mut host = SshHost { scratch };
     // SAFETY: the one reference to the engine, taken once (see `Engine`).
     let server = unsafe { &mut *ENGINE.0.get() };
@@ -755,7 +843,7 @@ pub extern "C" fn _start() -> ! {
             fail(b"the listener is gone (did netd restart?)");
         }
         match parse_decimal(&lbuf[..(r as usize).min(lbuf.len())]) {
-            Some(conn) => session(conn, server, &mut host, &secret, read),
+            Some(conn) => session(conn, server, &mut host, &secret, read, ring),
             None => nap(),
         }
     }

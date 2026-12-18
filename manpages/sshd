@@ -31,8 +31,12 @@ LIMITS
     No interactive shell yet: a command only, with no input.
     Output a program writes straight to the console (its error lines,
     mostly) appears on this machine's console, not at the client.
-    One connection at a time; a connection that has not logged in after
-    60 seconds is closed.
+    One connection at a time; a connection with no command 60 seconds
+    after it opened is closed.
+    Output is buffered (512 KiB) while the client reads slowly. A client
+    that reads nothing for about 2 seconds while more waits has the
+    command ended, with status 255 and a line saying so, rather than
+    output lost.
 
 SEE ALSO
     sshkeygen

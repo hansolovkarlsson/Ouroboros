@@ -560,6 +560,40 @@ engine in `sshd`'s `.data`, and the image was 193 KB. The flag is now
   command that runs on silently holds the session until it ends. That is
   step 6's keepalive.
 
+**The review of #539** found three defects in `sshd` and five smaller
+things. Each fix has a check in the rig, which failed before it but the
+first:
+- **A command that faults at once could hang `sshd`.** Commands run on
+  the other cores, so one can be freed between `SPAWN` and
+  `TASK_IDENTITY`; its identity was then `GET_ID_ERR` on both sides of
+  `ended`'s test, and it never ended. `ended` now takes `GET_ID_ERR` as
+  gone. The check runs `stackprobe 200` five times; no run has hit the
+  race, so it guards the status, not the race.
+- **Output could be lost with status 0.** `sshd` took a message only as
+  fast as the client read, and a command's `pipe_out` gives up on one
+  after 150 ticks. A relay that stopped reading for 45 s lost 5376 bytes
+  and the client was told 0. `sshd` now buffers 512 KiB, and a message
+  held 100 ticks since the last one was taken ends the command, status
+  255 and a line saying why. `pipe_out`'s wait for any message still
+  waiting began after that take, on the same clock, so nothing is lost:
+  the client gets a whole prefix and is told. A 6 s stop of `ssh`, and a
+  15 s stall, never reached the guest; 45 s did.
+- **A login with no command held the session for good.** The 60 s limit
+  now runs from the connection to its command, not to login.
+- Smaller: a command over 256 bytes was named by zeros; the client's
+  bytes went to the console raw, escapes included, and now show as `?`
+  there and in the client's error line; the changelog said directories
+  "above" the key file are checked, where only the file, `.ssh` and the
+  home are; the crate count was one short; the rig's time was given two
+  ways.
+
+**Found by that work, for step 6:** a connection waiting behind a busy
+`sshd` is dropped by netd after 12 s, since it reaps one `sshd` has not
+taken yet as idle. One more: the slot a command is spawned into could be
+freed and refilled by another task's spawn before `TASK_IDENTITY` reads
+it, and `sshd` would then follow a stranger. `netd`'s `cpu` reads it the
+same way; a `SPAWN` that answered with the identity would close both.
+
 **5. A supervised server (D2).**
 - Slot 6, `SSHD.BIN` on the ESP, `check-supervised-images` covering it,
   and `NUM_TASKS` raised.

@@ -30,6 +30,23 @@ From the Mac, `ssh -l user`:
   through a relay that stalled the connection for 2 s;
 - a second `id` after all that: sshd serves one connection after another.
 
+The review of #539's findings, each check failing before its fix but the
+second, whose race no run here has hit:
+- `outprobe 4194304` through a relay that stops reading from the guest
+  for 45 s (a 4 KiB receive buffer on its socket to QEMU): all of it, or
+  a whole prefix, a status that is not 0 and sshd's line saying the
+  client stopped reading. Before the fix a message was lost and the
+  status was 0. A 6 s stop of ssh itself, and a 15 s stall, did not
+  reach the guest;
+- `stackprobe 200`, which faults at once, five times: status 255 each
+  time (a command gone before sshd reads its identity used to hang it);
+- a 300-byte command: 126 and a line naming its start, not zeros;
+- `id` + ESC + `[2J`: 127, the escape shown as `?` to the client and on
+  the console;
+- `ssh -N`, a login that asks for no command: closed at 60 s, and the
+  next connection served. Not queued behind it: netd drops a connection
+  sshd has not taken after 12 s, a matter for step 6.
+
 The controls, each refused:
 - a client key not in authorized_keys: `Permission denied (publickey)`;
 - `root`, who has no authorized_keys: refused the same way;
@@ -37,7 +54,8 @@ The controls, each refused:
 - authorized_keys made writable by others (`chmod 666`): refused, and
   sshd says why on the console (D5, OpenSSH's StrictModes).
 
-No fault lines. The transcript is build/test-ssh.txt. A few minutes. Run
+No fault lines but stackprobe's five. The transcript is
+build/test-ssh.txt. About three minutes (191 s on 2026-12-17). Run
 it whenever sshd, sshkeygen, sshproto or the `/net/tcp` dial-in path
 changes.
 """
@@ -49,6 +67,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,6 +91,13 @@ TRANSCRIPT = os.path.join(ROOT, "build", "test-ssh.txt")
 # The image's /bin/useradd is the ESP's USERADD, copied by the ext2 build.
 BIG = os.path.join(ROOT, "build", "esp", "bin", "USERADD")
 FLOOD = 256 * 1024
+# Output for a client that stops reading: more than the Mac's sockets,
+# QEMU's user networking and sshd's own buffer hold together.
+STALL_FLOOD = 4 * 1024 * 1024
+STALL_AFTER = 64 * 1024
+STALL_S = 45
+# sshd's limit from connection to command, and a margin over it.
+COMMAND_GRACE_S = 60
 TIMEOUT = 120
 
 
@@ -94,15 +120,18 @@ class Client:
         with open(os.path.join(self.tmp, f"{name}.pub")) as f:
             return " ".join(f.read().split()[:2])
 
-    def ssh(self, command, user="user", key="id", hostkey=None, extra=()):
-        port = self.port
-        kh = os.path.join(self.tmp, "known_hosts")
+    def argv(self, command, user="user", key="id", hostkey=None, extra=(), log_name="ssh.log", port=None):
+        port = port or self.port
+        kh = os.path.join(self.tmp, f"known_hosts.{log_name}")
         with open(kh, "w") as f:
             f.write(f"[127.0.0.1]:{port} {hostkey or self.hostkey}\n")
-        log = os.path.join(self.tmp, "ssh.log")
+        log = os.path.join(self.tmp, log_name)
         if os.path.exists(log):
             os.remove(log)
-        argv = sshproto_rig.ssh_argv(log, kh, os.path.join(self.tmp, key), port, user, command, extra)
+        return log, sshproto_rig.ssh_argv(log, kh, os.path.join(self.tmp, key), port, user, command, extra)
+
+    def ssh(self, command, user="user", key="id", hostkey=None, extra=()):
+        log, argv = self.argv(command, user, key, hostkey, extra)
         t = time.time()
         try:
             r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
@@ -110,8 +139,65 @@ class Client:
         except subprocess.TimeoutExpired as e:
             rc, out, err = "timeout", e.stdout or b"", (e.stderr or b"").decode(errors="replace")
         slog = open(log, errors="replace").read() if os.path.exists(log) else ""
-        print(f"{RIG}: {command!r}: {time.time() - t:.1f} s, {len(out)} bytes", file=sys.stderr)
+        print(f"{RIG}: {command[:40]!r}: {time.time() - t:.1f} s, {len(out)} bytes", file=sys.stderr)
         return rc, out, err, slog
+
+    def stalled(self, command):
+        """`command` through a relay that stops reading from the guest for
+        STALL_S once STALL_AFTER bytes have come from it. Its socket to
+        QEMU has a 4 KiB receive buffer: stopping ssh itself (SIGSTOP) for
+        6 s reached nothing, the Mac's sockets took 330 KB meanwhile."""
+        relay = socket.socket()
+        relay.bind(("127.0.0.1", 0))
+        relay.listen(1)
+        stopped = []
+
+        def run():
+            c, _ = relay.accept()
+            g = socket.socket()
+            g.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            g.connect(("127.0.0.1", self.port))
+
+            def pipe(src, dst, stall):
+                seen = 0
+                try:
+                    while True:
+                        b = src.recv(4096)
+                        if not b:
+                            break
+                        dst.sendall(b)
+                        seen += len(b)
+                        if stall and not stopped and seen >= STALL_AFTER:
+                            stopped.append(True)
+                            time.sleep(STALL_S)
+                except OSError:
+                    pass
+                for x in (src, dst):
+                    try:
+                        x.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            threading.Thread(target=pipe, args=(c, g, False), daemon=True).start()
+            pipe(g, c, True)
+        threading.Thread(target=run, daemon=True).start()
+        log, argv = self.argv(command, log_name="stall.log", port=relay.getsockname()[1])
+        t = time.time()
+        try:
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT + STALL_S)
+            rc, o, e = r.returncode, r.stdout, r.stderr
+        except subprocess.TimeoutExpired as x:
+            rc, o, e = "timeout", x.stdout or b"", x.stderr or b""
+        relay.close()
+        e = e.decode(errors="replace")
+        print(f"{RIG}: {command!r} through a {STALL_S} s stall: {time.time() - t:.1f} s, {len(o)} bytes, exit {rc}", file=sys.stderr)
+        return rc, o, e, bool(stopped)
+
+    def idle(self):
+        """A client that logs in and asks for no command (`ssh -N`),
+        left running: its Popen and when it started."""
+        log, argv = self.argv("", extra=("-N",), log_name="idle.log")
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE), time.time()
 
 
 def main() -> int:
@@ -154,6 +240,20 @@ def main() -> int:
             results["missing"] = client.ssh("frobnicate now")
             results["big"] = client.ssh("cat /bin/useradd")
             results["flood"] = client.ssh(f"outprobe {FLOOD}", extra=("-o", "RekeyLimit=64K"))
+            results["stall"] = client.stalled(f"outprobe {STALL_FLOOD}")
+            results["faults"] = [client.ssh("stackprobe 200") for _ in range(5)]
+            results["long"] = client.ssh("a" * 300)
+            results["escape"] = client.ssh("id\x1b[2J")
+            # Not queued behind it: netd reaps a connection sshd has not
+            # taken after 12 s, a capacity matter for step 6.
+            idle, idle_start = client.idle()
+            try:
+                idle.wait(timeout=TIMEOUT)
+            except subprocess.TimeoutExpired:
+                idle.kill()
+                idle.wait()
+            results["idle"] = (idle.returncode, time.time() - idle_start)
+            results["after idle"] = client.ssh("id")
             results["id again"] = client.ssh("id")
             results["stranger"] = client.ssh("id", key="stranger")
             results["root"] = client.ssh("id", user="root")
@@ -208,9 +308,49 @@ def main() -> int:
     checks.append((f"`outprobe {FLOOD}`, rekeyed every 64 KiB: byte for byte",
                    r is not None and r[0] == 0 and r[1] == flood and newkeys >= 3,
                    "not run" if r is None else f"exit {r[0]}, {len(r[1])} bytes, {newkeys} NEWKEYS, stderr {r[2][-300:]!r}"))
+    r = results.get("stall")
+    stall_ok, stall_detail = False, "not run"
+    if r is not None:
+        rc, o, e, stopped = r
+        flood4 = bytes(i % 251 for i in range(STALL_FLOOD))
+        whole = rc == 0 and o == flood4
+        # Ended visibly: a status that is not 0, a line saying why, and
+        # what did come is the output's start, with no hole in it.
+        ended = rc not in (0, "timeout") and o == flood4[:len(o)] and "stopped reading" in e
+        stall_ok = stopped and (whole or ended)
+        stall_detail = (f"exit {rc}, {len(o)} of {STALL_FLOOD} bytes, a prefix {o == flood4[:len(o)]}, "
+                        f"stopped {stopped}, stderr {e[-200:]!r}")
+    checks.append((f"a client stopped {STALL_S} s mid-output: all of it, or ended with a status and a line, never a gap",
+                   stall_ok, stall_detail))
+    fr = results.get("faults") or []
+    checks.append(("a command that faults at once: status 255, five times out of five",
+                   len(fr) == 5 and all(x[0] == 255 and "sshd:" not in x[2] for x in fr),
+                   "; ".join(f"exit {x[0]}" for x in fr) or "not run"))
+    r = results.get("long")
+    want = "sshd: " + "a" * 48 + ": is too long"
+    checks.append(("a 300-byte command: 126, its line readable",
+                   r is not None and r[0] == 126 and want in r[2] and "\0" not in r[2],
+                   "not run" if r is None else f"exit {r[0]}, stderr {r[2][-120:]!r}"))
+    r = results.get("escape")
+    checks.append(("a command with an escape: 127, the escape shown as ? to the client",
+                   r is not None and r[0] == 127 and "sshd: id?[2J: not found" in r[2],
+                   "not run" if r is None else f"exit {r[0]}, stderr {r[2][-120:]!r}"))
+    checks.append(("the console's log lines carry no client bytes raw (no NUL, no ESC)",
+                   "runs: id?[2J" in out and "runs: id\x1b" not in out and "runs: \0" not in out
+                   and "runs: a" in out))
+    r = results.get("after idle")
+    checks.append((f"a login with no command is closed within {COMMAND_GRACE_S} s and a bit, and the next one served",
+                   r is not None and r[0] == 0 and "uid=1000(user)" in r[1].decode(errors="replace")
+                   and results.get("idle", (None, 0))[0] == 255
+                   and results["idle"][1] < COMMAND_GRACE_S + 30,
+                   "not run" if r is None else f"next: exit {r[0]}; idle client: {results.get('idle')}"))
     checks.append(("sshd said why it refused the writable file",
                    re.search(r"sshd: .*authorized_keys.*(writ|others)", out) is not None))
-    checks.append(("no fault lines", faults == 0 and "EXCEPTION" not in out))
+    # The five faults are stackprobe's, on purpose: each is one line of the
+    # kernel's and one abort in QEMU's trace, and there is nothing else.
+    killed = out.count("killed after fault")
+    checks.append(("no fault lines but stackprobe's five", killed == 5 and faults == 5 and "EXCEPTION" not in out,
+                   f"{killed} killed after fault, {faults} aborts"))
 
     failed = 0
     for c in checks:
