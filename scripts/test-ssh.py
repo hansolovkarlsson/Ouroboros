@@ -219,7 +219,7 @@ def main() -> int:
         boot = guest.transcript()
         checks.append(("sshd booted with no host key says so, and does not listen",
                        "sshd: no host key" in boot and "listening on 22" not in boot))
-        driven = driven and guest.run([("# ", "sshkeygen")])
+        driven = driven and guest.run([("", "sshkeygen")])
         m = driven and guest.wait_for(r"sshkeygen: (ssh-ed25519 [A-Za-z0-9+/=]+)", timeout=60)
         hostkey = None
         if m:
@@ -359,6 +359,13 @@ def main() -> int:
     killed = out.count("killed after fault")
     checks.append(("no fault lines but stackprobe's five", killed == 5 and faults == 5 and "EXCEPTION" not in out,
                    f"{killed} killed after fault, {faults} aborts"))
+    # sshd is supervised (step 5): a stall, an idle login or a long flood
+    # taken for a wedge would restart it under the session, and sshd would
+    # say it listens again.
+    restarts = re.findall(r"server slot 6 restarted[^\r\n]*", out)
+    checks.append(("the supervisor never restarted sshd, and sshd listened once",
+                   not restarts and out.count("sshd: listening on 22") == 2,
+                   f"{restarts}, {out.count('sshd: listening on 22')} listening lines (sshd's and sshkeygen's)"))
 
     failed = 0
     for c in checks:
