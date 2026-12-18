@@ -293,14 +293,18 @@ def main() -> int:
             results["strict"] = client.ssh("id")
             # A key sshd cannot use, made usable, read again with no new key
             # made (the review of #540: only `sshkeygen -f` could tell sshd).
+            # Each mark is taken before `reload` is typed: its answer can
+            # come before run() returns.
             guest.run([("", "chmod 600 /Users/user/.ssh/authorized_keys"), ("# ", "chmod 644 /etc/ssh/host_ed25519"),
-                       ("# ", "sshkeygen reload")])
+                       ("# ", "")])
             mark = len(guest.transcript())
+            guest.type_line("sshkeygen reload")
             guest.wait_for(r"sshkeygen: sshd: [^\r\n]*\r\n", timeout=60)
             results["reload 644"] = guest.transcript()[mark - 40:]
             results["key 644"] = client.ssh("id")
-            guest.run([("# ", "chmod 600 /etc/ssh/host_ed25519"), ("# ", "sshkeygen reload")])
+            guest.run([("# ", "chmod 600 /etc/ssh/host_ed25519"), ("# ", "")])
             mark = len(guest.transcript())
+            guest.type_line("sshkeygen reload")
             guest.wait_for(r"sshkeygen: sshd: [^\r\n]*\r\n", timeout=60)
             results["reload 600"] = guest.transcript()[mark - 40:]
             results["key 600"] = client.ssh("id")
