@@ -27,12 +27,10 @@
 //!   died.
 //!
 //! **Its mailbox.** Every message it takes is answered: the supervisor's
-//! ping, and any call, which would otherwise wait for good. A command's
-//! output is the one thing it takes and does not answer. Its other waits
-//! are naps of one tick, and the supervisor wakes a sleeper before it
-//! looks for a blocked server on the same tick, so `sshd` is never pinged
-//! there; it needs no unprompted ack, as netd's busy loops do (a control
-//! with one sent every tick, and then with none, passed `test-ssh` alike).
+//! ping (and an unprompted ack once a tick, as netd sends, since a nap or a
+//! call to netd is a wait the ping cannot wake), and any call, which would
+//! otherwise wait for good. A command's output is the one thing it takes
+//! and does not answer.
 //!
 //! **Who may log in (D5).** A user whose `<home>/.ssh/authorized_keys`, in
 //! OpenSSH's format, holds the key. The file, `.ssh` and the home directory
@@ -78,6 +76,7 @@
 #![no_main]
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use sshproto::{hostkey, Event, Host, Server};
 use syscall_abi as abi;
@@ -204,11 +203,26 @@ fn now_us() -> u64 {
     ulib::monotonic_us()
 }
 
-/// One tick asleep: the loop's wait when nothing moved. One tick, not
-/// more: the tick that ends it is what keeps the supervisor from counting
-/// `sshd` blocked (see the module doc's mailbox).
+/// One tick asleep: the loop's wait when nothing moved.
 fn nap() {
+    beat();
     syscall(abi::SLEEP_UNTIL, now_us() + abi::TICK_MS * 1000);
+}
+
+/// The tick of the last [`beat`].
+static LAST_BEAT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// "Alive" to the supervisor, at most once a tick (netd's heartbeat). A
+/// `MSG_REPLY` to `KERNEL_SENDER` is taken as the ack of a ping whether or
+/// not one was sent, and clears the count that sends one: `sshd` naps and
+/// calls netd, waits no ping wakes, so a ping could otherwise time out
+/// behind one. A wedged `sshd` never gets here, and the passive check
+/// still catches it.
+fn beat() {
+    let t = ulib::get_ticks();
+    if LAST_BEAT.swap(t, Ordering::Relaxed) != t {
+        syscall4(abi::MSG_REPLY, abi::KERNEL_SENDER, 0, 0, 0);
+    }
 }
 
 /// A line on the console: `sshd: ` and `msg`.
@@ -770,6 +784,7 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
     let mut cmd = [0u8; CMD_MAX];
     // A flush that fails is a connection gone.
     while let Ok(moved) = flush(server, data.str()) {
+        beat();
         let mut busy = moved;
         if let Some(t) = s.finished_at {
             if server.output().is_empty() && (s.closed || now_us() - t > LINGER_US) {
@@ -990,6 +1005,7 @@ fn wait_a_second() -> Option<u64> {
 fn wait_for_ask() -> u64 {
     let mut m = [0u8; abi::MSG_MAX_LEN as usize];
     loop {
+        beat();
         let r = syscall4(abi::MSG_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
         if r >= abi::FS_ERR_MIN {
             nap();
@@ -1016,6 +1032,7 @@ fn serve(listener: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 3
     let listen = Path::conn(listener, b"listen");
     let mut m = [0u8; abi::MSG_MAX_LEN as usize];
     loop {
+        beat();
         loop {
             let r = syscall4(abi::MSG_TRY_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
             if r == abi::NO_MSG || ulib::is_fs_error(r) {
