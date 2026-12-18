@@ -934,7 +934,9 @@ not yet checked on this tree are marked (predicted).
       **Step 5 done 2026-12-18:** `sshd` is the supervised server in slot
       6, listening once `sshkeygen` has made a host key and restarted after
       a fault or a wedge (`make test-sshd-restart`). Step 6, capacity and
-      keepalive, is next.
+      keepalive, is next; it also holds a known limit from the second
+      review of #540: a call of `sshd`'s blocked past about 1.4 s gets it
+      restarted (`roadmap-ssh.md` step 6).
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now

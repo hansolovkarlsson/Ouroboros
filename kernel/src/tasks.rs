@@ -1171,7 +1171,7 @@ pub(crate) fn task_id_of(slot: usize) -> Option<u64> {
 }
 
 const MSG_MAX: usize = syscall_abi::MSG_MAX_LEN as usize;
-const MSG_QUEUE_DEPTH: usize = 4;
+const MSG_QUEUE_DEPTH: usize = syscall_abi::MSG_QUEUE_DEPTH as usize;
 
 /// One task's bounded mailbox - a tiny ring of pending messages.
 struct Mailbox {

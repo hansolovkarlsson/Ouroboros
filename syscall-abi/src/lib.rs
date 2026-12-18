@@ -1933,6 +1933,13 @@ pub const SYSOP_PING: u64 = 0xFFFF;
 /// holds the status plus a full result.
 pub const MSG_MAX_LEN: u64 = 768;
 
+/// How many messages a task's mailbox holds; a send to a full one is
+/// refused with [`MSG_ERR_FULL`]. A FIFO: messages are taken in the order
+/// they were queued, whoever sent them, so once a task is seen to have
+/// ended, this many more taken include every one it sent (`sshd` waits on
+/// that for a command's last output).
+pub const MSG_QUEUE_DEPTH: u64 = 4;
+
 /// [`WAIT`]'s answer when the waited task was killed rather than
 /// exiting: `0x100`, one past the largest real exit status.
 pub const TASK_KILLED_STATUS: u64 = 0x100;

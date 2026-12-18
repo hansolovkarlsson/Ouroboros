@@ -155,11 +155,13 @@ class Client:
         print(f"{RIG}: {command[:40]!r}: {time.time() - t:.1f} s, {len(out)} bytes", file=sys.stderr)
         return rc, out, err, slog
 
-    def stalled(self, command):
+    def stalled(self, command, on_stall=None):
         """`command` through a relay that stops reading from the guest for
         STALL_S once STALL_AFTER bytes have come from it. Its socket to
         QEMU has a 4 KiB receive buffer: stopping ssh itself (SIGSTOP) for
-        6 s reached nothing, the Mac's sockets took 330 KB meanwhile."""
+        6 s reached nothing, the Mac's sockets took 330 KB meanwhile.
+        `on_stall`, if given, runs on a thread of its own as the stall
+        begins."""
         relay = socket.socket()
         relay.bind(("127.0.0.1", 0))
         relay.listen(1)
@@ -182,6 +184,8 @@ class Client:
                         seen += len(b)
                         if stall and not stopped and seen >= STALL_AFTER:
                             stopped.append(True)
+                            if on_stall:
+                                threading.Thread(target=on_stall, daemon=True).start()
                             time.sleep(STALL_S)
                 except OSError:
                     pass
@@ -261,7 +265,19 @@ def main() -> int:
             results["missing"] = client.ssh("frobnicate now")
             results["big"] = client.ssh("cat /bin/useradd")
             results["flood"] = client.ssh(f"outprobe {FLOOD}", extra=("-o", "RekeyLimit=64K"))
-            results["stall"] = client.stalled(f"outprobe {STALL_FLOOD}")
+            # Root's SSHOP_HOSTKEY while the command's output is held:
+            # answered at once (the second review of #540: no mail was read
+            # while a message was held, which here is the stall's rest).
+            def reload_in_stall():
+                time.sleep(5)
+                mark = len(guest.transcript())
+                asked = time.time()
+                guest.type_line("sshkeygen reload")
+                deadline = asked + 30
+                while time.time() < deadline and "sshkeygen: sshd: " not in guest.transcript()[mark:]:
+                    time.sleep(0.2)
+                results["reload in stall"] = (time.time() - asked, guest.transcript()[mark:])
+            results["stall"] = client.stalled(f"outprobe {STALL_FLOOD}", on_stall=reload_in_stall)
             results["faults"] = [client.ssh("stackprobe 200") for _ in range(5)]
             results["long"] = client.ssh("a" * 300)
             results["escape"] = client.ssh("id\x1b[2J")
@@ -414,6 +430,10 @@ def main() -> int:
     # say it listens again.
     restarts = re.findall(r"server slot 6 restarted[^\r\n]*", out)
     checks.append(("the supervisor never restarted sshd", not restarts, f"{restarts}"))
+    r = results.get("reload in stall")
+    checks.append(("`sshkeygen reload` while a command's output is held is answered within 10 s",
+                   r is not None and r[0] < 10 and "serving a connection" in r[1],
+                   "not run" if r is None else f"{r[0]:.1f} s, {r[1].strip()[-160:]!r}"))
     r = results.get("reload during login")
     checks.append(("`sshkeygen reload` during a login with no command is answered within 10 s",
                    r is not None and r[0] and r[1] < 10 and "serving a connection" in r[2],

@@ -35,13 +35,14 @@ trigger only it receives:
   copy of espext2.img, since sshd uses a host key only where the
   filesystem has modes, with a host port forwarded to the guest's 22.
   Four cores (`-smp 4`), so spawned programs run beside sshd. Before the
-  rounds, four more checks: sshd booted with no host key says so and does
+  rounds, five more checks: sshd booted with no host key says so and does
   not listen (it holds no netd slot until there is one); `sshkeygen` makes
   one and prints sshd's answer, `sshkeygen: sshd: listening on 22`; the
-  user's authorized_keys is written as test-ssh's is; and three `send -s 10 6`
-  flood sshd's mailbox for 10 s from the other cores without sshd being
+  user's authorized_keys is written as test-ssh's is; and three `send -s 20 6`
+  flood sshd's mailbox for 20 s from the other cores without sshd being
   restarted, which it was, as a loop wedge, before its drains were capped
-  (the review of #540).
+  (the review of #540); and an `ssh ls /` run during them ends with its
+  status (the second review: the status waited for an empty mailbox).
 
 One boot, two rounds, a fault and then a spin. In each:
 
@@ -55,7 +56,10 @@ One boot, two rounds, a fault and then a spin. In each:
   not exist, sshd the Mac's `ssh -l user id` answered as uid 1000.
 
 And over the boot: no line saying an image was too large to keep, the
-restarts numbered 1 and 2, and the guest alive at the end.
+restarts numbered 1 and 2, and the guest alive at the end. For sshd, before
+that last check, a login as `restart-rig-park` makes it give up
+mid-connection: the client is let go within 15 s, and `dialprobe accept 22`
+announces the port, so sshd closed its listener and the connection.
 
 The control, run by hand on 2026-11-16 against fsd (#473 records it): the old
 192 KB per-image limit put back in `supervisor::register`, a mutation the
@@ -194,10 +198,16 @@ class Ssh:
         # started with `exec` so they run at once. One sender on one core
         # left the mailbox empty often enough that sshd's uncapped drains
         # ended and it was never restarted: that check could not fail.
+        # A command run during the flood ends with its output and status:
+        # the status once waited for an empty mailbox, which a flood never
+        # shows (the second review of #540).
         mark = len(g.transcript())
         for _ in range(3):
-            g.type_line("exec /bin/send -s 10 6 flood")
+            g.type_line("exec /bin/send -s 20 6 flood")
             g.wait_for(PROMPT, timeout=30)
+        time.sleep(1)
+        rc, out, err, took = self.client.ssh("ls /")
+        during = (rc, b"bin" in out, took)
         g.wait_for(r"(?:send: \d+ sent, \d+ refused full[^\n]*\n(?:.|\n)*){3}", timeout=90)
         time.sleep(2)
         text = g.transcript()[mark:]
@@ -205,8 +215,39 @@ class Ssh:
         restarted_now = re.findall(restarted(6), text)
         ok, what = self.serves(g)
         check(len(sent) == 3 and not restarted_now and ok,
-              f"three local floods of sshd's mailbox for 10 s restarts nothing, and sshd serves after: "
-              f"{re.findall(r'send: [^\r\n]*', text)} restarts {restarted_now}; {what}")
+              f"three local floods of sshd's mailbox for 20 s restart nothing, and sshd serves after: "
+              f"{sent} restarts {restarted_now}; {what}")
+        check(during[0] == 0 and during[1] and during[2] < 15,
+              f"`ssh -l user ls /` during the floods ends with its listing and status 0 within 15 s: "
+              f"exit {during[0]}, listing {during[1]}, {during[2]:.1f} s {err.strip()[-80:]!r}")
+
+    def give_up(self, g):
+        """Last, since sshd stays parked: the restart rig's
+        `restart-rig-park` login gives up mid-connection. The client is let
+        go, and port 22 is free to announce, so sshd closed its listener and
+        the connection (the second review of #540: a park held both, and the
+        client hung)."""
+        _, argv = self.client.argv("id", user="restart-rig-park", log_name="restart-rig-park.log")
+        t = time.time()
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            p.wait(timeout=15)
+            let_go = time.time() - t
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            let_go = None
+        said = g.wait_for(r"sshd: restart rig: giving up mid-connection", timeout=10)
+        check(said and let_go is not None,
+              f"sshd giving up mid-connection says so, and the client is let go within 15 s: "
+              f"{'still connected' if let_go is None else f'{let_go:.1f} s'}")
+        mark = len(g.transcript())
+        g.run([("", "mount -n /net"), ("# ", "dialprobe accept 22 200")])
+        g.wait_for(r"dialprobe: (?:listening \d|announce refused)", timeout=30)
+        g.wait_for(PROMPT, timeout=30)
+        text = g.transcript()[mark:]
+        check("dialprobe: listening" in text,
+              f"after it gives up, port 22 is free to announce: {re.findall(r'dialprobe: [^\r\n]*', text)[:2]}")
 
     def login(self, user):
         def go(g):
@@ -335,6 +376,8 @@ def main(server):
         text = g.transcript()
         restarts = [int(n) for n in re.findall(restarted(s["slot"]), text)]
         check(restarts == [1, 2], f"{server} was restarted twice, once a round: attempts {restarts}")
+        if ssh:
+            ssh.give_up(g)
         check(g.proc.poll() is None, "the guest is alive at the end")
     finally:
         if g is not None:
@@ -347,8 +390,8 @@ def main(server):
         if os.path.exists(copy):
             os.unlink(copy)
     # passwd's two prompt checks, each time it runs: before, and twice a round.
-    # sshd's four before the rounds (Ssh.setup).
-    want = 4 + 2 * 3 + 2 + (2 * 5 if server == "accountd" else 0) + (4 if server == "sshd" else 0)
+    # sshd's five before the rounds (Ssh.setup) and two after (Ssh.give_up).
+    want = 4 + 2 * 3 + 2 + (2 * 5 if server == "accountd" else 0) + (7 if server == "sshd" else 0)
     if checks != want and not failed:
         print(f"[FAIL] {checks} checks ran, want {want}", flush=True)
         return 1

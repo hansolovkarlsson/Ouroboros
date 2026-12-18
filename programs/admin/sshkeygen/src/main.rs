@@ -143,6 +143,11 @@ fn tell_sshd(target: u64) {
         ulib::con_write(b"sshkeygen: interrupted before sshd answered\r\n");
         return;
     }
+    if packed == syscall_abi::MSG_ERR_FULL {
+        // sshd is running and its mailbox full (the second review of #540).
+        ulib::con_write(b"sshkeygen: sshd is busy and was not told; run `sshkeygen reload`\r\n");
+        return;
+    }
     if packed >= syscall_abi::FS_ERR_MIN {
         ulib::con_write(b"sshkeygen: no SSH server is running (is SSHD.BIN staged?)\r\n");
         return;

@@ -134,12 +134,12 @@ first (the Makefile is the authority on that). The first, by hand, on
 
 ```sh
 python3 scripts/drive-qemu.py build/esp.img 'login:@@root' 'assword@@root' \
-  '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 6' '@@root' 'assword@@root' \
+  '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 7' '@@root' 'assword@@root' \
   '# @@cd /EFI' '# @@echo hi' '# @@pwd' '# @@ps' '# @@'
 # expected: pwd prints /EFI (the nested shell's cwd) and ps shows
-# "task 6: runnable" with task 0 blocked. The negative control, measured on
+# "task 7: runnable" with task 0 blocked. The negative control, measured on
 # the kernel before the fix: pwd prints / and ps shows task 0 runnable,
-# task 6 blocked, because the boot shell answered.
+# task 7 blocked, because the boot shell answered.
 ```
 
 The chain, three shells deep, with the middle one killed from below (a link
@@ -153,29 +153,29 @@ as the negative control.
 python3 scripts/drive-qemu.py build/esp.img 'login:@@root' 'assword@@root' \
   '# @@/EFI/ORBS/SH.BIN' 'login:@@root' 'assword@@root' '# @@cd /EFI' \
   '# @@/EFI/ORBS/SH.BIN' 'login:@@root' 'assword@@root' \
-  '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 8' '@@root' 'assword@@root' \
-  '# @@kill 7' '# @@'$'\x03' '# @@pwd' '# @@ps' '# @@'
-# expected: pwd prints /EFI (task 6 answered) and ps shows task 6 runnable
+  '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 9' '@@root' 'assword@@root' \
+  '# @@kill 8' '# @@'$'\x03' '# @@pwd' '# @@ps' '# @@'
+# expected: pwd prints /EFI (task 7 answered) and ps shows task 7 runnable
 # with task 0 blocked. Negative control, measured with the splice loop in
-# revert_input_owner_if removed: after "foreground task 8 terminated" no
+# revert_input_owner_if removed: after "foreground task 9 terminated" no
 # prompt ever comes back (the rig times out waiting for `# `), because the
-# keyboard fell to the boot shell, blocked in wait on task 6.
+# keyboard fell to the boot shell, blocked in wait on task 7.
 ```
 
-Handing back down the chain: shell 7 (handed the keyboard by shell 6) hands
-it back with `fg 6`, which pops 7 off the chain; 6 kills 7, then Ctrl+C at
-6's prompt. The keyboard must reach the boot shell.
+Handing back down the chain: shell 8 (handed the keyboard by shell 7) hands
+it back with `fg 7`, which pops 8 off the chain; 7 kills 8, then Ctrl+C at
+7's prompt. The keyboard must reach the boot shell.
 
 ```sh
 python3 scripts/drive-qemu.py build/esp.img 'login:@@root' 'assword@@root' \
-  '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 6' '@@root' 'assword@@root' \
-  '# @@cd /EFI' '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 7' '@@root' \
-  'assword@@root' '# @@fg 6' '# @@kill 7' '# @@'$'\x03' '# @@pwd' '# @@'
+  '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 7' '@@root' 'assword@@root' \
+  '# @@cd /EFI' '# @@exec /EFI/ORBS/SH.BIN' 'login:@@fg 8' '@@root' \
+  'assword@@root' '# @@fg 7' '# @@kill 8' '# @@'$'\x03' '# @@pwd' '# @@'
 # expected: pwd prints / (the boot shell answered). Negative control,
-# measured on the kernel that pushed unconditionally (fg 6 from 7 made a
-# cycle, and the kill spliced 6 onto itself): after "foreground task 6
+# measured on the kernel that pushed unconditionally (fg 7 from 8 made a
+# cycle, and the kill spliced 7 onto itself): after "foreground task 7
 # terminated" no prompt ever comes back, the keyboard stranded on the
-# empty slot 6.
+# empty slot 7.
 ```
 
 ### A boot the firmware never hands over: INCONCLUSIVE
@@ -724,7 +724,7 @@ the guest shell at once, which is what `drive-qemu.py`'s `--hostfwd` is for
 python3 scripts/drive-qemu.py --hostfwd=tcp::5640-:564 build/esp.img \
   'login:@@root' 'assword@@root' \
   'exited \(code 0\)@@ps' \
-  '# @@wait 6' \
+  '# @@wait 7' \
   '# @@ping 10.0.2.2' \
   '# @@ps' '# @@'
 ```
@@ -745,24 +745,24 @@ the kernel now records each task's parent and lets a task pass a right it
 holds to its own children. Both shells print the same `# ` prompt, so each
 step is keyed on the previous command's output, not on the prompt. Until
 2026-09-20 the keyboard went back to the boot shell after every nested command
-and every step here had to be preceded by `fg 6` (see section 1b); the recipe
+and every step here had to be preceded by `fg 7` (see section 1b); the recipe
 below is the one run after that fix, with no `fg` between commands. `ps` from
-inside shows task 6 runnable and task 0 blocked, which is how to know which
+inside shows task 7 runnable and task 0 blocked, which is how to know which
 shell answered.
 
 ```sh
 python3 scripts/drive-qemu.py --slirp build/esp.img \
   'login:@@root' 'assword@@root' \
   '# @@exec /EFI/ORBS/SH.BIN' \
-  'login:@@fg 6' 'fg 6@@root' 'assword@@root' \
+  'login:@@fg 7' 'fg 7@@root' 'assword@@root' \
   '# @@ls / | wc' \
   '1 5 40|authorize@@ping 10.0.2.2' \
   'reply from|failed@@ping 10.0.2.2 | wc' \
   '1 3 21|authorize|failed@@ps' \
-  'task 10@@exit' 'logout@@'
+  'task 11@@exit' 'logout@@'
 ```
 
-Expected: `1 5 40`, `reply from 10.0.2.2`, `1 3 21`, and a `ps` with task 6
+Expected: `1 5 40`, `reply from 10.0.2.2`, `1 3 21`, and a `ps` with task 7
 runnable. Against the pre-fix kernel the first answers `pipe: could not
 authorize the stream: permission denied (...)` and the ping `ping: request
 failed`; the later commands may then *look* fixed, because they ran in the

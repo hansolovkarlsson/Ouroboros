@@ -668,6 +668,23 @@ same way; a `SPAWN` that answered with the identity would close both.
   under three flooders on four cores had `sshd` restarted three times in
   10 s and given up. One flooder on two cores had restarted nothing, so
   the flood check's first form could not fail.
+- **The second review of #540** found three more and four smaller.
+  - The cap made a flood stall commands instead: a command's status
+    waited for an empty mailbox, which a flood never shows. The mailbox is
+    a FIFO `MSG_QUEUE_DEPTH` (4, now in `syscall-abi`) deep, so once the
+    command is seen to have ended, four more messages taken include all
+    it sent, and the status goes then.
+  - `park` mid-connection (RANDOM stopping, root's identity not taken
+    back) held the listener and the connection at netd for the boot and
+    left the command running: the exit it replaced had freed them.
+    `give_up` ends the command and closes both first.
+  - A message held for a slow client stopped all mail: a second buffer
+    takes one more, so others' mail is still answered.
+  - `sshkeygen` says `sshd` is busy (`MSG_ERR_FULL`) rather than absent,
+    `send -s` saturates, and `testing-qemu.md`'s hand recipes moved up a
+    slot.
+  - The third, a slow sub-call ending in a restart, is not fixed here:
+    see "A slow call restarts `sshd`" under step 6.
 - **Rigs that named slots.** Four assumed 6 was the first spawnable slot
   (`test-keyboard-chain`, `test-held-keys`, `test-async-rmount`,
   `test-cred-client`) and now name 7.
@@ -699,6 +716,20 @@ Each control failed as it should:
 - A client killed outright (its QEMU-side connection dropped with no
   FIN) is given up on by keepalive, and its slot comes back.
 - `make test-net-dial` is rerun, since it counts slots.
+- **A slow call restarts `sshd`** (the second review of #540, accepted
+  by Hans 2026-12-18 as a known limit, settled here). The supervisor
+  pings a server seen blocked 64 ticks running and restarts it if the
+  ping is unanswered 8 ticks later, about 1.4 s in all, and on purpose
+  also when it is blocked mid-call to another server: that is the
+  deadlock the ping is for (`tasks.rs`, `on_tick`). `sshd`'s calls are
+  the client's to choose: a command staged from a remote mount whose
+  peer is slow, or `/net/tcp` reads while netd is busy, can block it past
+  that, and the restart cuts the connection. `netd` and `fsd` live under
+  the same rule. Two ways, neither chosen: keep `sshd`'s calls short
+  (refuse commands on remote mounts; bound what it reads), or a
+  supervisor that tells a call another server is serving from a
+  deadlock, which is a kernel change for every server. A rig first: a
+  command staged from a 9P peer that answers after 3 s.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's

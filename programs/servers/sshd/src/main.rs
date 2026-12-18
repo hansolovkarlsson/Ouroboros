@@ -245,6 +245,32 @@ fn beat() {
     }
 }
 
+/// What `sshd` holds at netd and among the tasks, for [`give_up`]: the
+/// listener's and the connection's `/net/tcp` numbers and the command's
+/// identity, `NONE` when there is none.
+static HELD_LISTENER: AtomicU64 = AtomicU64::new(NONE);
+static HELD_CONN: AtomicU64 = AtomicU64::new(NONE);
+static HELD_CHILD: AtomicU64 = AtomicU64::new(NONE);
+const NONE: u64 = u64::MAX;
+
+/// [`park`] from inside a connection: what `sshd` holds let go of first.
+/// A parked `sshd` lives on, so netd never frees the slots of a dead owner
+/// for it, and the command would run on (the second review of #540: an
+/// exit, before `sshd` was supervised, freed them).
+fn give_up(msg: &[u8]) -> ! {
+    let child = HELD_CHILD.swap(NONE, Ordering::Relaxed);
+    if child != NONE {
+        syscall(abi::KILL_ID, child);
+    }
+    for held in [&HELD_CONN, &HELD_LISTENER] {
+        let n = held.swap(NONE, Ordering::Relaxed);
+        if n != NONE {
+            let _ = ulib::fs_write_inline(Path::conn(n, b"ctl").str(), b"close");
+        }
+    }
+    park(msg);
+}
+
 /// A line on the console: `sshd: ` and `msg`.
 fn say(msg: &[u8]) {
     con_write(b"sshd: ");
@@ -329,6 +355,9 @@ fn restart_rig(user: &[u8]) {
             core::hint::spin_loop();
         }
     }
+    if user == b"restart-rig-park" {
+        give_up(b"restart rig: giving up mid-connection, the listener and connection closed");
+    }
 }
 
 /// A whole small file into `buf`: its length, or the `FS_ERR_*` code. A file
@@ -401,7 +430,7 @@ impl Host for SshHost<'_> {
             if n == 0 {
                 // Checked at start; a generator that stops answering
                 // later is not one to make secrets without.
-                park(b"RANDOM stopped answering, so no more key exchanges");
+                give_up(b"RANDOM stopped answering, so no more key exchanges");
             }
             off += n;
         }
@@ -463,7 +492,7 @@ impl Drop for AsUser {
         if ulib::set_id(0, 0, &[]) != 0 {
             // Every later spawn would run as that user, and every later
             // login be read with that user's rights: end, do not go on.
-            park(b"could not take root's identity back after a spawn");
+            give_up(b"could not take root's identity back after a spawn");
         }
     }
 }
@@ -547,7 +576,10 @@ fn run(cmd: &[u8], user: &[u8], scratch: &mut [u8], read: &mut [u8]) -> Result<C
                 }
                 // Every spawn may reach netd, as the shell's do.
                 syscall4(abi::DELEGATE, slot, abi::NET_TASK, 0, 0);
-                return Ok(Child { slot, id: ulib::task_identity(slot) });
+                let c = Child { slot, id: ulib::task_identity(slot) };
+                // Before `_as_user` is dropped, which may give up.
+                HELD_CHILD.store(c.id, Ordering::Relaxed);
+                return Ok(c);
             }
             Err(abi::SPAWN_ERR_STAGING_BUSY) if tries < 250 => {
                 // Another task is mid-spawn; it is a few ticks at most.
@@ -634,6 +666,17 @@ struct Session<'a> {
     /// A message taken from the mailbox that the ring had no room for.
     pend: [u8; abi::MSG_MAX_LEN as usize],
     pend_len: usize,
+    /// A second, taken while `pend` was held so that others' mail is still
+    /// answered (the second review of #540); output, it waits behind
+    /// `pend`, and with both held nothing more is taken.
+    side: [u8; abi::MSG_MAX_LEN as usize],
+    side_len: usize,
+    /// Messages taken since the command was seen to have ended. The
+    /// mailbox is a FIFO `MSG_QUEUE_DEPTH` deep, so once that many are
+    /// taken all the command sent is out, however many others send: an
+    /// empty mailbox, which a flood never shows, is not needed (the second
+    /// review of #540: no exit status was ever sent under one).
+    since_end: Option<u64>,
     /// When the last message was taken (ticks).
     last_take: u64,
     /// A line for the client's stderr, and how much of it is sent.
@@ -673,17 +716,14 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             break; // the window or the engine's buffer is full
         }
     }
-    // The mailbox into the ring, a held message first.
+    // The mailbox into the ring, held messages first.
     // Before a command (login, `ssh -N`) only others' messages come, and
     // they are answered too: root's SSHOP_HOSTKEY, the supervisor's ping
     // (the review of #540: both waited for the connection's end).
     let mut drained = false;
     let mut taken = 0;
     loop {
-        if s.pend_len > 0 {
-            if cap - s.ring_len < s.pend_len {
-                break; // held
-            }
+        if s.pend_len > 0 && cap - s.ring_len >= s.pend_len {
             let tail = (s.ring_head + s.ring_len) % cap;
             for (i, &b) in s.pend[..s.pend_len].iter().enumerate() {
                 s.ring[(tail + i) % cap] = b;
@@ -692,58 +732,79 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             s.pend_len = 0;
             moved = true;
         }
-        if taken == MAIL_PASS {
-            break; // the rest next pass, after a beat (see MAIL_PASS)
+        if s.pend_len == 0 && s.side_len > 0 {
+            s.pend[..s.side_len].copy_from_slice(&s.side[..s.side_len]);
+            s.pend_len = s.side_len;
+            s.side_len = 0;
+            continue;
         }
-        let r = syscall4(abi::MSG_TRY_RECV, s.pend.as_mut_ptr() as u64, s.pend.len() as u64, 0, 0);
+        if taken == MAIL_PASS || s.side_len > 0 {
+            // A pass's worth, the rest after a beat (see MAIL_PASS); or two
+            // of the command's held, until the client reads.
+            break;
+        }
+        let into_side = s.pend_len > 0;
+        let buf = if into_side { &mut s.side } else { &mut s.pend };
+        let r = syscall4(abi::MSG_TRY_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0);
         if r == abi::NO_MSG || ulib::is_fs_error(r) {
             drained = true;
             break;
         }
         taken += 1;
+        if let Some(n) = s.since_end.as_mut() {
+            *n += 1;
+        }
+        let len = ((r & 0xffff_ffff) as usize).min(buf.len());
         // A call is never output, the command's own included: `sshkeygen`
         // run over SSH is the command, and its SSHOP_HOSTKEY is a call
         // (the review of #540: it went to the client as output and was
         // never answered). Output comes by plain send.
         if s.child_id == 0 || ulib::sender_task() != s.child_id || syscall(abi::SENDER_CALL, 0) != abi::GET_ID_ERR {
             // Not output: answered, since a caller waits on it.
-            let len = ((r & 0xffff_ffff) as usize).min(s.pend.len());
-            if let Some(call) = mail(&s.pend[..len]) {
+            if let Some(call) = mail(&buf[..len]) {
                 answer(call, AFTER);
                 s.reload = true;
             }
             continue;
         }
         // A zero-length message is its end of stream; its exit says the same.
-        s.pend_len = ((r & 0xffff_ffff) as usize).min(s.pend.len());
+        if into_side {
+            s.side_len = len;
+        } else {
+            s.pend_len = len;
+        }
         s.last_take = ulib::get_ticks();
         moved = true;
     }
+    let held = s.pend_len > 0 || s.side_len > 0;
     if let Some(c) = s.child {
-        if s.pend_len > 0 && ulib::get_ticks().saturating_sub(s.last_take) > STALL_TICKS {
+        if held && ulib::get_ticks().saturating_sub(s.last_take) > STALL_TICKS {
             // The client stopped reading: end the command before its
             // pipe_out gives up on a message (see the module doc).
             syscall(abi::KILL_ID, c.id);
+            HELD_CHILD.store(NONE, Ordering::Relaxed);
             s.child = None;
             s.status = Some(KILLED);
+            s.since_end = Some(0);
             const WHY: &[u8] = b"sshd: the client stopped reading, so the command was ended\n";
             s.err[..WHY.len()].copy_from_slice(WHY);
             s.err_len = WHY.len();
             s.err_sent = 0;
             return true;
         }
-        if drained {
-            if let Some(status) = ended(c) {
-                s.child = None;
-                s.status = Some(status);
-                // What it sent before it ended is still to be drained.
-                return true;
-            }
+        if let Some(status) = ended(c) {
+            HELD_CHILD.store(NONE, Ordering::Relaxed);
+            s.child = None;
+            s.status = Some(status);
+            s.since_end = Some(0);
+            // What it sent before it ended is still to be taken.
+            return true;
         }
         return moved;
     }
     // Its output all in, the status goes after it.
-    if drained && s.pend_len == 0 && s.ring_len == 0 && s.err_sent == s.err_len && s.finished_at.is_none() {
+    let all_taken = drained || s.since_end.is_some_and(|n| n >= abi::MSG_QUEUE_DEPTH);
+    if all_taken && !held && s.ring_len == 0 && s.err_sent == s.err_len && s.finished_at.is_none() {
         if let Some(status) = s.status {
             if server.finish(status) {
                 s.finished_at = Some(now_us());
@@ -788,6 +849,7 @@ fn open(status: &str) -> bool {
 /// One connection, to its end. Whether root asked, during it, for the host
 /// key to be read again.
 fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32], read: &mut [u8], ring: &mut [u8]) -> bool {
+    HELD_CONN.store(conn, Ordering::Relaxed);
     let data = Path::conn(conn, b"data");
     let status = Path::conn(conn, b"status");
     server.start(secret, host);
@@ -801,6 +863,9 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
         ring_len: 0,
         pend: [0; abi::MSG_MAX_LEN as usize],
         pend_len: 0,
+        side: [0; abi::MSG_MAX_LEN as usize],
+        side_len: 0,
+        since_end: None,
         last_take: 0,
         err: [0; 96],
         err_len: 0,
@@ -914,6 +979,8 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
                     }
                     s.err_len = w;
                     s.status = Some(no.status);
+                    // No command, so no output of its to wait for.
+                    s.since_end = Some(abi::MSG_QUEUE_DEPTH);
                 }
             }
         }
@@ -935,6 +1002,8 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
         // The client is gone, or it broke the protocol: so is its command.
         syscall(abi::KILL_ID, c.id);
     }
+    HELD_CHILD.store(NONE, Ordering::Relaxed);
+    HELD_CONN.store(NONE, Ordering::Relaxed);
     // Messages the command sent that will never be read: not the next
     // connection's. Anything else is answered.
     let _ = ulib::fs_write_inline(Path::conn(conn, b"ctl").str(), b"close");
@@ -1156,12 +1225,14 @@ pub extern "C" fn _start() -> ! {
                 }
             }
         };
+        HELD_LISTENER.store(listener, Ordering::Relaxed);
         say(b"listening on 22");
         if let Some(call) = asked.take() {
             answer(call, b"sshd: listening on 22\n");
         }
         let stop = serve(listener, server, &mut host, &secret, read, ring);
         secret.fill(0);
+        HELD_LISTENER.store(NONE, Ordering::Relaxed);
         let _ = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), b"close");
         match stop {
             Stop::Gone => say(b"the listener is gone (did netd restart?); listening again"),

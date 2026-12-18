@@ -77,7 +77,7 @@ pub extern "C" fn _start() -> ! {
     }
 
     if seconds > 0 {
-        let end = ulib::monotonic_us() + seconds * 1_000_000;
+        let end = ulib::monotonic_us().saturating_add(seconds.saturating_mul(1_000_000));
         let (mut sent, mut full) = (0u64, 0u64);
         while ulib::monotonic_us() < end {
             let r = ulib::syscall4(syscall_abi::MSG_SEND, dest, msg.as_ptr() as u64, len as u64, 0);
