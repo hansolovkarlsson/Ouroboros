@@ -369,7 +369,9 @@ def main(server):
         if not check(g.run([("login:", "root"), ("assword", "root"), ("# ", "")]), "the guest boots to root's shell"):
             return failed
         text = g.transcript()
-        check(f"{server}: the restart rig's build" in text, f"{server} is the restart rig's build")
+        # The words alone: on four cores another core's output can split
+        # the line from its `sshd: `.
+        check("the restart rig's build" in text, f"{server} is the restart rig's build")
         check(TOO_LARGE not in text, "no supervised image was too large to keep")
         if ssh:
             ssh.setup(g)

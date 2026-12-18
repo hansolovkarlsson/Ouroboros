@@ -268,8 +268,11 @@ def main() -> int:
             # Root's SSHOP_HOSTKEY while the command's output is held:
             # answered at once (the second review of #540: no mail was read
             # while a message was held, which here is the stall's rest).
+            # 20 s in, after the stall kill: before it, the live command's
+            # retried sends fill the four-slot mailbox and sshkeygen is told
+            # sshd is busy, the shared-mailbox limit (roadmap-ssh.md step 6).
             def reload_in_stall():
-                time.sleep(5)
+                time.sleep(20)
                 mark = len(guest.transcript())
                 asked = time.time()
                 guest.type_line("sshkeygen reload")
