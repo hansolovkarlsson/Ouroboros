@@ -34,12 +34,12 @@ trigger only it receives:
   left running in the background: its connection dies with sshd). On a
   copy of espext2.img, since sshd uses a host key only where the
   filesystem has modes, with a host port forwarded to the guest's 22.
-  Two cores (`-smp 2`), so a spawned program runs beside sshd. Before the
+  Four cores (`-smp 4`), so spawned programs run beside sshd. Before the
   rounds, four more checks: sshd booted with no host key says so and does
   not listen (it holds no netd slot until there is one); `sshkeygen` makes
   one and prints sshd's answer, `sshkeygen: sshd: listening on 22`; the
-  user's authorized_keys is written as test-ssh's is; and `send -s 8 6`
-  floods sshd's mailbox for 8 s from the other core without sshd being
+  user's authorized_keys is written as test-ssh's is; and three `send -s 10 6`
+  flood sshd's mailbox for 10 s from the other cores without sshd being
   restarted, which it was, as a loop wedge, before its drains were capped
   (the review of #540).
 
@@ -78,6 +78,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -163,7 +164,7 @@ class Ssh:
 
     def qemu(self):
         return ["-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{self.port}-:22",
-                "-device", "virtio-net-device,netdev=net0", "-smp", "2"]
+                "-device", "virtio-net-device,netdev=net0", "-smp", "4"]
 
     def setup(self, g):
         text = g.transcript()
@@ -189,16 +190,22 @@ class Ssh:
             ("# ", ""),
         ])
         check(ok, "the user's authorized_keys written")
-        # A local task floods sshd's mailbox from the other core.
+        # Three local tasks flood sshd's mailbox, one on each other core,
+        # started with `exec` so they run at once. One sender on one core
+        # left the mailbox empty often enough that sshd's uncapped drains
+        # ended and it was never restarted: that check could not fail.
         mark = len(g.transcript())
-        g.type_line("send -s 8 6 flood")
-        sent = g.wait_for(r"send: \d+ sent, \d+ refused full", timeout=60)
-        g.wait_for(PROMPT, timeout=30)
+        for _ in range(3):
+            g.type_line("exec /bin/send -s 10 6 flood")
+            g.wait_for(PROMPT, timeout=30)
+        g.wait_for(r"(?:send: \d+ sent, \d+ refused full[^\n]*\n(?:.|\n)*){3}", timeout=90)
+        time.sleep(2)
         text = g.transcript()[mark:]
+        sent = re.findall(r"send: [^\r\n]*", text)
         restarted_now = re.findall(restarted(6), text)
         ok, what = self.serves(g)
-        check(bool(sent) and not restarted_now and ok,
-              f"a local flood of sshd's mailbox for 8 s restarts nothing, and sshd serves after: "
+        check(len(sent) == 3 and not restarted_now and ok,
+              f"three local floods of sshd's mailbox for 10 s restarts nothing, and sshd serves after: "
               f"{re.findall(r'send: [^\r\n]*', text)} restarts {restarted_now}; {what}")
 
     def login(self, user):
