@@ -746,7 +746,10 @@ Each control failed as it should:
   were refused full until its `pipe_out` gave up. `sshd` cannot change
   that; the shell, which takes its pipelines' output the same way, has
   the same exposure. A fix is the kernel's: room in a mailbox kept per
-  sender, or output on a channel of its own.
+  sender, or output on a channel of its own. Planned in
+  [`roadmap-mailbox.md`](roadmap-mailbox.md) (2026-12-19), done before
+  this step by Hans's order: the reading found the same flood takes the
+  filesystem from every program.
 - **netd let a second listener take a port.** Done 2026-12-18, before
   step 6 by Hans's order. Found by the control of the second review's
   rig: `announce` set the slot's port with no check, and an inbound SYN

@@ -388,7 +388,8 @@ docs/                every document is annotated in full in `docs/README.md` - r
                      roadmap-pi-net.md (networking on the Pi 4: the on-board GENET, which no emulator models)
                      roadmap-boot-log.md (the console's output kept by the board, read with no serial cable: planned 2026-11-20)
                      roadmap-persist-timer.md (the /net/tcp sender's persist timer, the rig first: planned 2026-12-14)
-                     and roadmap-ssh.md (SSH to reach a board, Pi item 5: planned 2026-12-16, decisions first)
+                     roadmap-ssh.md (SSH to reach a board, Pi item 5: planned 2026-12-16, decisions first)
+                     and roadmap-mailbox.md (a mailbox no one task can fill, before SSH step 6: planned 2026-12-19, decisions first)
   work-journal/      chronological dev-log, one file per day plus an index README - a lighter companion to CHANGELOG.md
   testing/           testing-qemu.md (every `make run-*` target, the test images, the 9P host peers, the two-node
                      cluster rig), testing-parallels.md and testing-pi4.md (the real-hardware guides: Parallels has
