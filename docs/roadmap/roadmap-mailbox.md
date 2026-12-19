@@ -190,6 +190,19 @@ Each ends in a check that can fail; the rig first.
    `test-fsd-restart`, `test-cond-restart`, `test-accountd-restart`,
    `test-call-interrupt`, `test-keyboard-chain`, `test-net-dial`,
    `test-smp`, and `make test`.
+
+   *The review of #542* found six minor things, all fixed the same day:
+   two claims of a 4-deep mailbox left in `supervisor.rs` and
+   `ROADMAP.md`; "a sender with nothing queued is never refused", which
+   holds for a slot and not a task (D4 above); the rig writing
+   `/FLOOD.TXT` into the shared `esp.img`, reaping only flooders whose
+   lines came out in pairs, and timing its deadline from the last
+   flooder; and each queued send building its 840-byte message on the
+   kernel stack (`mailring`'s `push_with` and `pop_with` now fill and
+   read a place where it lies). After them the rig passes 12 of 12; on
+   main's kernel 5 of 12 fail, the fifth because the first flooder makes
+   the next two `exec`s fail. `test-sshd-restart` 19 of 19 and `test-ssh`
+   30 of 30 rerun on the changed send path.
 4. **The records**: `architecture.md`'s IPC section, the syscall ABI doc
    of `MSG_ERR_FULL` (when it can now happen), the CHANGELOG, and
    `roadmap-ssh.md`'s step 6 entry closed. *Done.*
