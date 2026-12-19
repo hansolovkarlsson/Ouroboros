@@ -1082,7 +1082,7 @@ fn listen() -> Result<u64, &'static [u8]> {
     announce.push(b"announce ").push(PORT);
     if ulib::is_fs_error(ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), announce.bytes())) {
         let _ = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), b"close");
-        return Err(b"port 22 refused (held for an sshd that died?); trying again each second");
+        return Err(b"port 22 refused: another listener holds it (a program, or an sshd before a restart); trying again each second");
     }
     Ok(listener)
 }
