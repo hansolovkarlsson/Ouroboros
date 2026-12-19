@@ -1248,16 +1248,20 @@ pub(crate) fn send_message(sender: usize, dest: usize, data: &[u8], call: u64) -
         }
     }
     let mailbox = unsafe { &mut *MAILBOXES[dest].get() };
-    let who = mail_sender(sender);
-    // Asked before the message is built, so a refused send copies nothing.
-    if mailbox.admits(who).is_err() {
-        return syscall_abi::MSG_ERR_FULL;
-    }
-    // Bind the sender's credential to the message NOW. Reading it back at
-    // dequeue would read whoever occupies the slot by then - see SENDER_CREDS.
-    let mut msg = Message { sender: sender as u8, len: data.len() as u16, cred: Cred { call, ..cred_of(sender) }, data: [0; MSG_MAX] };
-    msg.data[..data.len()].copy_from_slice(data);
-    if mailbox.push(who, msg).is_err() {
+    // Written into its place where it lies, and only once the rule admits
+    // it, so a refused send copies nothing and no message is built on the
+    // stack (the review of #542). The bytes past `len` are a predecessor's
+    // and are never read: a receive copies `len`.
+    let placed = mailbox.push_with(mail_sender(sender), |msg| {
+        msg.sender = sender as u8;
+        msg.len = data.len() as u16;
+        // Bind the sender's credential to the message NOW. Reading it back
+        // at dequeue would read whoever occupies the slot by then - see
+        // SENDER_CREDS.
+        msg.cred = Cred { call, ..cred_of(sender) };
+        msg.data[..data.len()].copy_from_slice(data);
+    });
+    if placed.is_err() {
         return syscall_abi::MSG_ERR_FULL;
     }
     // A destination parked in NET_WAIT isn't in a Message wait, so the
@@ -1284,14 +1288,16 @@ pub(crate) fn send_message(sender: usize, dest: usize, data: &[u8], call: u64) -
 /// against.
 pub(crate) fn try_recv_message(task: usize, buf: u64, buf_len: u64) -> Option<u64> {
     let mailbox = unsafe { &mut *MAILBOXES[task].get() };
-    let (_, msg) = mailbox.pop()?;
-    let copy_len = (msg.len as u64).min(buf_len) as usize;
-    let dst = buf as *mut u8;
-    for (k, &b) in msg.data[..copy_len].iter().enumerate() {
-        unsafe { core::ptr::write_volatile(dst.add(k), b) };
-    }
-    record_sender_cred(task, msg.cred);
-    Some(((msg.sender as u64) << 32) | copy_len as u64)
+    let (cred, packed) = mailbox.pop_with(|_, msg| {
+        let copy_len = (msg.len as u64).min(buf_len) as usize;
+        let dst = buf as *mut u8;
+        for (k, &b) in msg.data[..copy_len].iter().enumerate() {
+            unsafe { core::ptr::write_volatile(dst.add(k), b) };
+        }
+        (msg.cred, ((msg.sender as u64) << 32) | copy_len as u64)
+    })?;
+    record_sender_cred(task, cred);
+    Some(packed)
 }
 
 /// `MSG_REPLY`'s delivery, once [`reply_target`] has found `dest` blocked in

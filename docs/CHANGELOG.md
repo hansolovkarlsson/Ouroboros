@@ -17,8 +17,10 @@ send to the servers, so one program sending as fast as it could took the
 filesystem from every other: `ls`, `cat` and every program's start
 failed while it ran, `passwd` found no account server, and an `ssh`
 command lost its output. A mailbox now keeps a place for every task and
-for the kernel's ping, with four more shared: a sender with nothing
-queued is never refused, and one sender can queue five. Order is
+for the kernel's ping, with four more shared: a task's first message
+is refused only in the rare case that its slot's place still holds an
+earlier occupant's message or an interrupted call's request and the
+shared places are taken, and one task can queue five. Order is
 unchanged, first in first out across senders. The rule is the new
 `mailring` crate, tested on the host; the kernel's mailboxes take about
 131 KB more. `make test-mailbox-flood` floods `fsd` and `accountd` while

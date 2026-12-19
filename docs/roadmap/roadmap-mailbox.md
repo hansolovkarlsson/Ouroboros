@@ -126,6 +126,13 @@ its victim's, which takes and drops each message (`sshd` drains at most
   find its first place used for a moment: it still has the shared
   places, and gets its own back as the old messages are taken. Purging
   them instead would cost `sshd` a command's last output.
+
+  *The review of #542* pointed out what this costs under a flood, which
+  holds the shared places: such a task's first send is refused, and
+  `ulib::fs_call` does not retry. The same holds for a task whose call
+  was interrupted, its request still queued. Both need a flood and a
+  slot reused, or a call interrupted, within the moment the old messages
+  wait; the docs now say "slot", not "sender", and the rule is kept.
 - **D5. The rule in a pure crate**, recommended: the ring and its
   admission rule host-tested, as `logring` is for the boot log, the kernel
   its one caller. `MSG_QUEUE_DEPTH` becomes the new depth, which `sshd`'s

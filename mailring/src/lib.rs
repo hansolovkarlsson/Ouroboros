@@ -86,9 +86,19 @@ impl<T: Copy, const SENDERS: usize, const DEPTH: usize> Ring<T, SENDERS, DEPTH> 
 
     /// `msg` from `sender` at the back, if [`admits`](Self::admits) says so.
     pub fn push(&mut self, sender: usize, msg: T) -> Result<(), Refused> {
+        self.push_with(sender, |place| *place = msg)
+    }
+
+    /// A message from `sender` at the back, written by `fill` into its
+    /// place where it lies, if [`admits`](Self::admits) says so; `fill` is
+    /// not called on a refusal. The place holds whatever was there before,
+    /// so `fill` sets every part the reader will look at. For a large `T`
+    /// (the kernel's 840-byte message) this spares a copy built on the
+    /// stack (the review of #542).
+    pub fn push_with(&mut self, sender: usize, fill: impl FnOnce(&mut T)) -> Result<(), Refused> {
         self.admits(sender)?;
         let at = (self.head + self.count) % DEPTH;
-        self.msgs[at] = msg;
+        fill(&mut self.msgs[at]);
         self.from[at] = sender as u8;
         self.count += 1;
         self.queued[sender] += 1;
@@ -97,6 +107,12 @@ impl<T: Copy, const SENDERS: usize, const DEPTH: usize> Ring<T, SENDERS, DEPTH> 
 
     /// The oldest message and its sender, taken out.
     pub fn pop(&mut self) -> Option<(usize, T)> {
+        self.pop_with(|sender, msg| (sender, *msg))
+    }
+
+    /// The oldest message taken out, `read` given its sender and the
+    /// message where it lies, its answer returned.
+    pub fn pop_with<R>(&mut self, read: impl FnOnce(usize, &T) -> R) -> Option<R> {
         if self.count == 0 {
             return None;
         }
@@ -105,7 +121,7 @@ impl<T: Copy, const SENDERS: usize, const DEPTH: usize> Ring<T, SENDERS, DEPTH> 
         self.head = (self.head + 1) % DEPTH;
         self.count -= 1;
         self.queued[sender] -= 1;
-        Some((sender, self.msgs[at]))
+        Some(read(sender, &self.msgs[at]))
     }
 
     /// Every message dropped: the ring of a task that is gone.
@@ -216,6 +232,19 @@ mod tests {
         for s in 0..3 {
             r.push(s, s as u32).unwrap();
         }
+    }
+
+    #[test]
+    fn push_with_fills_in_place_and_not_on_a_refusal() {
+        let mut r: Ring<[u32; 2], 2, 2> = Ring::new([0, 0]);
+        r.push_with(0, |m| m[0] = 7).unwrap();
+        let mut called = false;
+        assert_eq!(r.push_with(0, |_| called = true), Err(Refused::Full));
+        assert!(!called, "fill called for a refused message");
+        r.push_with(1, |m| *m = [8, 9]).unwrap();
+        assert_eq!(r.pop_with(|s, m| (s, m[0])), Some((0, 7)));
+        assert_eq!(r.pop(), Some((1, [8, 9])));
+        assert_eq!(r.pop_with(|_, m| m[0]), None);
     }
 
     #[test]

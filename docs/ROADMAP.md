@@ -1852,9 +1852,14 @@ The small open tails those arcs deliberately left:
   is still unread in its mailbox. So a server that stays inside one long
   loop (`netd`'s `cpu_spawn`, or its multi-round-trip remote reads, both of
   which beat) is pinged again every `PING_INTERVAL`, and after about five
-  seconds its 4-deep mailbox is full of pings and refuses clients
-  (`MSG_ERR_FULL`) until the loop ends. Not seen in a run. Keeping the flag
-  set until the ping itself is answered would close it.
+  seconds its 4-deep mailbox was full of pings and refused clients
+  (`MSG_ERR_FULL`) until the loop ended. Since every sender has a place
+  (2026-12-19, #542) the pings take only the kernel's place and the four
+  shared ones, so a client's first message still goes in; what they take
+  is the room a client's stream would use past its first message, so output
+  streamed into that server (`sshd`'s) slows to one message at a time. Not seen in
+  a run. Keeping the flag set until the ping itself is answered would
+  close it.
 
 - **Should the kernel, not each server, know a waiting server is alive?
   (open question, 2026-09-27).** The per-loop `heartbeat()` is opt-in: this

@@ -1937,9 +1937,14 @@ pub const MSG_MAX_LEN: u64 = 768;
 /// and one for the kernel's ping (13), and [`MSG_SHARED_PLACES`] more
 /// (`docs/roadmap/roadmap-mailbox.md`). A send is refused with
 /// [`MSG_ERR_FULL`] only when taking it would leave fewer free places than
-/// the other senders with nothing queued, so a sender with nothing queued
-/// is never refused, and one sender can queue at most
-/// `1 + MSG_SHARED_PLACES`. A FIFO: messages are taken in the order they
+/// the other senders with nothing queued, so a slot with nothing queued is
+/// never refused, and one slot can queue at most `1 + MSG_SHARED_PLACES`.
+/// The count is the slot's, not the task's: a task can find its slot's
+/// place taken by messages it did not send, its slot's earlier occupant's
+/// or the request of its own call that was interrupted, still queued until
+/// the receiver takes them, and with the shared places taken too it is
+/// refused (the review of #542; purging them would cost `sshd` a command's
+/// last output, D4 of the plan). A FIFO: messages are taken in the order they
 /// were queued, whoever sent them, so once a task is seen to have ended,
 /// this many more taken include every one it sent (`sshd` waits on that
 /// for a command's last output). The kernel checks the sum at compile time.
