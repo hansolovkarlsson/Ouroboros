@@ -297,6 +297,7 @@ $ dial /mnt/a/net 93.184.216.34 80 GET / HTTP/1.0   # dial out of A's nic
 
 $ serve /net 9000 hi there         # answer clients that connect to US
 $ serve /mnt/a/net 9000 hi there   # answer clients that connect to A</code></pre></div>
+<p>A port is one listener's: <code class="inline">netd</code> refuses a port another program already listens on, its own 80 and 564, and any port below 1024 unless the caller is root, as on Unix.</p>
 
 <p>The only thing that changes is the base path: <code class="inline">/net</code> is your network, <code class="inline">/mnt/a/net</code> is A's. So <code class="inline">dial /mnt/a/net</code> reaches the web <em>through A's connection</em>, and <code class="inline">serve /mnt/a/net</code> makes a program <em>here</em> answer clients who connect to <strong>A's address</strong>. A lends its ingress, this machine owns the service. Both are scoped to small transactions: a TCP client, and a listener with a couple of concurrent connections.</p>
 

@@ -9,5 +9,9 @@ DESCRIPTION
     inbound connection with [response]. The accept side of dial. Cluster
     feature.
 
+    netd refuses the port, and serve says why, when another listener has
+    it, when it is netd's own (80, 564), or when it is below 1024 and the
+    user is not root.
+
 SEE ALSO
     dial, mount

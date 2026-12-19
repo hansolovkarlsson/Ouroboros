@@ -562,7 +562,10 @@ yourself, with no matching program needed on A. Scoped to a TCP client
 The mirror of `dial`: **accept inbound** connections on another machine's network
 presence. `announce` a port, then `listen` hands out each accepted connection; a
 client that connects to that machine's address is answered by the program that
-announced. The `serve` command drives it (announce, accept one, respond, close):
+announced. A port is one listener's: `netd` refuses a port another program
+already listens on, its own 80 (HTTP) and 564 (the 9P export), and any port
+below 1024 unless the caller is root, as on Unix. The `serve` command drives it
+(announce, accept one, respond, close):
 
 ```
 $ mount -n /net                 # bind THIS machine's /net

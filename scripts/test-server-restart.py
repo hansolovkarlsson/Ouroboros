@@ -255,9 +255,10 @@ class Ssh:
         g.wait_for(PROMPT, timeout=30)
         text = g.transcript()[mark:]
         # A second clone beside its listener: sshd gave its two slots back.
-        # Not port 22 being free: netd lets a second listener announce a
-        # port already announced (roadmap-ssh.md step 6), so that check
-        # passed with sshd holding both.
+        # Port 22 being free was the first form of this check, and passed
+        # with sshd holding both, since netd then let a second listener
+        # announce a port. Since #541 it refuses one, so a refused announce
+        # here would fail this check too.
         check(re.search(r"dialprobe: clone beside it \d", text) is not None,
               f"after it gives up, sshd's /net/tcp slots are free again: {re.findall(r'dialprobe: [^\r\n]*', text)[:3]}")
 

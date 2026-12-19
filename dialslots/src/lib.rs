@@ -8,7 +8,7 @@
 //! slot stays, starts closing, or is freed. A segment for a slot `netd` has
 //! closed is asked of [`on_closed_segment`]. A client's `close` on its `ctl`
 //! is [`on_close`], and its `connect` or `announce` is allowed by
-//! [`may_open`].
+//! [`may_open`]; which port an `announce` may take is [`may_announce`].
 //!
 //! The rules, each one a line below:
 //!
@@ -461,6 +461,50 @@ pub fn may_open(state: State) -> bool {
     state == State::Idle
 }
 
+/// Why an `announce` is refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    /// Port 0, which names no port.
+    Zero,
+    /// One `netd` serves itself (HTTP's 80, the 9P export's 564). An
+    /// announced port is matched before them, so a listener on one would be
+    /// handed the connections meant for `netd`.
+    Reserved,
+    /// Below [`PRIVILEGED_BELOW`], and the caller is not root.
+    Privileged,
+    /// Another slot already listens on it. An inbound connection goes to
+    /// the first listener found, so a second would take the first's.
+    InUse,
+}
+
+/// Ports below this are root's to announce, as on Unix: a user's program
+/// cannot stand in for a system service on its port, `sshd`'s 22 among
+/// them, even before that service listens (Hans, 2026-12-18).
+pub const PRIVILEGED_BELOW: u16 = 1024;
+
+/// Whether a caller may `announce` `port`: not 0, not one of `reserved`
+/// (the ports `netd` serves itself), not below [`PRIVILEGED_BELOW`] unless
+/// `root`, and not one another slot already listens on (`listening`, every
+/// listener's port). Until 2026-12-18 `announce` took any port: a local
+/// program could listen on 22 beside `sshd`, or on 564 ahead of the export,
+/// and be handed their connections (found by a control of the second review
+/// of #540).
+pub fn may_announce(port: u16, root: bool, reserved: &[u16], mut listening: impl Iterator<Item = u16>) -> Result<(), Refusal> {
+    if port == 0 {
+        return Err(Refusal::Zero);
+    }
+    if reserved.contains(&port) {
+        return Err(Refusal::Reserved);
+    }
+    if port < PRIVILEGED_BELOW && !root {
+        return Err(Refusal::Privileged);
+    }
+    if listening.any(|p| p == port) {
+        return Err(Refusal::InUse);
+    }
+    Ok(())
+}
+
 /// The first probe of a shut window, a second after it shut: 50 of the
 /// kernel's 20 ms ticks (D3 of `docs/roadmap/roadmap-persist-timer.md`).
 pub const PROBE_FIRST_TICKS: u64 = 50;
@@ -558,6 +602,39 @@ pub fn seq_gt(a: u32, b: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OWN: [u16; 2] = [80, 564];
+
+    #[test]
+    fn a_free_high_port_is_anyones() {
+        assert_eq!(may_announce(5555, false, &OWN, [].into_iter()), Ok(()));
+        assert_eq!(may_announce(1024, false, &OWN, [22, 5556].into_iter()), Ok(()));
+        assert_eq!(may_announce(u16::MAX, false, &OWN, [].into_iter()), Ok(()));
+    }
+
+    #[test]
+    fn a_port_below_1024_is_roots_alone() {
+        assert_eq!(may_announce(22, false, &OWN, [].into_iter()), Err(Refusal::Privileged));
+        assert_eq!(may_announce(1023, false, &OWN, [].into_iter()), Err(Refusal::Privileged));
+        assert_eq!(may_announce(1, false, &OWN, [].into_iter()), Err(Refusal::Privileged));
+        assert_eq!(may_announce(22, true, &OWN, [].into_iter()), Ok(()));
+    }
+
+    #[test]
+    fn a_port_a_slot_listens_on_is_refused_to_everyone() {
+        assert_eq!(may_announce(22, true, &OWN, [22].into_iter()), Err(Refusal::InUse));
+        assert_eq!(may_announce(5555, false, &OWN, [7, 5555, 9].into_iter()), Err(Refusal::InUse));
+        assert_eq!(may_announce(5555, true, &OWN, [5554, 5556].into_iter()), Ok(()));
+    }
+
+    #[test]
+    fn netds_own_ports_and_zero_are_refused_even_to_root() {
+        for port in OWN {
+            assert_eq!(may_announce(port, true, &OWN, [].into_iter()), Err(Refusal::Reserved));
+            assert_eq!(may_announce(port, false, &OWN, [].into_iter()), Err(Refusal::Reserved));
+        }
+        assert_eq!(may_announce(0, true, &OWN, [].into_iter()), Err(Refusal::Zero));
+    }
 
     const IDLE: u64 = 600;
     /// A clock well past every slot's last activity.

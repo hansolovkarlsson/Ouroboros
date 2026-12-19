@@ -1734,7 +1734,8 @@ fn handle_client(packed_mac: u64, buf: &[u8], len: usize, dials: &mut [Option<Di
             let (status, dlen) = if who == syscall_abi::GET_ID_ERR && path.starts_with(b"/tcp") {
                 (syscall_abi::FS_ERR_PERM, 0)
             } else {
-                net_op(op, path, offset, want.min(cap), data_in, &mut r[8..], dials, &mac, backlog, Owner::Task(who))
+                let root = syscall4(syscall_abi::SENDER_ID, 0, 0, 0, 0) as u32 == 0;
+                net_op(op, path, offset, want.min(cap), data_in, &mut r[8..], dials, &mac, backlog, Owner::Task(who), root)
             };
             r[0..8].copy_from_slice(&status.to_le_bytes());
             // A caller that left the call (REPLY_STALE: cut short by Ctrl+C,
@@ -6898,6 +6899,7 @@ fn dial_file_op(
     mac: &[u8; 6],
     backlog: &mut Backlog,
     caller: Owner,
+    root: bool,
 ) -> (u64, usize) {
     let is_read = verb == ninep_abi::NP_READ
         || verb == ninep_abi::NP_READ_AT
@@ -7003,8 +7005,26 @@ fn dial_file_op(
             let Some(port) = accounts::parse_dec(rest).filter(|p| *p <= u16::MAX as u64) else {
                 return (syscall_abi::FS_ERR_INVALID_NAME, 0);
             };
+            let port = port as u16;
+            // Not 0, not netd's own, root's below 1024, and not one another
+            // slot listens on: an inbound SYN goes to the first listener
+            // found, ahead of netd's own servers (`dialslots::may_announce`).
+            let listening = dials.iter().flatten().filter(|d| d.state == DialState::Listening).map(|d| d.announce_port);
+            if let Err(why) = dialslots::may_announce(port, root, &[SERVER_PORT, ninep_abi::NP_NET_PORT], listening) {
+                return (
+                    match why {
+                        dialslots::Refusal::Zero => syscall_abi::FS_ERR_INVALID_NAME,
+                        // netd's own ports are in use, by netd: said as a
+                        // taken port, so PERM is the below-1024 rule's alone
+                        // (the review of #541).
+                        dialslots::Refusal::Reserved | dialslots::Refusal::InUse => syscall_abi::FS_ERR_ALREADY_EXISTS,
+                        dialslots::Refusal::Privileged => syscall_abi::FS_ERR_PERM,
+                    },
+                    0,
+                );
+            }
             let c = dials[n].as_mut().unwrap();
-            c.announce_port = port as u16;
+            c.announce_port = port;
             c.state = DialState::Listening;
             c.last_activity = now();
             return (0, 0);
@@ -7634,12 +7654,14 @@ fn listing_page(listing: &[u8], start: u64, want: usize, out: &mut [u8]) -> (u64
 /// the export gateway (remote) and the local client path (`handle_client`).
 ///
 /// `offset` is a read's byte offset, or for `NP_READDIR` the index of the
-/// first entry of the page (the request's `a2`).
+/// first entry of the page (the request's `a2`). `root` is whether the
+/// caller is uid 0 (by `SENDER_ID`, or the export's proxy): an `announce`
+/// below 1024 is root's (`dialslots::may_announce`).
 #[allow(clippy::too_many_arguments)]
-fn net_op(verb: u64, fspath: &[u8], offset: u64, want: usize, data_in: &[u8], out: &mut [u8], dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], backlog: &mut Backlog, caller: Owner) -> (u64, usize) {
+fn net_op(verb: u64, fspath: &[u8], offset: u64, want: usize, data_in: &[u8], out: &mut [u8], dials: &mut [Option<DialConn>; MAX_DIAL], mac: &[u8; 6], backlog: &mut Backlog, caller: Owner, root: bool) -> (u64, usize) {
     // The dial-out connection files (Plan 9 /net/tcp), a read-WRITE subtree.
     if fspath.starts_with(b"/tcp") {
-        return dial_file_op(verb, &fspath[4..], offset, want, data_in, out, dials, mac, backlog, caller);
+        return dial_file_op(verb, &fspath[4..], offset, want, data_in, out, dials, mac, backlog, caller, root);
     }
     // The file contents (tiny), rebuilt each call from the live NIC state.
     let mut content = [0u8; 24];
@@ -8036,7 +8058,7 @@ fn build_9p_reply(
                 let offset = if verb == ninep_abi::NP_READDIR { p2 } else { p1 };
                 // No task here holds a slot cloned through the export: its
                 // callers are told apart by nothing (docs/ROADMAP.md).
-                let (status, dlen) = net_op(verb, &pbuf[..resolved.len], offset, want.min(ndata.len()), data_in, &mut ndata, dials, mac, backlog, Owner::Export);
+                let (status, dlen) = net_op(verb, &pbuf[..resolved.len], offset, want.min(ndata.len()), data_in, &mut ndata, dials, mac, backlog, Owner::Export, proxy.uid == 0);
                 return frame_reply(out, status, &ndata[..dlen]);
             }
             // A remote binding in the export namespace would be transitive mounting -

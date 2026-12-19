@@ -554,8 +554,9 @@ sshproto/            SSH's server side as a protocol engine, no heap, no I/O (SS
 heldkeys/            netd's held user keys: the table, whose key signs for a parked request, and when a run sent under one ends; liveness
                      is passed in, so the rules that turn on a login dead and not yet reaped run on the host. netd is the one caller
 dialslots/           when netd's TCP client slots (/net/tcp, the remote-mount slots, the held sessions) are freed, what a closed one
-                     does with a segment, what a client's close does, and whose a /net/tcp slot is (its cloning task's: used by it
-                     alone, closed when it dies; liveness passed in): every state walked on the host. netd is the one caller
+                     does with a segment, what a client's close does, whose a /net/tcp slot is (its cloning task's: used by it
+                     alone, closed when it dies; liveness passed in), and which port an announce may take (one listener a port,
+                     not netd's 80 or 564, below 1024 root's): every state walked on the host. netd is the one caller
 keyseq/              tells a key's escape sequence (ESC [ A) from ordinary input: the ONE filter every keyboard reader uses
                      (the shell's line editor, login, ulib::read_line and read_key), so two readers never disagree on what was typed;
                      the kernel uses it too, to keep keys whole in its keyboard queue
