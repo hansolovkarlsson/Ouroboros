@@ -715,8 +715,9 @@ def main():
                 check(took, f"root may announce 22 while it is free ({what})")
                 # A listener held in the background, and a second on its port.
                 g.type_line("exec /bin/dialprobe accept 9500 3000")
+                # Its prompt comes before its `listening` line, so none is
+                # waited for: a wait for it timed out past the listener's 6 s.
                 held = g.wait_for(r"dialprobe: listening \d", timeout=20)
-                g.wait_for("# ", timeout=20)
                 took, what = announce("dialprobe accept 9500 100")
                 check(held and not took, f"a second announce of a port a slot listens on is refused ({what})")
                 g.wait_for(r"dialprobe: again", timeout=30)
