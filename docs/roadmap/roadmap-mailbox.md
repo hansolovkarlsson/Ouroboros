@@ -6,7 +6,7 @@ output. The reading showed it is not `sshd`'s: any task can fill any
 server's mailbox. Five decisions for Hans are at the end, each with a
 recommendation. No code until they are settled.*
 
-**Status: planned 2026-12-19, decisions open.**
+**Status: planned 2026-12-19; D1 to D5 settled as recommended the same day ("Agree with all five, go ahead").**
 
 ## Why
 

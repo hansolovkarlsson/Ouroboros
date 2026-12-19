@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""A server's mailbox under a flood: what the others sent still gets in.
+
+Until the plan in docs/roadmap/roadmap-mailbox.md, every task's mailbox
+was one ring of four, refused to anyone once full, and every program may
+send to the servers. One `send -s 20 2 x` (a flood of fsd) made `exec`,
+`ls` and `cat` fail for its 20 s on QEMU (2026-12-19): `ulib::fs_call`
+does not retry a refused call.
+
+One boot of the FAT32 image (build/esp.img) on four cores (`-smp 4`), so
+the flooders run beside the servers. Checks:
+
+1. As `user`, three `exec /bin/send -s 30 2 flood`: an unprivileged
+   program flooding fsd from the other cores. During them:
+   - `ls /` lists the root (`EFI`);
+   - `echo spawned` runs, a spawn reading its binary through fsd;
+   - `write /FLOOD.TXT kept` and `cat /FLOOD.TXT` give the word back.
+2. As root, three `exec /bin/send -s 30 5 flood` at accountd; during them
+   `passwd nosuchaccount` gets accountd's answer, `no such user`.
+3. No server restarted, and the guest alive at the end.
+
+Not checked: cond. A console write cond refuses falls back to the
+kernel's PUTC, so the text is the same either way and a check of it could
+not fail.
+
+Run it whenever tasks.rs's mailbox, send_message or the mailbox crate
+changes. Its transcript is build/test-mailbox-flood.txt.
+"""
+import importlib.util
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+_spec = importlib.util.spec_from_file_location("drive_qemu", os.path.join(HERE, "drive-qemu.py"))
+drive_qemu = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(drive_qemu)
+
+IMAGE = os.path.join(ROOT, "build", "esp.img")
+TRANSCRIPT = os.path.join(ROOT, "build", "test-mailbox-flood.txt")
+FLOOD_S = 30
+FLOODERS = 3
+
+checks = []
+
+
+def check(ok, what):
+    checks.append((bool(ok), what))
+    print(f"{'ok  ' if ok else 'FAIL'} {what}", flush=True)
+    return ok
+
+
+def run(g, command, prompt):
+    """`command` typed at `prompt`'s shell; what came back before the next."""
+    mark = len(g.transcript())
+    g.type_line(command)
+    done = g.wait_for(prompt, timeout=30)
+    return done, g.transcript()[mark:]
+
+
+def flood(g, slot, prompt):
+    """FLOODERS senders at `slot`, in the background, each for FLOOD_S."""
+    for _ in range(FLOODERS):
+        g.type_line(f"exec /bin/send -s {FLOOD_S} {slot} flood")
+        g.wait_for(prompt, timeout=30)
+    time.sleep(2)  # well under way before anything is asked
+    return time.time() + FLOOD_S - 4  # the checks must end before this
+
+
+def floods_end(g, prompt):
+    g.wait_for(r"(?:send: \d+ sent, \d+ refused full[^\n]*\n(?:.|\n)*){%d}" % FLOODERS, timeout=FLOOD_S + 60)
+    g.type_line("")
+    g.wait_for(prompt, timeout=30)
+
+
+def main() -> int:
+    g = drive_qemu.Guest(IMAGE, label="test-mailbox-flood: ", extra_args=["-smp", "4"])
+    try:
+        user = g.run([("login:", "user"), ("assword", "user"), (r"\$ ", "")])
+        if check(user, "the guest boots and `user` logs in"):
+            by = flood(g, 2, r"\$ ")
+            done, out = run(g, "ls /", r"\$ ")
+            check(done and "EFI" in out, f"during a flood of fsd, `ls /` lists the root: {out.strip()[-120:]!r}")
+            done, out = run(g, "echo spawned", r"\$ ")
+            check(done and re.search(r"^spawned\r?$", out, re.M) is not None,
+                  f"during it, `echo` is spawned and runs: {out.strip()[-120:]!r}")
+            run(g, "write /FLOOD.TXT kept", r"\$ ")
+            done, out = run(g, "cat /FLOOD.TXT", r"\$ ")
+            check(done and re.search(r"^kept\r?$", out, re.M) is not None,
+                  f"during it, a file written is read back: {out.strip()[-120:]!r}")
+            check(time.time() < by, "those checks ran inside the flood")
+            floods_end(g, r"\$ ")
+            g.type_line("exit")
+        root = g.run([("login:", "root"), ("assword", "root"), ("# ", "")])
+        if check(root, "root logs in after"):
+            by = flood(g, 5, "# ")
+            mark = len(g.transcript())
+            g.type_line("passwd nosuchaccount")
+            asked = True
+            for prompt in ("New password", "Retype"):
+                asked = asked and g.wait_for(prompt, timeout=20)
+                if asked:
+                    g.type_line("rigpass")
+            g.wait_for("# ", timeout=30)
+            out = g.transcript()[mark:]
+            check(asked and "passwd: no such user" in out,
+                  f"during a flood of accountd, `passwd nosuchaccount` gets its answer: {out.strip()[-120:]!r}")
+            check(time.time() < by, "that check ran inside the flood")
+            floods_end(g, "# ")
+        text = g.transcript()
+        restarts = re.findall(r"server slot \d+ (?:restarted|wedged)[^\r\n]*", text)
+        check(not restarts, f"no server restarted or called wedged: {restarts}")
+        check(g.proc.poll() is None, "the guest is alive at the end")
+    finally:
+        out = g.transcript()
+        g.stop()
+        with open(TRANSCRIPT, "w") as fh:
+            fh.write(out)
+    failed = sum(1 for ok, _ in checks if not ok)
+    print(f"test-mailbox-flood: {failed} of {len(checks)} check(s) failed", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
