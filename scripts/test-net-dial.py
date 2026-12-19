@@ -695,6 +695,43 @@ def main():
                     if fin:
                         wire.send(segment(guest_mac, guest_ip, WINDOW_PORT, gport, sent + len(WINDOW_END) + 1,
                                           tcp_of(fin)[3] + 1, ACK))
+            if logged_in:
+                # Which ports `announce` takes (`dialslots::may_announce`):
+                # until 2026-12-18 any, so a program could listen beside
+                # sshd on 22, or on 564 ahead of netd's export, and be handed
+                # their connections (the second review of #540).
+                def announce(command, prompt_rx="# "):
+                    before = len(g.transcript())
+                    g.type_line(command)
+                    g.wait_for(r"dialprobe: (?:listening \d|announce refused)", timeout=20)
+                    g.wait_for(prompt_rx, timeout=30)
+                    out = g.transcript()[before:]
+                    return re.search(r"dialprobe: listening \d", out) is not None, said(out)
+
+                for port in (564, 80):
+                    took, what = announce(f"dialprobe accept {port} 100")
+                    check(not took, f"root's announce of netd's own port {port} is refused ({what})")
+                took, what = announce("dialprobe accept 22 100")
+                check(took, f"root may announce 22 while it is free ({what})")
+                # A listener held in the background, and a second on its port.
+                g.type_line("exec /bin/dialprobe accept 9500 3000")
+                # Its prompt comes before its `listening` line, so none is
+                # waited for: a wait for it timed out past the listener's 6 s.
+                held = g.wait_for(r"dialprobe: listening \d", timeout=20)
+                took, what = announce("dialprobe accept 9500 100")
+                check(held and not took, f"a second announce of a port a slot listens on is refused ({what})")
+                g.wait_for(r"dialprobe: again", timeout=30)
+                g.type_line("")
+                g.wait_for("# ", timeout=20)
+                # As a user, in a nested shell: below 1024 refused, 1024 not.
+                user = g.run([("", "/EFI/ORBS/SH.BIN"), ("login:", "user"), ("assword", "user"), (r"\$ ", "mount -n /net"),
+                              (r"\$ ", "")])
+                low, what_low = announce("dialprobe accept 1023 100", r"\$ ")
+                high, what_high = announce("dialprobe accept 1024 100", r"\$ ")
+                g.type_line("exit")
+                g.wait_for("# ", timeout=20)
+                check(user and not low and high,
+                      f"a user's announce below 1024 is refused, and of 1024 taken ({what_low}; {what_high})")
             during = g.transcript()[mark:]
             wedged, restarted = during.count("wedged"), during.count("restarted")
             check(wedged == 0 and restarted == 0, f"no server called wedged or restarted ({wedged} wedged, {restarted} restarted)")

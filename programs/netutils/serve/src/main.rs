@@ -135,8 +135,19 @@ pub extern "C" fn _start() -> ! {
         Some(p) => p,
         None => fail_closed(b"serve: path too long\r\n", target, base, n),
     };
-    if fs_write_inline(ctl_path, &ctlbuf[..cw]) >= syscall_abi::FS_ERR_MIN {
-        fail_closed(b"serve: announce refused\r\n", target, base, n);
+    let r = fs_write_inline(ctl_path, &ctlbuf[..cw]);
+    if r >= syscall_abi::FS_ERR_MIN {
+        // netd's reasons (dialslots::may_announce), said as they are.
+        fail_closed(
+            match r {
+                syscall_abi::FS_ERR_ALREADY_EXISTS => b"serve: announce refused: another listener has that port\r\n",
+                syscall_abi::FS_ERR_PERM => b"serve: announce refused: a port below 1024 is root's, and 80 and 564 are netd's own\r\n",
+                _ => b"serve: announce refused\r\n",
+            },
+            target,
+            base,
+            n,
+        );
     }
     write_out(target, b"listening on ");
     write_out(target, port);

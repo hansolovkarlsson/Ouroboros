@@ -747,17 +747,18 @@ Each control failed as it should:
   that; the shell, which takes its pipelines' output the same way, has
   the same exposure. A fix is the kernel's: room in a mailbox kept per
   sender, or output on a channel of its own.
-- **netd lets a second listener take a port** (found 2026-12-18 by the
-  control of the second review's rig, not yet put to Hans). `announce`
-  sets the slot's port with no check that another slot listens on it,
-  and an inbound SYN goes to the first listening slot found. So a local
-  program can announce 22 beside `sshd` and, from a lower slot, take its
-  connections: a client's ssh then fails host key verification, but
-  the program sees the connection. `sshd`'s "port 22 refused (held for
-  an sshd that died?)" line is never reached for that reason. A fix is
-  netd's: refuse an announce of a port a slot already listens on; and a
-  port below 1024 only to root, as Unix has it, is worth deciding with
-  it.
+- **netd let a second listener take a port.** Done 2026-12-18, before
+  step 6 by Hans's order. Found by the control of the second review's
+  rig: `announce` set the slot's port with no check, and an inbound SYN
+  went to the first listening slot found, ahead of netd's own HTTP (80)
+  and 9P export (564). So a local program could announce 22 beside
+  `sshd`, or 564 ahead of the export, and be handed their connections.
+  `dialslots::may_announce` now refuses port 0, netd's own 80 and 564
+  (to root too), a port another slot listens on, and, by Hans's choice
+  that day, any port below 1024 to a caller who is not root (by
+  `SENDER_ID`, or the export's proxied uid). `serve` and `sshd` say
+  which. Four host tests in `dialslots`, and `make test-net-dial`'s
+  announce checks on QEMU.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's

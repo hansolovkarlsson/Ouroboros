@@ -11,6 +11,15 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**A port is one listener's, and below 1024 root's (2026-12-18).** `netd`
+took an `announce` of any port: a second listener on a port in use, or
+one on 80 or 564, where `netd` itself serves, and an inbound connection
+went to the first listener found, ahead of `netd`'s own. A local program
+could take `sshd`'s connections, or the cluster export's. Now an
+`announce` of a port in use, of 80 or 564, or of 0 is refused, and one
+below 1024 is root's alone, as on Unix. `serve` says why it was refused.
+The rule is `dialslots::may_announce`, tested on the host.
+
 **`sshd` is a server, there after every boot (2026-12-18, SSH's step
 5).** It loads from the ESP into its own protected slot, 6, and the kernel
 restarts it after a fault or a hang, as it does the other servers. Five
