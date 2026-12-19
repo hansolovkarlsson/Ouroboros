@@ -5,14 +5,22 @@ edition = "2021"
 
 # The SSH server: sshproto's engine over a /net/tcp listener on port 22, one
 # connection at a time, each running one command as the user who logged in
-# (D6(a)). Step 4 of docs/roadmap/roadmap-ssh.md; a /bin program until step 5
-# makes it a supervised server.
+# (D6(a)). Step 4 of docs/roadmap/roadmap-ssh.md; a supervised server in slot
+# 6 since step 5.
 [dependencies]
 syscall-abi = { path = "../../../syscall-abi" }
 ulib = { path = "../../../ulib" }
 ninep-abi = { path = "../../../ninep-abi" }
 accounts = { path = "../../../accounts" }
 sshproto = { path = "../../../sshproto" }
+
+# test-sshd-restart's build alone (`make test-sshd-restart`): a login as the
+# user `restart-rig-fault` makes sshd fault and `restart-rig-spin` makes it
+# spin, so a rig can have the supervisor restart sshd at a moment it chooses,
+# which no request to the shipped sshd does. Built into target/restart-rigs,
+# apart from the shipped sshd.bin, and it says so at startup, as accountd's.
+[features]
+restart-rig = []
 
 [[bin]]
 name = "sshd"

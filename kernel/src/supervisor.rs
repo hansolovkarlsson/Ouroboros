@@ -79,11 +79,12 @@ use crate::tasks;
 /// not be restarted cannot be staged. It reads this line, so keep its shape.
 ///
 /// The same 768 KB of kernel `.bss` the four fixed slots took, against
-/// 414 KB of images today (fsd 197, netd 168, accountd 36, cond 14).
+/// 550 KB of images on 2026-12-18 (fsd 208, netd 180, sshd 111, accountd
+/// 35, cond 14), read by `make esp`'s check.
 const IMAGE_ARENA: usize = 768 * 1024;
 
 /// How many servers can be supervised at once. **Exactly saturated today** by
-/// fsd/cond/netd/accountd, so a FIFTH server needs this raised. An entry
+/// fsd/cond/netd/accountd/sshd, so a SIXTH server needs this raised. An entry
 /// costs only its bookkeeping now; its image's bytes come from
 /// [`IMAGE_ARENA`], so this is a count, not a memory trade.
 ///
@@ -91,7 +92,7 @@ const IMAGE_ARENA: usize = 768 * 1024;
 /// not fit, because with no slack left the next server to move out of the
 /// kernel is the one that hits this, and a warning blaming the arena would
 /// send its reader to measure images that were never the problem.
-const MAX_SUPERVISED: usize = 4;
+const MAX_SUPERVISED: usize = 5;
 
 /// Per-boot restart cap per server (covers crashes *and* wedges together):
 /// a server that fails on its own startup would otherwise restart forever.

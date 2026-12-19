@@ -1,4 +1,4 @@
-//! `sshkeygen [-f]`: make this machine's SSH host key (step 4 of
+//! `sshkeygen [-f | show | reload]`: make this machine's SSH host key (step 4 of
 //! `docs/roadmap/roadmap-ssh.md`).
 //!
 //! Writes `/etc/ssh/host_ed25519`, mode 600 before any byte of the key lands
@@ -15,6 +15,18 @@
 //! - where `/etc` is on a filesystem with no owners or modes (FAT32,
 //!   exFAT): any user could read the key there, and `sshd` would not use it.
 //!
+//! Once the key is written it tells `sshd` (`SSHOP_HOSTKEY`), which reads
+//! it again: an `sshd` that had no key starts listening, one already
+//! listening takes the new key (after the connection it is serving, if
+//! any). What `sshd` answers is printed after `sshkeygen: `, so it is told
+//! from `sshd`'s own line on the console.
+//!
+//! `sshkeygen reload` tells `sshd` the same and makes nothing: for a key
+//! `sshd` could not use when it looked (mode 644, since `chmod`ed; a root
+//! disk mounted after boot), which only a new key would otherwise have
+//! made it read again, and a new key makes every client refuse the
+//! machine (the review of #540).
+//!
 //! The file's format and paths are `sshproto::hostkey`'s, the one copy
 //! `sshd` reads with.
 
@@ -26,7 +38,7 @@ use sshproto::hostkey;
 #[link_section = ".text.start"]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: sshkeygen [-f | show]  (make this machine's SSH host key; root only)\r\n");
+    ulib::usage_if_requested(b"usage: sshkeygen [-f | show | reload]  (make this machine's SSH host key; root only)\r\n");
     let target = ulib::stdout_target();
     let mut a = [0u8; 8];
     let n = ulib::arg(1, &mut a).unwrap_or(0);
@@ -34,13 +46,24 @@ pub extern "C" fn _start() -> ! {
         b"" => generate(target, false),
         b"-f" => generate(target, true),
         b"show" => show(target),
+        b"reload" => reload(target),
         _ => {
-            ulib::con_write(b"sshkeygen: usage: sshkeygen [-f | show]\r\n");
+            ulib::con_write(b"sshkeygen: usage: sshkeygen [-f | show | reload]\r\n");
             2
         }
     };
     ulib::end_of_stream(target);
     ulib::exit(code);
+}
+
+/// `sshd` told to read the key again, nothing made.
+fn reload(target: u64) -> u64 {
+    if ulib::getuid() != 0 {
+        ulib::con_write(b"sshkeygen: only root may have sshd read the host key again\r\n");
+        return 1;
+    }
+    tell_sshd(target);
+    0
 }
 
 fn generate(target: u64, force: bool) -> u64 {
@@ -99,7 +122,45 @@ fn generate(target: u64, force: bool) -> u64 {
         ulib::con_write(b"sshkeygen: WARNING could not write /etc/ssh/host_ed25519.pub\r\n");
     }
     print_line(target, &line[..n]);
+    tell_sshd(target);
     0
+}
+
+/// `SSHOP_HOSTKEY` to the SSH server, and its answer printed: whether it
+/// is listening now, and if not, why.
+fn tell_sshd(target: u64) {
+    let mut req = [0u8; 40];
+    req[..8].copy_from_slice(&syscall_abi::SSHOP_HOSTKEY.to_le_bytes());
+    let mut reply = [0u8; syscall_abi::MSG_MAX_LEN as usize];
+    let packed = ulib::syscall4(
+        syscall_abi::MSG_CALL,
+        syscall_abi::SSHD_TASK,
+        req.as_ptr() as u64,
+        req.len() as u64,
+        reply.as_mut_ptr() as u64,
+    );
+    if packed == syscall_abi::RECV_INTERRUPTED {
+        ulib::con_write(b"sshkeygen: interrupted before sshd answered\r\n");
+        return;
+    }
+    if packed == syscall_abi::MSG_ERR_FULL {
+        // sshd is running and its mailbox full (the second review of #540).
+        ulib::con_write(b"sshkeygen: sshd is busy and was not told; run `sshkeygen reload`\r\n");
+        return;
+    }
+    if packed >= syscall_abi::FS_ERR_MIN {
+        ulib::con_write(b"sshkeygen: no SSH server is running (is SSHD.BIN staged?)\r\n");
+        return;
+    }
+    let n = ((packed & 0xffff_ffff) as usize).min(reply.len());
+    let line = reply[..n].strip_suffix(b"\n").unwrap_or(&reply[..n]);
+    if line.is_empty() {
+        ulib::con_write(b"sshkeygen: the SSH server sent no answer\r\n");
+        return;
+    }
+    ulib::write_out(target, b"sshkeygen: ");
+    ulib::write_out(target, line);
+    ulib::write_out(target, b"\r\n");
 }
 
 /// The existing key's public line, derived from the key itself.

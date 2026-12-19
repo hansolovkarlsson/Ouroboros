@@ -315,9 +315,9 @@ def run_b(b, marks):
     login(b, "root", ROOT_P, at_prompt=True)
     _, out = do(b, "exec /bin/sh", "login:")
     _, out = do(b, "ps", ROOT_P)
-    slots = [int(n) for n, st in re.findall(r"task (\d+): (blocked|runnable|running)", out) if int(n) >= 6]
+    slots = [int(n) for n, st in re.findall(r"task (\d+): (blocked|runnable|running)", out) if int(n) >= 7]
     if not slots:
-        check("the nested shell is running", False, "no task 6 or above in ps")
+        check("the nested shell is running", False, "no task 7 or above in ps")
         return
     nested = max(slots)
     b.run([("", f"fg {nested}"), ("", "user"), ("assword", "user"), (USER_P, "")])

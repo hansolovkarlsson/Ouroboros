@@ -9,10 +9,12 @@ only where the filesystem says who may write it, and FAT32 says nothing
 (`sshd` refuses there). QEMU's user networking forwards a free port on
 127.0.0.1 to the guest's port 22.
 
-In the guest, as root: `mount -n /net`, `sshkeygen` (its public line is
-read off the console for known_hosts), the user `user`'s
-`~/.ssh/authorized_keys` made with a fresh test key, owned by `user`,
-mode 600 under a directory of mode 700, then `exec /bin/sshd`.
+`sshd` is the supervised server in slot 6 (step 5): it boots with no host
+key, says so and holds no listener. In the guest, as root: `sshkeygen`,
+whose public line is read off the console for known_hosts and which tells
+`sshd`, printing its answer, `sshd: listening on 22`; then the user `user`'s
+`~/.ssh/authorized_keys`, made with a fresh test key, owned by `user`, mode
+600 under a directory of mode 700.
 
 From the Mac, `ssh -l user`:
 - `id` runs as the user: `uid=1000(user)`;
@@ -26,9 +28,20 @@ From the Mac, `ssh -l user`:
   dropped or sent twice shows. No file on the image did this: QEMU's
   user networking and the Mac's sockets buffer more than the largest,
   and `cat` is slower than the connection, so a mutation that dropped a
-  held message passed with `cat /bin/sshd` rekeyed every 16 KiB, and
+  held message passed with `cat` of sshd's 108 KB binary rekeyed every
+  16 KiB, and
   through a relay that stalled the connection for 2 s;
 - a second `id` after all that: sshd serves one connection after another.
+
+The review of #540's, each failing on the sshd before it:
+- `sshkeygen reload` typed at the console during the `ssh -N` login is
+  answered within 10 s (sshd read no mail before a command);
+- with the host key chmod 644, `sshkeygen reload` gets sshd's reason and a
+  connection is refused; after chmod 600 and another `reload`, the same
+  key is served again, with no new key made;
+- root, logged in over SSH, runs `sshkeygen -f`: it ends (its call to sshd
+  was taken as its output and never answered), and the next connection
+  presents the new key, the old one refused by ssh.
 
 The review of #539's findings, each check failing before its fix but the
 second, whose race no run here has hit:
@@ -142,11 +155,13 @@ class Client:
         print(f"{RIG}: {command[:40]!r}: {time.time() - t:.1f} s, {len(out)} bytes", file=sys.stderr)
         return rc, out, err, slog
 
-    def stalled(self, command):
+    def stalled(self, command, on_stall=None):
         """`command` through a relay that stops reading from the guest for
         STALL_S once STALL_AFTER bytes have come from it. Its socket to
         QEMU has a 4 KiB receive buffer: stopping ssh itself (SIGSTOP) for
-        6 s reached nothing, the Mac's sockets took 330 KB meanwhile."""
+        6 s reached nothing, the Mac's sockets took 330 KB meanwhile.
+        `on_stall`, if given, runs on a thread of its own as the stall
+        begins."""
         relay = socket.socket()
         relay.bind(("127.0.0.1", 0))
         relay.listen(1)
@@ -169,6 +184,8 @@ class Client:
                         seen += len(b)
                         if stall and not stopped and seen >= STALL_AFTER:
                             stopped.append(True)
+                            if on_stall:
+                                threading.Thread(target=on_stall, daemon=True).start()
                             time.sleep(STALL_S)
                 except OSError:
                     pass
@@ -213,8 +230,11 @@ def main() -> int:
     ])
     results = {}
     try:
-        driven = guest.run([("login:", "root"), ("assword", "root"), ("# ", "mount -n /net"),
-                            ("# ", "sshkeygen")])
+        driven = guest.run([("login:", "root"), ("assword", "root"), ("# ", "")])
+        boot = guest.transcript()
+        checks.append(("sshd booted with no host key says so, and does not listen",
+                       "sshd: no host key" in boot and "listening on 22" not in boot))
+        driven = driven and guest.run([("", "sshkeygen")])
         m = driven and guest.wait_for(r"sshkeygen: (ssh-ed25519 [A-Za-z0-9+/=]+)", timeout=60)
         hostkey = None
         if m:
@@ -230,9 +250,14 @@ def main() -> int:
                 ("# ", "chown user /Users/user/.ssh"),
                 ("# ", "chmod 600 /Users/user/.ssh/authorized_keys"),
                 ("# ", "chmod 700 /Users/user/.ssh"),
-                ("# ", "exec /bin/sshd"),
-            ]) and bool(guest.wait_for(r"sshd: listening on 22", timeout=60))
-            checks.append(("sshd started and listening", driven))
+                ("# ", ""),
+            ])
+            # sshkeygen prints sshd's answer to its SSHOP_HOSTKEY after its
+            # own name, told from sshd's console line (the review of #540:
+            # matched on that line, the check could not fail).
+            text = guest.transcript()
+            listening = text.find("sshkeygen: sshd: listening on 22", text.find("sshkeygen: ssh-ed25519"))
+            checks.append(("sshkeygen told sshd, and sshd answered that it is listening", driven and listening >= 0))
         if hostkey and driven:
             results["id"] = client.ssh("id")
             results["ls"] = client.ssh("ls /")
@@ -240,13 +265,42 @@ def main() -> int:
             results["missing"] = client.ssh("frobnicate now")
             results["big"] = client.ssh("cat /bin/useradd")
             results["flood"] = client.ssh(f"outprobe {FLOOD}", extra=("-o", "RekeyLimit=64K"))
-            results["stall"] = client.stalled(f"outprobe {STALL_FLOOD}")
+            # Root's SSHOP_HOSTKEY while the command's output is held:
+            # answered at once (the second review of #540: no mail was read
+            # while a message was held, which here is the stall's rest).
+            # After the stall kill, keyed on the kernel's line for it: before
+            # it, the live command's retried sends fill the four-slot mailbox
+            # and sshkeygen is told sshd is busy, the shared-mailbox limit
+            # (roadmap-ssh.md step 6). The kill came 5 to 25 s in, as the
+            # buffers between drained, so no fixed delay times it.
+            def reload_in_stall():
+                begun = len(guest.transcript())
+                until = time.time() + STALL_S - 10
+                while time.time() < until and not re.search(r"task \d+ killed\r\n", guest.transcript()[begun:]):
+                    time.sleep(0.2)
+                mark = len(guest.transcript())
+                asked = time.time()
+                guest.type_line("sshkeygen reload")
+                deadline = asked + 30
+                while time.time() < deadline and "sshkeygen: sshd: " not in guest.transcript()[mark:]:
+                    time.sleep(0.2)
+                results["reload in stall"] = (time.time() - asked, guest.transcript()[mark:])
+            results["stall"] = client.stalled(f"outprobe {STALL_FLOOD}", on_stall=reload_in_stall)
             results["faults"] = [client.ssh("stackprobe 200") for _ in range(5)]
             results["long"] = client.ssh("a" * 300)
             results["escape"] = client.ssh("id\x1b[2J")
             # Not queued behind it: netd reaps a connection sshd has not
             # taken after 12 s, a capacity matter for step 6.
             idle, idle_start = client.idle()
+            # Root's SSHOP_HOSTKEY during that login: answered at once, not
+            # when the connection ends (the review of #540: sshd read no
+            # mail before a command).
+            time.sleep(5)
+            mark = len(guest.transcript())
+            asked = time.time()
+            guest.type_line("sshkeygen reload")
+            got = guest.wait_for(r"sshkeygen: sshd: [^\r\n]*\r\n", timeout=TIMEOUT)
+            results["reload during login"] = (bool(got), time.time() - asked, guest.transcript()[mark:])
             try:
                 idle.wait(timeout=TIMEOUT)
             except subprocess.TimeoutExpired:
@@ -261,6 +315,34 @@ def main() -> int:
             guest.type_line("chmod 666 /Users/user/.ssh/authorized_keys")
             time.sleep(3)
             results["strict"] = client.ssh("id")
+            # A key sshd cannot use, made usable, read again with no new key
+            # made (the review of #540: only `sshkeygen -f` could tell sshd).
+            # Each mark is taken before `reload` is typed: its answer can
+            # come before run() returns.
+            guest.run([("", "chmod 600 /Users/user/.ssh/authorized_keys"), ("# ", "chmod 644 /etc/ssh/host_ed25519"),
+                       ("# ", "")])
+            mark = len(guest.transcript())
+            guest.type_line("sshkeygen reload")
+            guest.wait_for(r"sshkeygen: sshd: [^\r\n]*\r\n", timeout=60)
+            results["reload 644"] = guest.transcript()[mark - 40:]
+            results["key 644"] = client.ssh("id")
+            guest.run([("# ", "chmod 600 /etc/ssh/host_ed25519"), ("# ", "")])
+            mark = len(guest.transcript())
+            guest.type_line("sshkeygen reload")
+            guest.wait_for(r"sshkeygen: sshd: [^\r\n]*\r\n", timeout=60)
+            results["reload 600"] = guest.transcript()[mark - 40:]
+            results["key 600"] = client.ssh("id")
+            # Root replaces the key from over SSH: sshkeygen is then the
+            # session's command, and its SSHOP_HOSTKEY a call from it (the
+            # review of #540: taken as output, never answered, a hang).
+            guest.run([("# ", "mkdir /.ssh"),
+                       ("# ", f"write /.ssh/authorized_keys {client.pub('id')} test"),
+                       ("# ", "chmod 600 /.ssh/authorized_keys"),
+                       ("# ", "chmod 700 /.ssh"), ("# ", "")])
+            results["rekey"] = client.ssh("sshkeygen -f", user="root")
+            fresh = re.findall(r"sshkeygen: (ssh-ed25519 [A-Za-z0-9+/=]+)", results["rekey"][1].decode(errors="replace"))
+            results["old key"] = client.ssh("id")
+            results["new key"] = client.ssh("id", hostkey=fresh[-1]) if fresh else None
             time.sleep(2)
         out = guest.transcript()
         faults = guest.aborts()
@@ -351,6 +433,38 @@ def main() -> int:
     killed = out.count("killed after fault")
     checks.append(("no fault lines but stackprobe's five", killed == 5 and faults == 5 and "EXCEPTION" not in out,
                    f"{killed} killed after fault, {faults} aborts"))
+    # sshd is supervised (step 5): a stall, an idle login or a long flood
+    # taken for a wedge would restart it under the session, and sshd would
+    # say it listens again.
+    restarts = re.findall(r"server slot 6 restarted[^\r\n]*", out)
+    checks.append(("the supervisor never restarted sshd", not restarts, f"{restarts}"))
+    r = results.get("reload in stall")
+    checks.append(("`sshkeygen reload` while a command's output is held is answered within 10 s",
+                   r is not None and r[0] < 10 and "serving a connection" in r[1],
+                   "not run" if r is None else f"{r[0]:.1f} s, {r[1].strip()[-160:]!r}"))
+    r = results.get("reload during login")
+    checks.append(("`sshkeygen reload` during a login with no command is answered within 10 s",
+                   r is not None and r[0] and r[1] < 10 and "serving a connection" in r[2],
+                   "not run" if r is None else f"{r[1]:.1f} s, {r[2].strip()[-160:]!r}"))
+    r = results.get("reload 644")
+    checks.append(("`sshkeygen reload` with the key mode 644: sshd says why, and refuses connections",
+                   r is not None and "sshkeygen: sshd: /etc/ssh/host_ed25519 may be read by others" in r
+                   and results["key 644"][0] == 255,
+                   "not run" if r is None else f"{r.strip()[-160:]!r}, ssh exit {results['key 644'][0]}"))
+    r = results.get("reload 600")
+    checks.append(("`sshkeygen reload` after chmod 600: listening again, the same key served",
+                   r is not None and "sshkeygen: sshd: listening on 22" in r and results["key 600"][0] == 0,
+                   "not run" if r is None else f"{r.strip()[-160:]!r}, ssh exit {results['key 600'][0]}"))
+    r = results.get("rekey")
+    checks.append(("root runs `sshkeygen -f` over SSH: it ends, and sshd says it takes the key after",
+                   r is not None and r[0] == 0 and b"sshkeygen: ssh-ed25519" in r[1]
+                   and b"sshkeygen: sshd: serving a connection" in r[1],
+                   "not run" if r is None else f"exit {r[0]}, stdout {r[1][-200:]!r}, stderr {r[2][-200:]!r}"))
+    for name, (good, detail) in [
+        ("the next connection presents the new key: the old one is refused", ok("old key", 255, None, r"Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED")),
+        ("the next connection presents the new key: it is served", ok("new key", 0, r"uid=1000\(user\)")),
+    ]:
+        checks.append((name, good, detail))
 
     failed = 0
     for c in checks:

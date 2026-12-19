@@ -3,11 +3,17 @@ NAME
 
 SYNOPSIS
     send <task number> <words...>
+    send -s <seconds> <task number> <words...>
 
 DESCRIPTION
     Sends the words (space-joined, up to 64 bytes) as one message to task
     <task number>'s mailbox. The test companion to recv. See ps for task
     numbers.
+
+    With -s, sends the message over and over for that many seconds, a full
+    mailbox's refusals counted and ignored, then prints how many were sent
+    and how many refused: a flood, for testing that a server lives
+    through one.
 
 SEE ALSO
     recv, ps

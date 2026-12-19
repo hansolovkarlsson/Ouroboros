@@ -793,7 +793,7 @@ then stats each entry (`ulib::fs_stat` and the `stat_*` accessors, incl.
 Memory isolation is MMU-enforced, but the IPC *topology* is enforced too:
 a task can only initiate a `msg_send`/`msg_call` to the endpoints its
 capabilities allow. Because task-slot roles are static (0 shell, 1 idle,
-2 fsd, 3 cond, 4 netd, 5 accountd, 6–10 spawnable), capabilities are a **pure function of
+2 fsd, 3 cond, 4 netd, 5 accountd, 6 sshd, 7–11 spawnable), capabilities are a **pure function of
 slot** (no stored table, no runtime state), living entirely in
 `tasks::caps_for_slot(slot)`. A slot's capability word packs a **send-mask**
 (which slots it may initiate IPC to) plus resource bits (`CAP_BLOCK` gates

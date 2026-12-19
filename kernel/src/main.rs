@@ -531,6 +531,22 @@ extern "C" fn kernel_main() -> ! {
         }
     };
 
+    let sshd = match loader::load_sshd() {
+        Ok(sshd) => {
+            log::info!(
+                "Ouroboros kernel: loaded SSH server, region {:#x}-{:#x}, entry {:#x}",
+                sshd.base,
+                sshd.end(),
+                sshd.entry
+            );
+            Some(sshd)
+        }
+        Err(e) => {
+            log::warn!("Ouroboros kernel: no SSH server ({e}) - no SSH this boot");
+            None
+        }
+    };
+
     // The boot identity (step 3 of docs/roadmap/roadmap-session-auth.md):
     // the counter's stores are a UEFI variable and an ESP file, and the
     // entropy is EFI_RNG_PROTOCOL, all boot services, so it is established
@@ -809,6 +825,7 @@ extern "C" fn kernel_main() -> ! {
     el0_regions[3] = cond.as_ref().map_or((0, 0), |c| (c.base, c.size));
     el0_regions[4] = netd.as_ref().map_or((0, 0), |n| (n.base, n.size));
     el0_regions[5] = accountd.as_ref().map_or((0, 0), |a| (a.base, a.size));
+    el0_regions[6] = sshd.as_ref().map_or((0, 0), |s| (s.base, s.size));
     console::println!("Ouroboros kernel: installing our own identity map");
     unsafe {
         // The xHCI/USB DMA pool is mapped Normal Non-cacheable only where
@@ -1160,7 +1177,7 @@ extern "C" fn kernel_main() -> ! {
     // boot-time EL0 region was refused by `build_view` back when there was
     // nothing to say it through (the framebuffer platforms).
     mmu::report_deferred_warnings();
-    unsafe { tasks::init(&program, fsd.as_ref(), cond.as_ref(), netd.as_ref(), accountd.as_ref()) };
+    unsafe { tasks::init(&program, fsd.as_ref(), cond.as_ref(), netd.as_ref(), accountd.as_ref(), sshd.as_ref()) };
 
     // The secondary cores, started and into their idle loops (smp.rs,
     // multi-core steps 2 and 4(b)): only with a GIC (each brings up its

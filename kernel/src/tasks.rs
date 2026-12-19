@@ -76,7 +76,7 @@ use crate::loader::{LoadedProgram, SLOT_ALIGN};
 /// (`syscall_abi::NET_TASK`). Each server stays `Unused` if its `*.BIN`
 /// doesn't exist, and `spawn` never fills a reserved slot: a spawned program
 /// landing in one would inherit its role. Slots [`FIRST_SPAWNABLE`]..NUM_TASKS
-/// (6..10) start `Unused` and are only ever filled by `spawn` (dynamic task
+/// (7..11) start `Unused` and are only ever filled by `spawn` (dynamic task
 /// creation) - the pool a foreground command, a background task, and a
 /// pipeline draw from. A small, fixed bound rather than anything growable -
 /// "generous but bounded," the same philosophy `mmu.rs`'s
@@ -85,7 +85,7 @@ use crate::loader::{LoadedProgram, SLOT_ALIGN};
 /// fails with `SpawnError::NoFreeSlot` past this): the per-task arrays and the
 /// `mmu.rs` table pool (`MAX_EL0_REGIONS`, which is defined as this
 /// constant, not as a second literal) auto-scale.
-pub const NUM_TASKS: usize = 11;
+pub const NUM_TASKS: usize = 12;
 
 mod task_index {
     use core::sync::atomic::{AtomicUsize, Ordering};
@@ -270,22 +270,24 @@ const _: () = assert!(
 
 /// The first slot `spawn` may use - everything below it is fixed infrastructure
 /// (boot shell, idle, filesystem server, console server, network server, account
-/// server).
+/// server, SSH server).
 ///
 /// Adding the account server raised this from 5 to 6, and `NUM_TASKS` from 10 to
 /// 11 with it: a fourth server would otherwise have eaten one of the five
-/// spawnable slots, which is the pool a pipeline's stages come from.
+/// spawnable slots, which is the pool a pipeline's stages come from. The SSH
+/// server raised both again, to 7 and 12 (step 5 of
+/// `docs/roadmap/roadmap-ssh.md`), for the same reason.
 ///
 /// **`pub` on purpose, and load-bearing.** Every "is this slot protected?" guard
 /// in `syscall.rs` derives from this constant rather than spelling out a
 /// literal - see the guards in `EXIT`/`KILL`/`WAIT`/`FG`, and `DELEGATE`'s
 /// refusal of a protected grantee. `spawn` scans from it, which is what makes
 /// it the line below which a slot is never reused by a stranger.
-pub const FIRST_SPAWNABLE: usize = 6;
+pub const FIRST_SPAWNABLE: usize = 7;
 
 // Per-slot capabilities (the capability model for who-may-do-what).
 // Because task-slot roles are static (see `NUM_TASKS`'s doc comment - 0
-// shell, 1 idle, 2 fsd, 3 cond, 4 netd, 5 accountd, 6..10 spawnable), a task's
+// shell, 1 idle, 2 fsd, 3 cond, 4 netd, 5 accountd, 6 sshd, 7..11 spawnable), a task's
 // capabilities are a pure function of its slot: no stored table, no mutable
 // state, and a restarted server or a spawned child automatically gets the
 // right caps. The whole policy lives in `caps_for_slot`. Packed in one `u32`:
@@ -320,6 +322,7 @@ const TO_FSD: u32 = 1 << (syscall_abi::FSD_TASK as u32); // slot 2
 const TO_CON: u32 = 1 << (syscall_abi::CON_TASK as u32); // slot 3
 const TO_NET: u32 = 1 << (syscall_abi::NET_TASK as u32); // slot 4
 const TO_ACCT: u32 = 1 << (syscall_abi::ACCT_TASK as u32); // slot 5
+const TO_SSHD: u32 = 1 << (syscall_abi::SSHD_TASK as u32); // slot 6
 /// Every spawnable slot's bit ([`FIRST_SPAWNABLE`]..NUM_TASKS) - the shell's
 /// send-mask so it can relay pipe input to any child it spawns. Computed from
 /// the two constants, so raising `NUM_TASKS` widens it automatically.
@@ -372,6 +375,13 @@ fn caps_for_slot(slot: usize) -> u32 {
         // and that lives in its own code, gated on the caller identity the kernel
         // reports. (Its replies are MSG_REPLY, which needs no right.)
         syscall_abi::ACCT_TASK => TO_FSD | TO_CON,
+        // SSH server: reads the host key, accounts and authorized_keys
+        // through the filesystem server, logs to the console, and holds its
+        // listener and each session as /net/tcp files at the network
+        // server. No device capability: its commands are spawned as the
+        // user who logged in, and it delegates TO_NET to each (a child is
+        // granted its spawner at spawn, so the command's output reaches it).
+        syscall_abi::SSHD_TASK => TO_FSD | TO_CON | TO_NET,
         // Spawnable slots: may reach the servers a program legitimately needs
         // (fsd for a nested shell, cond for output) and message the shell
         // (e.g. pong's unsolicited echo). Not the NIC, not each other, not
@@ -381,7 +391,9 @@ fn caps_for_slot(slot: usize) -> u32 {
         // holding the capability to ASK is not permission to succeed - the server
         // checks the caller's identity itself. Same reasoning that lets every
         // slot reach fsd, which then enforces file permissions.
-        _ => TO_SHELL | TO_FSD | TO_CON | TO_ACCT,
+        // TO_SSHD the same way, for `sshkeygen`'s SSHOP_HOSTKEY, which sshd
+        // takes from root alone.
+        _ => TO_SHELL | TO_FSD | TO_CON | TO_ACCT | TO_SSHD,
     }
 }
 
@@ -1159,7 +1171,7 @@ pub(crate) fn task_id_of(slot: usize) -> Option<u64> {
 }
 
 const MSG_MAX: usize = syscall_abi::MSG_MAX_LEN as usize;
-const MSG_QUEUE_DEPTH: usize = 4;
+const MSG_QUEUE_DEPTH: usize = syscall_abi::MSG_QUEUE_DEPTH as usize;
 
 /// One task's bounded mailbox - a tiny ring of pending messages.
 struct Mailbox {
@@ -1349,6 +1361,7 @@ pub(crate) fn server_name(slot: usize) -> Option<&'static [u8]> {
         s if s == syscall_abi::CON_TASK as usize => Some(b"cond"),
         s if s == syscall_abi::NET_TASK as usize => Some(b"netd"),
         s if s == syscall_abi::ACCT_TASK as usize => Some(b"accountd"),
+        s if s == syscall_abi::SSHD_TASK as usize => Some(b"sshd"),
         _ => None,
     }
 }
@@ -2282,6 +2295,7 @@ static STATES: [SyncCell<TaskState>; NUM_TASKS] = [
     SyncCell::new(TaskState::Unused),
     SyncCell::new(TaskState::Unused),
     SyncCell::new(TaskState::Unused),
+    SyncCell::new(TaskState::Unused),
 ];
 
 /// Scans forward from `from` (exclusive), wrapping, for the next
@@ -3030,6 +3044,7 @@ pub unsafe fn init(
     cond: Option<&LoadedProgram>,
     netd: Option<&LoadedProgram>,
     accountd: Option<&LoadedProgram>,
+    sshd: Option<&LoadedProgram>,
 ) {
     // Task 0: the shape every loaded program starts in (entry point, stack
     // at the top of the region, everything unmasked) is `Context::for_program`,
@@ -3107,6 +3122,18 @@ pub unsafe fn init(
             set_name(5, n);
         }
         clean_dcache_range(accountd.base, accountd.size);
+    }
+
+    // Task 6: the SSH server, the same shape. Absent (no SSHD.BIN) leaves the
+    // slot `Unused` and the board is reached only at its console.
+    if let Some(sshd) = sshd {
+        *unsafe { &mut *TASKS[6].get() } = sshd.initial_context();
+        unsafe { *REGIONS[6].get() = sshd.region() };
+        unsafe { *STATES[6].get() = TaskState::Runnable };
+        if let Some(n) = server_name(6) {
+            set_name(6, n);
+        }
+        clean_dcache_range(sshd.base, sshd.size);
     }
 
     unsafe {

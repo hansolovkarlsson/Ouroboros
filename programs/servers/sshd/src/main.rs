@@ -3,14 +3,47 @@
 //! `sshproto`'s engine over a `/net/tcp` listener on port 22, one connection
 //! at a time. A connection logs in by key and runs one command as that user,
 //! its output and exit status sent back; then the next connection is taken.
-//! Run by root, as `exec /bin/sshd`, with `/net` mounted (`mount -n /net`);
-//! step 5 makes it a supervised server.
 //!
-//! **What it refuses to start without**, with a line on the console:
-//! - root's identity: it spawns commands as other users;
+//! **A supervised server** in slot 6 (`SSHD_TASK`, step 5, D2): loaded from
+//! `SSHD.BIN` at boot, and restarted from that image by the supervisor after
+//! a fault or a wedge. So it never exits (the kernel refuses `EXIT` to a
+//! protected slot), and it binds `/net` in its own namespace, with no shell
+//! to do it.
+//!
+//! **What it waits for, and what it parks without**, each said once on the
+//! console:
+//! - root's identity (it spawns commands as other users), and `RANDOM`
+//!   (every key exchange needs fresh secrets): neither comes later in a
+//!   boot, so without them it parks, answering the supervisor and anyone
+//!   who asks;
 //! - the host key, `/etc/ssh/host_ed25519` (`sshkeygen`), owned by root with
-//!   no group or other access, on a filesystem that records both;
-//! - `RANDOM`: every key exchange needs fresh secrets.
+//!   no group or other access, on a filesystem that records both. Without
+//!   one it takes no `/net/tcp` slot (netd has three) and waits for
+//!   `SSHOP_HOSTKEY`, which `sshkeygen` sends once it has written a key: no
+//!   image has one until then, and FAT32 cannot hold one, so on every other
+//!   rig `sshd` holds nothing at netd and reads nothing more from the disk;
+//! - a listener on port 22, tried again each second: netd may still be
+//!   starting, or restarting, or still holding the port for an `sshd` that
+//!   died.
+//!
+//! **Its mailbox.** Every message it takes is answered: the supervisor's
+//! ping, and any call, which would otherwise wait for good. A command's
+//! output is the one thing it takes and does not answer.
+//!
+//! **An ack once a tick** ([`beat`]), unprompted, as netd sends from its
+//! busy loops. `sshd` never comes back to a blocking receive while it
+//! listens or serves, so nothing else tells the supervisor it is making
+//! progress, and it was taken for a loop wedge at its listener (seen
+//! runnable 128 ticks running) and restarted, in a `test-ssh` and a
+//! `test-sshd-restart` of 2026-12-18 without the ack. How a nap is seen
+//! runnable: the kernel's `on_tick` wakes sleepers before the supervisor
+//! samples (`tasks.rs`), so any tick that comes at or after a nap's
+//! deadline finds `sshd` runnable. A nap is one tick long, so a tick taken
+//! late (the interrupt waiting while the console is busy) does it, and the
+//! runs that failed were typed at as they failed, on one core. That the
+//! ticks came late is not shown; three runs without the ack passed. Do not
+//! take the ack out for "a nap is asleep at the next tick" (the review of
+//! #540).
 //!
 //! **Who may log in (D5).** A user whose `<home>/.ssh/authorized_keys`, in
 //! OpenSSH's format, holds the key. The file, `.ssh` and the home directory
@@ -56,6 +89,7 @@
 #![no_main]
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use sshproto::{hostkey, Event, Host, Server};
 use syscall_abi as abi;
@@ -69,6 +103,13 @@ const OUT_RING: usize = 512 * 1024;
 /// How long a message may be held, in ticks, before the command is ended:
 /// under `pipe_out`'s 150, on the same clock.
 const STALL_TICKS: u64 = 100;
+/// The most messages taken from the mailbox in one pass of a loop. A local
+/// task may send `sshd` messages (`SSHOP_HOSTKEY` is anyone's to ask), and
+/// a drain until the mailbox is empty never ends while one sends as fast as
+/// `sshd` takes: `MSG_TRY_RECV` is not progress to the supervisor, which
+/// took that for a loop wedge (the review of #540). So each loop takes this
+/// many, then beats and goes on with its other work.
+const MAIL_PASS: usize = 16;
 /// After the exit status, how long the client has to close the channel
 /// before the connection is closed under it.
 const LINGER_US: u64 = 10_000_000;
@@ -184,14 +225,139 @@ fn now_us() -> u64 {
 
 /// One tick asleep: the loop's wait when nothing moved.
 fn nap() {
+    beat();
     syscall(abi::SLEEP_UNTIL, now_us() + abi::TICK_MS * 1000);
 }
 
-fn fail(msg: &[u8]) -> ! {
+/// The tick of the last [`beat`].
+static LAST_BEAT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// "Alive" to the supervisor, at most once a tick (netd's heartbeat). A
+/// `MSG_REPLY` to `KERNEL_SENDER` is taken as the ack of a ping whether or
+/// not one was sent, and it starts the passive count over
+/// (`supervisor::note_ack`), which is what a listening `sshd` needs (the
+/// module doc). A wedged `sshd` never gets here, and the passive check
+/// still catches it; a blocked one never sends it, and the ping does.
+fn beat() {
+    let t = ulib::get_ticks();
+    if LAST_BEAT.swap(t, Ordering::Relaxed) != t {
+        syscall4(abi::MSG_REPLY, abi::KERNEL_SENDER, 0, 0, 0);
+    }
+}
+
+/// What `sshd` holds at netd and among the tasks, for [`give_up`]: the
+/// listener's and the connection's `/net/tcp` numbers and the command's
+/// identity, `NONE` when there is none.
+static HELD_LISTENER: AtomicU64 = AtomicU64::new(NONE);
+static HELD_CONN: AtomicU64 = AtomicU64::new(NONE);
+static HELD_CHILD: AtomicU64 = AtomicU64::new(NONE);
+const NONE: u64 = u64::MAX;
+
+/// [`park`] from inside a connection: what `sshd` holds let go of first.
+/// A parked `sshd` lives on, so netd never frees the slots of a dead owner
+/// for it, and the command would run on (the second review of #540: an
+/// exit, before `sshd` was supervised, freed them).
+fn give_up(msg: &[u8]) -> ! {
+    let child = HELD_CHILD.swap(NONE, Ordering::Relaxed);
+    if child != NONE {
+        syscall(abi::KILL_ID, child);
+    }
+    for held in [&HELD_CONN, &HELD_LISTENER] {
+        let n = held.swap(NONE, Ordering::Relaxed);
+        if n != NONE {
+            let _ = ulib::fs_write_inline(Path::conn(n, b"ctl").str(), b"close");
+        }
+    }
+    park(msg);
+}
+
+/// A line on the console: `sshd: ` and `msg`.
+fn say(msg: &[u8]) {
     con_write(b"sshd: ");
     con_write(msg);
     con_write(b"\r\n");
-    ulib::exit(1);
+}
+
+/// What cannot come later in this boot: said, and then nothing but the
+/// mailbox answered, for good. Not an exit, which a protected slot is
+/// refused, and not a spin, which the supervisor would take for a wedge.
+fn park(msg: &[u8]) -> ! {
+    say(msg);
+    let mut buf = [0u8; abi::MSG_MAX_LEN as usize];
+    loop {
+        let r = syscall4(abi::MSG_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0);
+        if r >= abi::FS_ERR_MIN {
+            nap();
+            continue;
+        }
+        if let Some(call) = mail(&buf[..((r & 0xffff_ffff) as usize).min(buf.len())]) {
+            answer(call, b"sshd: not serving this boot (see the console)\n");
+        }
+    }
+}
+
+/// A message taken that is not a command's output: answered, unless it is
+/// root asking for the host key to be read again, whose call is handed back
+/// for the caller to answer when it has.
+fn mail(msg: &[u8]) -> Option<u64> {
+    let call = syscall(abi::SENDER_CALL, 0);
+    if call == abi::KERNEL_SENDER {
+        syscall4(abi::MSG_REPLY, abi::KERNEL_SENDER, 0, 0, 0);
+        return None;
+    }
+    if call == abi::GET_ID_ERR {
+        return None; // a plain send: nothing waits on it
+    }
+    let op = if msg.len() >= 40 { u64::from_le_bytes(msg[..8].try_into().unwrap()) } else { 0 };
+    if op != abi::SSHOP_HOSTKEY {
+        answer(call, b"sshd: no such request\n");
+        return None;
+    }
+    // The credential the kernel bound when it was sent, never the slot's.
+    let id = ulib::sender_id();
+    if id == abi::GET_ID_ERR || id & 0xffff_ffff != 0 {
+        answer(call, b"sshd: only root may ask sshd to read the host key\n");
+        return None;
+    }
+    Some(call)
+}
+
+/// The reply to a call [`mail`] took.
+fn answer(call: u64, line: &[u8]) {
+    syscall4(abi::MSG_REPLY, call, line.as_ptr() as u64, line.len() as u64, 0);
+}
+
+/// The reply to a call [`mail`] took: `sshd: `, `why` and a line end.
+fn answer_why(call: u64, why: &[u8]) {
+    let mut line = [0u8; 160];
+    let k = why.len().min(line.len() - 7);
+    line[..6].copy_from_slice(b"sshd: ");
+    line[6..6 + k].copy_from_slice(&why[..k]);
+    line[6 + k] = b'\n';
+    answer(call, &line[..7 + k]);
+}
+
+/// The test-sshd-restart build alone (`restart-rig`, never the shipped
+/// sshd): the two ways the supervisor comes to restart a server, on
+/// request, by the user a login names (`ssh -l restart-rig-fault`), before
+/// any key is looked at.
+fn restart_rig(user: &[u8]) {
+    if !cfg!(feature = "restart-rig") {
+        return;
+    }
+    if user == b"restart-rig-fault" {
+        // SAFETY: none, by design: a read of an address no task maps, which
+        // the kernel answers by ending this task.
+        unsafe { core::ptr::read_volatile(8 as *const u8) };
+    }
+    if user == b"restart-rig-spin" {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+    if user == b"restart-rig-park" {
+        give_up(b"restart rig: giving up mid-connection, the listener and connection closed");
+    }
 }
 
 /// A whole small file into `buf`: its length, or the `FS_ERR_*` code. A file
@@ -264,13 +430,14 @@ impl Host for SshHost<'_> {
             if n == 0 {
                 // Checked at start; a generator that stops answering
                 // later is not one to make secrets without.
-                fail(b"RANDOM stopped answering, so no more key exchanges");
+                give_up(b"RANDOM stopped answering, so no more key exchanges");
             }
             off += n;
         }
     }
 
     fn authorized(&mut self, user: &[u8], key: &[u8; 32]) -> bool {
+        restart_rig(user);
         let Some(who) = lookup(user, self.scratch) else {
             return false;
         };
@@ -325,7 +492,7 @@ impl Drop for AsUser {
         if ulib::set_id(0, 0, &[]) != 0 {
             // Every later spawn would run as that user, and every later
             // login be read with that user's rights: end, do not go on.
-            fail(b"could not take root's identity back after a spawn");
+            give_up(b"could not take root's identity back after a spawn");
         }
     }
 }
@@ -409,7 +576,10 @@ fn run(cmd: &[u8], user: &[u8], scratch: &mut [u8], read: &mut [u8]) -> Result<C
                 }
                 // Every spawn may reach netd, as the shell's do.
                 syscall4(abi::DELEGATE, slot, abi::NET_TASK, 0, 0);
-                return Ok(Child { slot, id: ulib::task_identity(slot) });
+                let c = Child { slot, id: ulib::task_identity(slot) };
+                // Before `_as_user` is dropped, which may give up.
+                HELD_CHILD.store(c.id, Ordering::Relaxed);
+                return Ok(c);
             }
             Err(abi::SPAWN_ERR_STAGING_BUSY) if tries < 250 => {
                 // Another task is mid-spawn; it is a few ticks at most.
@@ -496,6 +666,21 @@ struct Session<'a> {
     /// A message taken from the mailbox that the ring had no room for.
     pend: [u8; abi::MSG_MAX_LEN as usize],
     pend_len: usize,
+    /// A second, taken while `pend` was held so that others' mail is still
+    /// answered (the second review of #540); output, it waits behind
+    /// `pend`, and with both held nothing more is taken.
+    side: [u8; abi::MSG_MAX_LEN as usize],
+    side_len: usize,
+    /// The command was ended for a client that stopped reading: its
+    /// messages still queued are dropped, so others' mail gets through
+    /// (the client gets a whole prefix, as it would have anyway).
+    dropping: bool,
+    /// Messages taken since the command was seen to have ended. The
+    /// mailbox is a FIFO `MSG_QUEUE_DEPTH` deep, so once that many are
+    /// taken all the command sent is out, however many others send: an
+    /// empty mailbox, which a flood never shows, is not needed (the second
+    /// review of #540: no exit status was ever sent under one).
+    since_end: Option<u64>,
     /// When the last message was taken (ticks).
     last_take: u64,
     /// A line for the client's stderr, and how much of it is sent.
@@ -506,7 +691,14 @@ struct Session<'a> {
     finished_at: Option<u64>,
     /// The client closed the channel.
     closed: bool,
+    /// Root asked for the host key to be read again, which waits for the
+    /// connection to end.
+    reload: bool,
 }
+
+/// The reply to a root's [`abi::SSHOP_HOSTKEY`] that comes during a
+/// connection.
+const AFTER: &[u8] = b"sshd: serving a connection; it reads the host key again when that ends\n";
 
 /// The command's output, as much as the engine takes: whether any moved.
 fn pump(server: &mut Server, s: &mut Session) -> bool {
@@ -528,13 +720,15 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             break; // the window or the engine's buffer is full
         }
     }
-    // The mailbox into the ring, a held message first.
-    let mut drained = s.child_id == 0;
+    // The mailbox into the ring, held messages first.
+    // Before a command (login, `ssh -N`) only others' messages come, and
+    // they are answered too: root's SSHOP_HOSTKEY, the supervisor's ping
+    // (the review of #540: both waited for the connection's end).
+    let mut drained = false;
+    let mut taken = 0;
+    let mut scratch = [0u8; abi::MSG_MAX_LEN as usize];
     loop {
-        if s.pend_len > 0 {
-            if cap - s.ring_len < s.pend_len {
-                break; // held
-            }
+        if s.pend_len > 0 && cap - s.ring_len >= s.pend_len {
             let tail = (s.ring_head + s.ring_len) % cap;
             for (i, &b) in s.pend[..s.pend_len].iter().enumerate() {
                 s.ring[(tail + i) % cap] = b;
@@ -543,47 +737,90 @@ fn pump(server: &mut Server, s: &mut Session) -> bool {
             s.pend_len = 0;
             moved = true;
         }
-        if s.child_id == 0 {
+        if s.pend_len == 0 && s.side_len > 0 {
+            s.pend[..s.side_len].copy_from_slice(&s.side[..s.side_len]);
+            s.pend_len = s.side_len;
+            s.side_len = 0;
+            continue;
+        }
+        if taken == MAIL_PASS || (s.side_len > 0 && !s.dropping) {
+            // A pass's worth, the rest after a beat (see MAIL_PASS); or two
+            // of the command's held, until the client reads.
             break;
         }
-        let r = syscall4(abi::MSG_TRY_RECV, s.pend.as_mut_ptr() as u64, s.pend.len() as u64, 0, 0);
+        let into_side = s.pend_len > 0;
+        let into_scratch = s.side_len > 0;
+        let buf = if into_scratch {
+            &mut scratch[..]
+        } else if into_side {
+            &mut s.side[..]
+        } else {
+            &mut s.pend[..]
+        };
+        let r = syscall4(abi::MSG_TRY_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0);
         if r == abi::NO_MSG || ulib::is_fs_error(r) {
             drained = true;
             break;
         }
-        if ulib::sender_task() != s.child_id {
-            continue; // not the command's
+        taken += 1;
+        if let Some(n) = s.since_end.as_mut() {
+            *n += 1;
+        }
+        let len = ((r & 0xffff_ffff) as usize).min(buf.len());
+        // A call is never output, the command's own included: `sshkeygen`
+        // run over SSH is the command, and its SSHOP_HOSTKEY is a call
+        // (the review of #540: it went to the client as output and was
+        // never answered). Output comes by plain send.
+        if s.child_id == 0 || ulib::sender_task() != s.child_id || syscall(abi::SENDER_CALL, 0) != abi::GET_ID_ERR {
+            // Not output: answered, since a caller waits on it.
+            if let Some(call) = mail(&buf[..len]) {
+                answer(call, AFTER);
+                s.reload = true;
+            }
+            continue;
+        }
+        if into_scratch {
+            continue; // the ended command's, dropped (see `dropping`)
         }
         // A zero-length message is its end of stream; its exit says the same.
-        s.pend_len = ((r & 0xffff_ffff) as usize).min(s.pend.len());
+        if into_side {
+            s.side_len = len;
+        } else {
+            s.pend_len = len;
+        }
         s.last_take = ulib::get_ticks();
         moved = true;
     }
+    let held = s.pend_len > 0 || s.side_len > 0;
     if let Some(c) = s.child {
-        if s.pend_len > 0 && ulib::get_ticks().saturating_sub(s.last_take) > STALL_TICKS {
+        if held && ulib::get_ticks().saturating_sub(s.last_take) > STALL_TICKS {
             // The client stopped reading: end the command before its
             // pipe_out gives up on a message (see the module doc).
             syscall(abi::KILL_ID, c.id);
+            HELD_CHILD.store(NONE, Ordering::Relaxed);
             s.child = None;
             s.status = Some(KILLED);
+            s.since_end = Some(0);
+            s.dropping = true;
             const WHY: &[u8] = b"sshd: the client stopped reading, so the command was ended\n";
             s.err[..WHY.len()].copy_from_slice(WHY);
             s.err_len = WHY.len();
             s.err_sent = 0;
             return true;
         }
-        if drained {
-            if let Some(status) = ended(c) {
-                s.child = None;
-                s.status = Some(status);
-                // What it sent before it ended is still to be drained.
-                return true;
-            }
+        if let Some(status) = ended(c) {
+            HELD_CHILD.store(NONE, Ordering::Relaxed);
+            s.child = None;
+            s.status = Some(status);
+            s.since_end = Some(0);
+            // What it sent before it ended is still to be taken.
+            return true;
         }
         return moved;
     }
     // Its output all in, the status goes after it.
-    if drained && s.pend_len == 0 && s.ring_len == 0 && s.err_sent == s.err_len && s.finished_at.is_none() {
+    let all_taken = drained || s.since_end.is_some_and(|n| n >= abi::MSG_QUEUE_DEPTH);
+    if all_taken && !held && s.ring_len == 0 && s.err_sent == s.err_len && s.finished_at.is_none() {
         if let Some(status) = s.status {
             if server.finish(status) {
                 s.finished_at = Some(now_us());
@@ -625,7 +862,10 @@ fn open(status: &str) -> bool {
     s.starts_with(b"Established") || s.starts_with(b"Accepting")
 }
 
-fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32], read: &mut [u8], ring: &mut [u8]) {
+/// One connection, to its end. Whether root asked, during it, for the host
+/// key to be read again.
+fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32], read: &mut [u8], ring: &mut [u8]) -> bool {
+    HELD_CONN.store(conn, Ordering::Relaxed);
     let data = Path::conn(conn, b"data");
     let status = Path::conn(conn, b"status");
     server.start(secret, host);
@@ -639,17 +879,23 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
         ring_len: 0,
         pend: [0; abi::MSG_MAX_LEN as usize],
         pend_len: 0,
+        side: [0; abi::MSG_MAX_LEN as usize],
+        side_len: 0,
+        dropping: false,
+        since_end: None,
         last_take: 0,
         err: [0; 96],
         err_len: 0,
         err_sent: 0,
         finished_at: None,
         closed: false,
+        reload: false,
     };
     let mut buf = [0u8; IO];
     let mut cmd = [0u8; CMD_MAX];
     // A flush that fails is a connection gone.
     while let Ok(moved) = flush(server, data.str()) {
+        beat();
         let mut busy = moved;
         if let Some(t) = s.finished_at {
             if server.output().is_empty() && (s.closed || now_us() - t > LINGER_US) {
@@ -750,6 +996,8 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
                     }
                     s.err_len = w;
                     s.status = Some(no.status);
+                    // No command, so no output of its to wait for.
+                    s.since_end = Some(abi::MSG_QUEUE_DEPTH);
                 }
             }
         }
@@ -771,48 +1019,187 @@ fn session(conn: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32]
         // The client is gone, or it broke the protocol: so is its command.
         syscall(abi::KILL_ID, c.id);
     }
+    HELD_CHILD.store(NONE, Ordering::Relaxed);
+    HELD_CONN.store(NONE, Ordering::Relaxed);
     // Messages the command sent that will never be read: not the next
-    // connection's.
-    while syscall4(abi::MSG_TRY_RECV, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0) != abi::NO_MSG {}
+    // connection's. Anything else is answered.
     let _ = ulib::fs_write_inline(Path::conn(conn, b"ctl").str(), b"close");
+    // At most a pass of them (MAIL_PASS): what is left is the listener
+    // loop's, which answers it as anything else.
+    let mut m = [0u8; abi::MSG_MAX_LEN as usize];
+    for _ in 0..MAIL_PASS {
+        let r = syscall4(abi::MSG_TRY_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
+        if r == abi::NO_MSG || ulib::is_fs_error(r) {
+            break;
+        }
+        if s.child_id != 0 && ulib::sender_task() == s.child_id && syscall(abi::SENDER_CALL, 0) == abi::GET_ID_ERR {
+            continue;
+        }
+        if let Some(call) = mail(&m[..((r & 0xffff_ffff) as usize).min(m.len())]) {
+            answer(call, AFTER);
+            s.reload = true;
+        }
+    }
+    s.reload
+}
+
+/// The host key, if there is a usable one; why not, if not.
+fn host_key() -> Result<[u8; 32], &'static [u8]> {
+    // Root's alone, on a filesystem that says so.
+    let mut info = [0u8; ninep_abi::STAT_INFO_LEN];
+    if ulib::is_fs_error(ulib::fs_stat(hostkey::PATH, &mut info)) {
+        return Err(b"no host key in /etc/ssh/host_ed25519 (sshkeygen makes one, and tells sshd)");
+    }
+    match ulib::stat_mode(&info) {
+        None => return Err(b"/etc/ssh/host_ed25519 is on a filesystem with no owners or modes, where any user could read it"),
+        Some((_, owner, _)) if owner != 0 => return Err(b"/etc/ssh/host_ed25519 is not owned by root"),
+        Some((mode, _, _)) if mode & 0o077 != 0 => {
+            return Err(b"/etc/ssh/host_ed25519 may be read by others than root: chmod 600 it")
+        }
+        Some(_) => {}
+    }
+    let mut file = [0u8; hostkey::FILE_LEN + 1];
+    let n = read_whole(hostkey::PATH, &mut file).map_err(|_| &b"/etc/ssh/host_ed25519 cannot be read"[..])?;
+    let key = hostkey::decode(&file[..n]).ok_or(&b"/etc/ssh/host_ed25519 is not a host key"[..]);
+    file.fill(0);
+    key
+}
+
+/// A listener on port 22: its connection number, or why not.
+fn listen() -> Result<u64, &'static [u8]> {
+    let mut nbuf = [0u8; 16];
+    let r = ulib::fs_read_file("/net/tcp/clone", &mut nbuf);
+    if ulib::is_fs_error(r) {
+        return Err(b"no /net/tcp connection from netd yet; trying again each second");
+    }
+    let Some(listener) = parse_decimal(&nbuf[..(r as usize).min(nbuf.len())]) else {
+        // The slot it cloned cannot be named, so it cannot be closed, and a
+        // retry a second would leak one each time until sshd's share of
+        // clones is gone (the review of #540): say so and stop.
+        park(b"netd's /net/tcp/clone answer is not a connection number, so no SSH this boot");
+    };
+    let mut announce = Path::new();
+    announce.push(b"announce ").push(PORT);
+    if ulib::is_fs_error(ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), announce.bytes())) {
+        let _ = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), b"close");
+        return Err(b"port 22 refused (held for an sshd that died?); trying again each second");
+    }
+    Ok(listener)
+}
+
+/// `/net` bound in this task's own namespace, as `mount -n /net` binds it
+/// in a shell's: a server has no shell to do it. Its commands inherit it.
+fn bind_net() {
+    const PREFIX: &[u8] = b"/net";
+    let mut ns = [0u8; 3 + PREFIX.len() + 1];
+    ns[0] = ninep_abi::NS_NET_TREE;
+    ns[1] = PREFIX.len() as u8;
+    ns[2] = 1;
+    ns[3..3 + PREFIX.len()].copy_from_slice(PREFIX);
+    ns[3 + PREFIX.len()] = b'/';
+    if syscall4(abi::NS_SET, ns.as_ptr() as u64, ns.len() as u64, 0, 0) != 0 {
+        // Otherwise every listen fails as if netd were not there yet, and
+        // the line would blame netd (the review of #540).
+        park(b"could not bind /net in its namespace (NS_SET refused), so no SSH this boot");
+    }
+}
+
+/// About a second's naps, the mailbox answered between them: a root's
+/// [`abi::SSHOP_HOSTKEY`] call, if one came, handed back unanswered.
+fn wait_a_second() -> Option<u64> {
+    let mut m = [0u8; abi::MSG_MAX_LEN as usize];
+    for _ in 0..1000 / abi::TICK_MS {
+        for _ in 0..MAIL_PASS {
+            let r = syscall4(abi::MSG_TRY_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
+            if r == abi::NO_MSG || ulib::is_fs_error(r) {
+                break;
+            }
+            if let Some(call) = mail(&m[..((r & 0xffff_ffff) as usize).min(m.len())]) {
+                return Some(call);
+            }
+        }
+        nap();
+    }
+    None
+}
+
+/// Blocked until root asks for the host key to be read again, the mailbox
+/// answered meanwhile: what `sshd` does with no usable key, so it reads
+/// nothing from the disk and holds nothing at netd until there is one.
+fn wait_for_ask() -> u64 {
+    let mut m = [0u8; abi::MSG_MAX_LEN as usize];
+    loop {
+        beat();
+        let r = syscall4(abi::MSG_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
+        if r >= abi::FS_ERR_MIN {
+            nap();
+            continue;
+        }
+        if let Some(call) = mail(&m[..((r & 0xffff_ffff) as usize).min(m.len())]) {
+            return call;
+        }
+    }
+}
+
+/// Why serving stopped.
+enum Stop {
+    /// The listener is gone (netd restarted, say): listen again.
+    Gone,
+    /// Root asked for the host key to be read again, with the call to
+    /// answer when it has been, if it is still waiting.
+    Reload(Option<u64>),
+}
+
+/// Connections on `listener`, one after another, until it goes or root asks
+/// for the host key again.
+fn serve(listener: u64, server: &mut Server, host: &mut SshHost, secret: &[u8; 32], read: &mut [u8], ring: &mut [u8]) -> Stop {
+    let listen = Path::conn(listener, b"listen");
+    let mut m = [0u8; abi::MSG_MAX_LEN as usize];
+    loop {
+        beat();
+        for _ in 0..MAIL_PASS {
+            let r = syscall4(abi::MSG_TRY_RECV, m.as_mut_ptr() as u64, m.len() as u64, 0, 0);
+            if r == abi::NO_MSG || ulib::is_fs_error(r) {
+                break;
+            }
+            if let Some(call) = mail(&m[..((r & 0xffff_ffff) as usize).min(m.len())]) {
+                return Stop::Reload(Some(call));
+            }
+        }
+        let mut lbuf = [0u8; 16];
+        let r = ulib::fs_read_file(listen.str(), &mut lbuf);
+        if ulib::is_fs_error(r) {
+            return Stop::Gone;
+        }
+        match parse_decimal(&lbuf[..(r as usize).min(lbuf.len())]) {
+            Some(conn) => {
+                if session(conn, server, host, secret, read, ring) {
+                    return Stop::Reload(None);
+                }
+            }
+            None => nap(),
+        }
+    }
 }
 
 #[link_section = ".text.start"]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    ulib::usage_if_requested(b"usage: sshd  (serve SSH on port 22; root, with /net mounted)\r\n");
+    if cfg!(feature = "restart-rig") {
+        say(b"the restart rig's build: a login as restart-rig-fault faults it, restart-rig-spin spins it");
+    }
     if ulib::getuid() != 0 {
-        fail(b"only root may run sshd: it runs commands as the users who log in");
+        park(b"not root, so not serving: it runs commands as the users who log in");
     }
-
-    // The host key: root's alone, on a filesystem that says so.
-    let mut info = [0u8; ninep_abi::STAT_INFO_LEN];
-    if ulib::is_fs_error(ulib::fs_stat(hostkey::PATH, &mut info)) {
-        fail(b"no host key in /etc/ssh/host_ed25519: run sshkeygen");
-    }
-    match ulib::stat_mode(&info) {
-        None => fail(b"/etc/ssh/host_ed25519 is on a filesystem with no owners or modes, where any user could read it"),
-        Some((_, owner, _)) if owner != 0 => fail(b"/etc/ssh/host_ed25519 is not owned by root"),
-        Some((mode, _, _)) if mode & 0o077 != 0 => fail(b"/etc/ssh/host_ed25519 may be read by others than root: chmod 600 it"),
-        Some(_) => {}
-    }
-    let mut file = [0u8; hostkey::FILE_LEN + 1];
-    let Ok(n) = read_whole(hostkey::PATH, &mut file) else {
-        fail(b"/etc/ssh/host_ed25519 cannot be read");
-    };
-    let Some(secret) = hostkey::decode(&file[..n]) else {
-        fail(b"/etc/ssh/host_ed25519 is not a host key");
-    };
-    file.fill(0);
     let mut probe = [0u8; 32];
     if ulib::random(&mut probe) != probe.len() {
-        fail(b"no random generator this boot, and every key exchange needs one");
+        park(b"no random generator this boot, and every key exchange needs one, so no SSH this boot");
     }
-
     let heap = ulib::heap();
     if heap.len() < FILE_MAX + SPAWN_READ + OUT_RING {
-        fail(b"no heap for its buffers");
+        park(b"no heap for its buffers");
     }
+    bind_net();
     let (scratch, rest) = heap.split_at_mut(FILE_MAX);
     let (read, rest) = rest.split_at_mut(SPAWN_READ);
     let ring = &mut rest[..OUT_RING];
@@ -820,31 +1207,53 @@ pub extern "C" fn _start() -> ! {
     // SAFETY: the one reference to the engine, taken once (see `Engine`).
     let server = unsafe { &mut *ENGINE.0.get() };
 
-    let mut nbuf = [0u8; 16];
-    let r = ulib::fs_read_file("/net/tcp/clone", &mut nbuf);
-    if ulib::is_fs_error(r) {
-        fail(b"no /net/tcp connection (is /net mounted? mount -n /net)");
-    }
-    let Some(listener) = parse_decimal(&nbuf[..(r as usize).min(nbuf.len())]) else {
-        fail(b"/net/tcp/clone gave no connection");
-    };
-    let mut announce = Path::new();
-    announce.push(b"announce ").push(PORT);
-    if ulib::is_fs_error(ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), announce.bytes())) {
-        let _ = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), b"close");
-        fail(b"port 22 refused (is another sshd listening?)");
-    }
-    con_write(b"sshd: listening on 22\r\n");
-    let listen = Path::conn(listener, b"listen");
-    loop {
-        let mut lbuf = [0u8; 16];
-        let r = ulib::fs_read_file(listen.str(), &mut lbuf);
-        if ulib::is_fs_error(r) {
-            fail(b"the listener is gone (did netd restart?)");
+    // A root's SSHOP_HOSTKEY, answered once the key has been read again.
+    let mut asked: Option<u64> = None;
+    'key: loop {
+        let mut secret = match host_key() {
+            Ok(k) => k,
+            Err(why) => {
+                say(why);
+                if let Some(call) = asked.take() {
+                    answer_why(call, why);
+                }
+                asked = Some(wait_for_ask());
+                continue 'key;
+            }
+        };
+        // The same reason is said once, not each second.
+        let mut said: &[u8] = b"";
+        let listener = loop {
+            match listen() {
+                Ok(l) => break l,
+                Err(why) => {
+                    if why != said {
+                        say(why);
+                        said = why;
+                    }
+                    if let Some(call) = asked.take() {
+                        answer_why(call, why);
+                    }
+                    if let Some(call) = wait_a_second() {
+                        asked = Some(call);
+                        secret.fill(0);
+                        continue 'key;
+                    }
+                }
+            }
+        };
+        HELD_LISTENER.store(listener, Ordering::Relaxed);
+        say(b"listening on 22");
+        if let Some(call) = asked.take() {
+            answer(call, b"sshd: listening on 22\n");
         }
-        match parse_decimal(&lbuf[..(r as usize).min(lbuf.len())]) {
-            Some(conn) => session(conn, server, &mut host, &secret, read, ring),
-            None => nap(),
+        let stop = serve(listener, server, &mut host, &secret, read, ring);
+        secret.fill(0);
+        HELD_LISTENER.store(NONE, Ordering::Relaxed);
+        let _ = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), b"close");
+        match stop {
+            Stop::Gone => say(b"the listener is gone (did netd restart?); listening again"),
+            Stop::Reload(call) => asked = call,
         }
     }
 }

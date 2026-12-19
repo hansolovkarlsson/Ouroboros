@@ -117,7 +117,7 @@ SCENARIOS = {
     # other login's shell is killed and loses its key (the liveness check).
     "two-logins-and-kill": [
         *login("root", "# "),
-        *nested_login(6, "user", r"\$ "),
+        *nested_login(7, "user", r"\$ "),
         ("s", "", "fg 0"),
         ("s", "", "<ENTER>"),
         ("s", "# ", "exit"),
@@ -131,7 +131,7 @@ SCENARIOS = {
         ("s", "", "root"),
         ("s", "assword", "root"),
         ("s", "# ", ""),
-        ("s", "", "kill 6"),
+        ("s", "", "kill 7"),
         ("s", "# ", ""),
         ("h", [0], "a killed login shell loses its key"),
     ],
@@ -145,7 +145,7 @@ SCENARIOS = {
         # last line" passed with [FAIL] lines above it, so the scenario caught
         # a broken refusal only through the host check.
         ("t", r"\$ keyprobe\r?\n(?:[^\n]*\n)*?[^\n]*task \d+ exited \(code 0\)", "keyprobe's checks all pass (exit 0)"),
-        *nested_login(6, "user", r"\$ "),
+        *nested_login(7, "user", r"\$ "),
         ("h", [1000], "a nested login run by a non-root shell holds nothing"),
     ],
     # A node with no realm derives no key, holds nothing, and logs in as it
@@ -208,9 +208,9 @@ SCENARIOS = {
     # login still succeeds. Four root logins: the boot shell and three nested.
     "full-table": [
         *login("root", "# "),
-        *[step for slot in (6, 7, 8) for step in nested_login(slot, "root", "# ")],
+        *[step for slot in (7, 8, 9) for step in nested_login(slot, "root", "# ")],
         ("h", [0, 0, 0, 0], "four logins hold four keys"),
-        *nested_login(9, "root", "# "),
+        *nested_login(10, "root", "# "),
         ("t", r"login: note: the cluster key is not held", "the fifth login says so"),
         ("h", [0, 0, 0, 0], "the fifth hold evicted nothing"),
     ],

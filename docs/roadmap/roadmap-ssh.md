@@ -601,12 +601,163 @@ same way; a `SPAWN` that answered with the identity would close both.
   `sshd` faulted on request, restarted from its image, and serving the
   next `ssh`.
 
+**Done 2026-12-18.** `sshd` is loaded from `EFI/ORBS/SSHD.BIN` into slot
+6 (`SSHD_TASK`) at boot and restarted from its kept image:
+- **The slots.** `NUM_TASKS` 12 and `FIRST_SPAWNABLE` 7, so five slots
+  are still spawnable; `MAX_SUPERVISED` 5. The five kept images take
+  550 KB of the 768 KB arena (`sshd` 111 KB).
+- **Its capabilities.** Slot 6 holds `TO_FSD`, `TO_CON` and `TO_NET`.
+  Every spawnable slot gains `TO_SSHD`, as every one holds `TO_ACCT`,
+  for one op: `SSHOP_HOSTKEY`, "read the host key again", which `sshd`
+  takes from root alone, by `SENDER_ID`.
+- **What a server cannot do that a program could.** It cannot exit (the
+  kernel refuses `EXIT` to a protected slot, and `ulib::exit` then
+  spins, which the supervisor would take for a wedge). So without root
+  or `RANDOM`, neither of which comes later in a boot, it parks: it
+  says why and answers its mailbox for good. It has no shell to
+  `mount -n /net`, so it binds `/net` itself with `NS_SET`.
+- **No host key, no slot.** Without a usable key `sshd` takes no
+  `/net/tcp` slot and blocks in `MSG_RECV`. `sshkeygen` sends
+  `SSHOP_HOSTKEY` once it has written one and prints `sshd`'s answer:
+  `sshd: listening on 22`, or why not. No image has a key until
+  `sshkeygen` runs, and FAT32 cannot hold one, so on every rig but the
+  SSH ones `sshd` holds nothing at netd (D7's three slots stay three)
+  and reads nothing more from the disk. Polling for the key was the
+  alternative, and it would put reads under the rigs that count them.
+- **Every message answered.** A call `sshd` takes and drops would leave
+  its caller waiting for good, so every message but a command's output
+  is answered: the supervisor's ping, a root's `SSHOP_HOSTKEY` (during a
+  connection, with "it reads the key again when that ends"), anything
+  else with a line saying no.
+- **The listener** is tried again each second until netd gives it: netd
+  may be starting, or restarting, or still holding port 22 for an
+  `sshd` that died. netd closes a dead owner's slots at the top of every
+  pass, so a restarted `sshd` listens again within a second.
+- **An unprompted ack once a tick**, as netd sends from its busy loops.
+  It was taken out once: a control with it a no-op passed `test-ssh`
+  whole, under 24 busy loops on the Mac's 12 cores as well, and a probe
+  logging every ping `sshd` took saw one in a whole run, during the
+  key's wait, where `mail()` answers it. The argument was that a one-tick
+  nap started after a tick is still asleep at the next one, so the
+  supervisor sees `sshd` blocked and starts its runnable count over. The
+  argument was wrong, or incomplete: the batch of rigs run after it had
+  `sshd` restarted for a loop wedge ("no progress (runnable)") at its
+  listener while the console was typed at, in `test-ssh` and in
+  `test-sshd-restart`, and the ack went back. The review of #540 found
+  how: `on_tick` wakes sleepers before the supervisor samples, so a tick
+  at or after a nap's deadline finds `sshd` runnable, and a tick taken
+  late does that every time. The failing runs were on one core, typed at
+  as they failed; that their ticks came late is not shown. Three runs
+  without the ack passed and two failed, so those two rigs fail without
+  it some of the time and no more, which is a weak check.
+- **The review of #540** found three bugs and six smaller things, all
+  fixed in the PR. A call from the session's own command (`sshkeygen -f`
+  run over SSH) was taken as output and never answered, a hang; calls are
+  now mail. A key `sshd` could not use at boot could only be re-read by
+  making a new one: `sshkeygen reload` asks without making one. A local
+  flood of plain sends kept the mailbox drains going until the supervisor
+  restarted `sshd` as a loop wedge: each drain takes `MAIL_PASS` (16) and
+  beats. Mail is read before a command too, a bad clone answer parks
+  instead of leaking a slot a second, a refused `NS_SET` parks with a
+  line naming it, `sshkeygen` prefixes `sshd`'s answer (the check matched
+  `sshd`'s own console line and could not fail), and the stale rig
+  descriptions were brought up to date. Controls, each the old code put
+  back: a call from the command taken as output hung `sshkeygen -f` over
+  SSH with its 40-byte request in the client's output; no mail before a
+  command made the reload during a login wait 55.8 s; uncapped drains
+  under three flooders on four cores had `sshd` restarted three times in
+  10 s and given up. One flooder on two cores had restarted nothing, so
+  the flood check's first form could not fail.
+- **The second review of #540** found three more and four smaller.
+  - The cap made a flood stall commands instead: a command's status
+    waited for an empty mailbox, which a flood never shows. The mailbox is
+    a FIFO `MSG_QUEUE_DEPTH` (4, now in `syscall-abi`) deep, so once the
+    command is seen to have ended, four more messages taken include all
+    it sent, and the status goes then.
+  - `park` mid-connection (RANDOM stopping, root's identity not taken
+    back) held the listener and the connection at netd for the boot and
+    left the command running: the exit it replaced had freed them.
+    `give_up` ends the command and closes both first.
+  - A message held for a slow client stopped all mail: a second buffer
+    takes one more, so others' mail is still answered.
+  - `sshkeygen` says `sshd` is busy (`MSG_ERR_FULL`) rather than absent,
+    `send -s` saturates, and `testing-qemu.md`'s hand recipes moved up a
+    slot.
+  - The third, a slow sub-call ending in a restart, is not fixed here:
+    see "A slow call restarts `sshd`" under step 6.
+  - Controls, each fix reverted alone: the status waiting for an empty
+    mailbox made `ssh ls /` under 60 s floods take 58.4 s, ending as
+    they did (15.4 s with the fix); `give_up` reduced to `park` left the
+    client connected and a program's second clone refused; taking no
+    mail while output is held left `sshkeygen reload` unanswered 30 s.
+    Two checks' first forms could not fail: 20 s floods let the control
+    finish as they ended, and port 22 being free to announce passed with
+    `sshd` holding it, which is how netd's shared ports were found.
+- **Rigs that named slots.** Four assumed 6 was the first spawnable slot
+  (`test-keyboard-chain`, `test-held-keys`, `test-async-rmount`,
+  `test-cred-client`) and now name 7.
+
+The checks:
+- `make test-sshd-restart`, 15 checks: before the rounds, `sshd` booted
+  with no host key says so and does not listen, and `sshkeygen`'s answer
+  is `listening on 22`; then a login as `restart-rig-fault` faults the
+  rig's build and `restart-rig-spin` spins it, each restarted and
+  serving the Mac's `ssh -l user id` after.
+- `make test-ssh` boots with the supervised `sshd` (no `mount -n /net`,
+  no `exec /bin/sshd`), 23 checks, two new: `sshd` waits for its key,
+  and the supervisor never restarted it, through the 45 s stall and the
+  60 s idle login.
+
+Each control failed as it should:
+- `register` refusing slot 6: `test-sshd-restart` failed 7 of 15, the
+  seven `accountd`'s control fails. `MAX_SUPERVISED` left at 4 never
+  reached the rig: `make esp`'s check refused five images.
+- `mail()` leaving the ping unanswered: `test-ssh` failed only the
+  restart check, `sshd` restarted for a ping timeout while it waited for
+  its key. The first of two such runs also showed two restarts for a
+  runnable wedge later, while it listened: the fault the unprompted ack
+  answers, seen first here.
+
 **6. Capacity and keepalive (D7, D8).**
 - `MAX_DIAL` raised.
 - Two sessions at once, and a third refused cleanly.
 - A client killed outright (its QEMU-side connection dropped with no
   FIN) is given up on by keepalive, and its slot comes back.
 - `make test-net-dial` is rerun, since it counts slots.
+- **A slow call restarts `sshd`** (the second review of #540, accepted
+  by Hans 2026-12-18 as a known limit, settled here). The supervisor
+  pings a server seen blocked 64 ticks running and restarts it if the
+  ping is unanswered 8 ticks later, about 1.4 s in all, and on purpose
+  also when it is blocked mid-call to another server: that is the
+  deadlock the ping is for (`tasks.rs`, `on_tick`). `sshd`'s calls are
+  the client's to choose: a command staged from a remote mount whose
+  peer is slow, or `/net/tcp` reads while netd is busy, can block it past
+  that, and the restart cuts the connection. `netd` and `fsd` live under
+  the same rule. Two ways, neither chosen: keep `sshd`'s calls short
+  (refuse commands on remote mounts; bound what it reads), or a
+  supervisor that tells a call another server is serving from a
+  deadlock, which is a kernel change for every server. A rig first: a
+  command staged from a 9P peer that answers after 3 s.
+- **A flood of `sshd`'s mailbox loses a command's output** (found
+  2026-12-18 by the second review's rig, not yet put to Hans). A
+  command's output comes to `sshd` by plain send, into the same four-slot
+  mailbox any local task may send to. Under three flooders, `ssh ls /`
+  ended with a status after 15.4 s and none of its output: its sends
+  were refused full until its `pipe_out` gave up. `sshd` cannot change
+  that; the shell, which takes its pipelines' output the same way, has
+  the same exposure. A fix is the kernel's: room in a mailbox kept per
+  sender, or output on a channel of its own.
+- **netd lets a second listener take a port** (found 2026-12-18 by the
+  control of the second review's rig, not yet put to Hans). `announce`
+  sets the slot's port with no check that another slot listens on it,
+  and an inbound SYN goes to the first listening slot found. So a local
+  program can announce 22 beside `sshd` and, from a lower slot, take its
+  connections: a client's ssh then fails host key verification, but
+  the program sees the connection. `sshd`'s "port 22 refused (held for
+  an sshd that died?)" line is never reached for that reason. A fix is
+  netd's: refuse an announce of a port a slot already listens on; and a
+  port below 1024 only to root, as Unix has it, is worth deciding with
+  it.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's

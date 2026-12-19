@@ -237,6 +237,7 @@ make test-server-children     # a restarted server's children end with it: netd 
 make test-fsd-restart         # fsd faulted and spun on request, restarted from the image the kernel kept, and serving again
 make test-cond-restart        # the same for cond, which must answer a word of its own after
 make test-accountd-restart    # the same for accountd, which must answer `passwd` after
+make test-sshd-restart        # the same for sshd, on the ext2 image, which must serve the Mac's `ssh` after
 make test-cred-client         # the client sends a user credential: served while the user is logged in, refused and its session closed after
 make test-no-identity         # an export with no /etc/cluster/id runs nothing, in either signed format
 make test-net-config          # netd's address from /etc/net: a good file, a refused one, none, and one on a root `mount -a` brings in later, each reached where it should be and not elsewhere
@@ -503,9 +504,10 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
   servers/accountd/  THE ACCOUNT SERVER, protected slot 5. Exists because a setuid binary CANNOT work here:
                      the shell reads the binary, so "this is setuid" would be a claim by a task the capability
                      model distrusts. One op (ACCTOP_PASSWD); it authorizes on SENDER_ID, never GET_ID(sender)
-  servers/sshd/      THE SSH SERVER (SSH step 4): sshproto's engine on a /net/tcp listener on port 22, one connection
-                     at a time, one command each, spawned as the user who logged in by key. A /bin program run by
-                     root for now; step 5 makes it a supervised server
+  servers/sshd/      THE SSH SERVER, protected slot 6 (SSH steps 4 and 5): sshproto's engine on a /net/tcp listener on
+                     port 22, one connection at a time, one command each, spawned as the user who logged in by key.
+                     Never exits: it parks, or waits for a host key (sshkeygen tells it, SSHOP_HOSTKEY), holding no
+                     netd slot until it has one; every message it takes is answered
   fileutils/         ls cat mkdir rmdir touch rm cp mv writeat chmod chown tree write more (cp/mv REFUSE an
                      existing destination without -f - deliberate, on a system with no undo)
   textutils/         the pipeline filters: upper wc grep head tail nl rev uniq sort (sort is the one that
@@ -573,7 +575,7 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
 Ninety-two-crate workspace (`cargo metadata`'s count, 2026-12-17). `kernel` and the shared libs (`ulib`,
 `syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `sshproto`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
-`programs/servers/{fsd,cond,netd,accountd}`, `programs/demos/{hello,pong}`,
+`programs/servers/{fsd,cond,netd,accountd,sshd}`, `programs/demos/{hello,pong}`,
 `programs/fileutils/*`, `programs/textutils/*`, `programs/netutils/*`,
 `programs/shellutils/*`, `programs/admin/*`) - a
 reorganization done once the flat top-level list grew unwieldy, purely a

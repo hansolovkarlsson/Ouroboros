@@ -137,10 +137,10 @@ grade "a path verb is served from a parked slot" "$out" 'cat /mnt/h/SUB/NOTE.TXT
 printf '%s\n' "$out" | tr -d '\r' | after 'uptime' | grep -q 'ticks since boot' || { echo "FAIL the shell never got its prompt back after the read"; fail=1; }
 stop_peers
 
-# 2. identity. Task 6 is the first spawnable slot: the killed cat's, and then
+# 2. identity. Task 7 is the first spawnable slot: the killed cat's, and then
 # the second cat's, which the transcript confirms.
 peer $PEER --delay 3.5; sleep 3
-boot '# @@mount -r 10.0.2.2:5641 /mnt/h' '# @@exec /bin/cat /mnt/h/HELLO.TXT' '# @@kill 6' \
+boot '# @@mount -r 10.0.2.2:5641 /mnt/h' '# @@exec /bin/cat /mnt/h/HELLO.TXT' '# @@kill 7' \
      '# @@cat /mnt/h/SUB/NOTE.TXT'
 grade "a parked reply outlives its caller and reaches nobody else" "$out" 'cat /mnt/h/SUB/NOTE.TXT' \
     'a nested file, read remotely' 'hello from the host|not running'

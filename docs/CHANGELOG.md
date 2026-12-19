@@ -11,6 +11,17 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**`sshd` is a server, there after every boot (2026-12-18, SSH's step
+5).** It loads from the ESP into its own protected slot, 6, and the kernel
+restarts it after a fault or a hang, as it does the other servers. Five
+slots are still free for programs. It listens once there is a host key:
+on a machine with none it says so and waits, and `sshkeygen` tells it when
+one is made, printing its answer (`sshd: listening on 22`). Without a key
+it holds none of `netd`'s three connection slots. With no random generator
+(Parallels) it says there is no SSH this boot. `make test-sshd-restart`
+faults it and hangs it on request, and checks it serves the Mac's `ssh`
+after each.
+
 **A command over SSH, on QEMU (2026-12-17, SSH's step 4).** Two new
 programs. `sshkeygen` makes the machine's host key,
 `/etc/ssh/host_ed25519`, from `RANDOM`, root's alone, and prints its
