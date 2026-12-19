@@ -6,7 +6,10 @@ output. The reading showed it is not `sshd`'s: any task can fill any
 server's mailbox. Five decisions for Hans are at the end, each with a
 recommendation. No code until they are settled.*
 
-**Status: planned 2026-12-19; D1 to D5 settled as recommended the same day ("Agree with all five, go ahead").**
+**Status: built 2026-12-19, on QEMU.** D1 to D5 settled as recommended
+the same day ("Agree with all five, go ahead"). Steps 0 to 4 are done;
+the boot on Parallels and the Pi (step 2) is not yet run. Each step
+below says what it found.
 
 ## Why
 
@@ -139,21 +142,50 @@ Each ends in a check that can fail; the rig first.
    `passwd`'s call to `accountd`. On main the file checks fail, as above.
    `test-sshd-restart`'s floods check then requires `ls /`'s listing too,
    which fails on main as recorded under SSH step 6.
+
+   *Done.* On main, 4 of 10 failed: `ls`, `echo` and `cat` were `unknown
+   command`, and `passwd` found `no account server`. Two flooders at
+   `accountd`, not three, and each round's flooders reaped with `wait`:
+   an `exec`'d task is a zombie holding its slot until waited for, and
+   three more left `passwd` `no free task slot`. Two still fail on main.
+   cond is not checked: a console write cond refuses falls back to the
+   kernel's `PUTC`, so the text is the same either way and the check
+   could not fail.
 1. **The crate**: the ring, the per-sender counts and the admission rule,
    with tests that every sender's first message goes in however full the
    ring is with others', that FIFO order holds across senders, that the
    shared places are shared, and that a dead sender's messages are kept.
+
+   *Done:* `mailring`, nine tests, one a 200,000-step walk against a
+   model with two flooders. The old rule put back (take a message when
+   any place is free) failed five of them.
 2. **The kernel**: `Mailbox` becomes the crate's ring, `send_message`
    asks its rule, the ping goes in as the kernel's own sender.
    `check-statics` and the boot on QEMU, Parallels and the Pi, since
    `.bss` grows by about 131 KB; the exact figure is read off the built
    image there.
+
+   *Done on QEMU:* `Mailbox` is `mailring::Ring<Message, 13, 17>`, the
+   ping counted as sender 12; `MSG_QUEUE_DEPTH` is 17 and
+   `MSG_SHARED_PLACES` 4, their sum checked at compile time; a refused
+   send is asked before the message is built, so it copies nothing.
+   About 131 KB by the layout (a `Message` is 840 bytes, a ring of 17
+   about 14.3 KB). `check-statics` passes (`MAILBOXES` is class C, as
+   before). Parallels and the Pi are not yet booted.
 3. **The rigs**: step 0's passes; `test-sshd-restart`, `test-ssh`,
    `test-keyboard-chain`, the pipeline and restart rigs, which all go
    through mailboxes, rerun.
+
+   *Done.* `test-mailbox-flood` 10 of 10, and 4 of 10 failed on main's
+   kernel (the control); `test-sshd-restart` 19 of 19 with the listing
+   required, which on main's kernel failed alone (`listing False`,
+   18.0 s; 0.5 s with the fix). Rerun and passing: `test-ssh`,
+   `test-fsd-restart`, `test-cond-restart`, `test-accountd-restart`,
+   `test-call-interrupt`, `test-keyboard-chain`, `test-net-dial`,
+   `test-smp`, and `make test`.
 4. **The records**: `architecture.md`'s IPC section, the syscall ABI doc
    of `MSG_ERR_FULL` (when it can now happen), the CHANGELOG, and
-   `roadmap-ssh.md`'s step 6 entry closed.
+   `roadmap-ssh.md`'s step 6 entry closed. *Done.*
 
 ## Out of scope
 

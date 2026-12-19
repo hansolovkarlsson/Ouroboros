@@ -11,6 +11,19 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**No one program can fill a server's mailbox (2026-12-19).** A mailbox
+held four messages and refused anyone once full, and every program may
+send to the servers, so one program sending as fast as it could took the
+filesystem from every other: `ls`, `cat` and every program's start
+failed while it ran, `passwd` found no account server, and an `ssh`
+command lost its output. A mailbox now keeps a place for every task and
+for the kernel's ping, with four more shared: a sender with nothing
+queued is never refused, and one sender can queue five. Order is
+unchanged, first in first out across senders. The rule is the new
+`mailring` crate, tested on the host; the kernel's mailboxes take about
+131 KB more. `make test-mailbox-flood` floods `fsd` and `accountd` while
+files, programs and `passwd` must work.
+
 **A port is one listener's, and below 1024 root's (2026-12-18).** `netd`
 took an `announce` of any port: a second listener on a port in use, or
 one on 80 or 564, where `netd` itself serves, and an inbound connection

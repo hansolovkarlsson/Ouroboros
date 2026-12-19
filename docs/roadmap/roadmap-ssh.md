@@ -738,8 +738,12 @@ Each control failed as it should:
   supervisor that tells a call another server is serving from a
   deadlock, which is a kernel change for every server. A rig first: a
   command staged from a 9P peer that answers after 3 s.
-- **A flood of `sshd`'s mailbox loses a command's output** (found
-  2026-12-18 by the second review's rig, not yet put to Hans). A
+- **A flood of `sshd`'s mailbox loses a command's output.** Done
+  2026-12-19 by the mailbox plan, kept below as found: under the same
+  three flooders `ssh ls /` now ends with status 0 and its listing in
+  0.5 s, and `make test-sshd-restart` requires both (on the old kernel it
+  failed, the listing lost, 18.0 s). Found 2026-12-18 by the second
+  review's rig. A
   command's output comes to `sshd` by plain send, into the same four-slot
   mailbox any local task may send to. Under three flooders, `ssh ls /`
   ended with a status after 15.4 s and none of its output: its sends

@@ -241,6 +241,7 @@ make test-sshd-restart        # the same for sshd, on the ext2 image, which must
 make test-cred-client         # the client sends a user credential: served while the user is logged in, refused and its session closed after
 make test-no-identity         # an export with no /etc/cluster/id runs nothing, in either signed format
 make test-net-config          # netd's address from /etc/net: a good file, a refused one, none, and one on a root `mount -a` brings in later, each reached where it should be and not elsewhere
+make test-mailbox-flood       # one task flooding fsd or accountd from other cores: files, spawns and passwd still work, no server restarted
 make test-net-flood           # netd lives through a 15 s flood of frames (no server called wedged, HTTP after), netd spun on NET_WAIT is a wedge, and NET_RECV never answers a length past the buffer
 make test-echo-reply          # netd answers an ICMP echo request whole, and none that is damaged, not its own, a fragment or from a source a reply cannot go to; ARP and echo answered inside every op's wait too
 make test-dial-download       # a download onto the guest through /net/tcp, whole: a 960 KiB file byte for byte, a 4 MiB one counted, a silent server given up on
@@ -336,7 +337,7 @@ loopback TCP, for `scripts/test-sshproto.py`.
 
 The kernel and userland programs have no unit test suite; the **pure crates**
 (`accounts`, `regex`, `ed25519`, `clusterkeys`, `ninep-abi`, `keyseq`,
-`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `sshproto`) do, and `make test` runs them with the host-side checks. Such a
+`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`, `mailring`, `chachapoly`, `sshproto`) do, and `make test` runs them with the host-side checks. Such a
 crate is a workspace member but not a default-member, so until something
 depends on it `cargo build`, `make build` and `make esp` stay green while it
 is broken: run `make test` before pushing anything that touches one.
@@ -389,7 +390,7 @@ docs/                every document is annotated in full in `docs/README.md` - r
                      roadmap-boot-log.md (the console's output kept by the board, read with no serial cable: planned 2026-11-20)
                      roadmap-persist-timer.md (the /net/tcp sender's persist timer, the rig first: planned 2026-12-14)
                      roadmap-ssh.md (SSH to reach a board, Pi item 5: planned 2026-12-16, decisions first)
-                     and roadmap-mailbox.md (a mailbox no one task can fill, before SSH step 6: planned 2026-12-19, decisions first)
+                     and roadmap-mailbox.md (a mailbox no one task can fill, before SSH step 6: planned and built 2026-12-19)
   work-journal/      chronological dev-log, one file per day plus an index README - a lighter companion to CHANGELOG.md
   testing/           testing-qemu.md (every `make run-*` target, the test images, the 9P host peers, the two-node
                      cluster rig), testing-parallels.md and testing-pi4.md (the real-hardware guides: Parallels has
@@ -547,6 +548,8 @@ logring/             the boot log's ring (roadmap-boot-log.md step 0): the first
                      read by absolute offset with an answer for a byte overwritten; owns its buffer, HEAD <= N at compile time.
                      The kernel's bootlog.rs is the ring's one caller; view.rs (step 2) is the log as a FILE, each reader's end
                      fixed at its read from 0 and a gap read as one line, which fsd's /proc/log reads through; host-tested in make test
+mailring/            a task's mailbox: one FIFO ring with a place kept for every sender (each task and the kernel's ping) and a few
+                     shared, so no one sender can fill it (roadmap-mailbox.md); the kernel's tasks.rs its one caller; host-tested in make test
 chachapoly/          ChaCha20, Poly1305, RFC 8439's AEAD and chacha20-poly1305@openssh.com (SshCipher), no heap (SSH step 1); its vectors
                      are RFC 8439's and OpenSSL's, regenerated and checked by scripts/gen-chachapoly-vectors.py, whose --check is in make test
 sshproto/            SSH's server side as a protocol engine, no heap, no I/O (SSH step 3): bytes in, bytes and events out, randomness and
@@ -574,8 +577,8 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
                      FOREIGN OBSERVER for both directions of the export)
 ```
 
-Ninety-two-crate workspace (`cargo metadata`'s count, 2026-12-17). `kernel` and the shared libs (`ulib`,
-`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `chachapoly`, `sshproto`, `nsresolve`) sit at the repo root; **every userland
+Ninety-three-crate workspace (`cargo metadata`'s count, 2026-12-19). `kernel` and the shared libs (`ulib`,
+`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `mailring`, `chachapoly`, `sshproto`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd,sshd}`, `programs/demos/{hello,pong}`,
 `programs/fileutils/*`, `programs/textutils/*`, `programs/netutils/*`,

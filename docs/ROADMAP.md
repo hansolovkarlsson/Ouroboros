@@ -34,8 +34,9 @@ This document is the one to update first when direction changes.
 > settled as recommended the same day; steps 0 to 5 done by 2026-12-18).
 > Before its step 6, by Hans's order of 2026-12-19: a mailbox no one task
 > can fill ([`roadmap-mailbox.md`](roadmap/roadmap-mailbox.md), planned
-> 2026-12-19, D1 to D5 open), since one flooding program can take the
-> filesystem from every other one. After SSH, the
+> and built on QEMU 2026-12-19, D1 to D5 as recommended; Parallels and the
+> Pi still to boot), since one flooding program could take the filesystem
+> from every other one. After SSH, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
