@@ -15,8 +15,12 @@ the flooders run beside the servers. Checks:
    - `ls /` lists the root (`EFI`);
    - `echo spawned` runs, a spawn reading its binary through fsd;
    - `write /FLOOD.TXT kept` and `cat /FLOOD.TXT` give the word back.
-2. As root, three `exec /bin/send -s 30 5 flood` at accountd; during them
-   `passwd nosuchaccount` gets accountd's answer, `no such user`.
+2. As root, two `exec /bin/send -s 30 5 flood` at accountd; during them
+   `passwd nosuchaccount` gets accountd's answer, `no such user`. Two, not
+   three, and each round's flooders reaped with `wait` after it: an
+   `exec`'d task stays a zombie holding its slot until waited for, and
+   three, `passwd` and the first round's left none (`no free task slot`,
+   the first runs). Two still fail on main.
 3. No server restarted, and the guest alive at the end.
 
 Not checked: cond. A console write cond refuses falls back to the
@@ -60,19 +64,26 @@ def run(g, command, prompt):
     return done, g.transcript()[mark:]
 
 
-def flood(g, slot, prompt):
-    """FLOODERS senders at `slot`, in the background, each for FLOOD_S."""
-    for _ in range(FLOODERS):
+def flood(g, slot, prompt, flooders=FLOODERS):
+    """`flooders` senders at `slot`, in the background, each for FLOOD_S."""
+    for _ in range(flooders):
         g.type_line(f"exec /bin/send -s {FLOOD_S} {slot} flood")
         g.wait_for(prompt, timeout=30)
     time.sleep(2)  # well under way before anything is asked
     return time.time() + FLOOD_S - 4  # the checks must end before this
 
 
-def floods_end(g, prompt):
-    g.wait_for(r"(?:send: \d+ sent, \d+ refused full[^\n]*\n(?:.|\n)*){%d}" % FLOODERS, timeout=FLOOD_S + 60)
+def floods_end(g, prompt, flooders=FLOODERS):
+    """Every flooder's summary, then each reaped: an `exec`'d task is a
+    zombie holding its slot until waited for."""
+    mark = len(g.transcript())
+    g.wait_for(r"(?:send: \d+ sent, \d+ refused full[\s\S]*?task \d+ exited[\s\S]*?){%d}" % flooders,
+               timeout=FLOOD_S + 60)
+    ended = re.findall(r"send: \d+ sent[^\n]*\n[^\n]*task (\d+) exited", g.transcript()[mark - 4000:])
     g.type_line("")
     g.wait_for(prompt, timeout=30)
+    for slot in sorted(set(ended)):
+        run(g, f"wait {slot}", prompt)
 
 
 def main() -> int:
@@ -95,7 +106,7 @@ def main() -> int:
             g.type_line("exit")
         root = g.run([("login:", "root"), ("assword", "root"), ("# ", "")])
         if check(root, "root logs in after"):
-            by = flood(g, 5, "# ")
+            by = flood(g, 5, "# ", flooders=2)
             mark = len(g.transcript())
             g.type_line("passwd nosuchaccount")
             asked = True
@@ -108,7 +119,7 @@ def main() -> int:
             check(asked and "passwd: no such user" in out,
                   f"during a flood of accountd, `passwd nosuchaccount` gets its answer: {out.strip()[-120:]!r}")
             check(time.time() < by, "that check ran inside the flood")
-            floods_end(g, "# ")
+            floods_end(g, "# ", flooders=2)
         text = g.transcript()
         restarts = re.findall(r"server slot \d+ (?:restarted|wedged)[^\r\n]*", text)
         check(not restarts, f"no server restarted or called wedged: {restarts}")

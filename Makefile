@@ -2824,7 +2824,7 @@ test-kbd-mode: image
 # A server's mailbox under a flood (scripts/test-mailbox-flood.py,
 # docs/roadmap/roadmap-mailbox.md): one FAT32 boot on four cores; as `user`,
 # three `send -s 30 2` flood fsd while `ls /`, a spawn and a file written and
-# read back must work; as root, three at accountd while `passwd nosuchaccount`
+# read back must work; as root, two at accountd while `passwd nosuchaccount`
 # gets its answer; no server restarted. Before the plan one flooder made
 # exec, ls and cat fail. Run it whenever tasks.rs's mailbox or send_message,
 # or the mailbox crate, changes.

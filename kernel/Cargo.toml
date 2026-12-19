@@ -8,6 +8,8 @@ fdt = "0.1.5"
 log = "0.4.33"
 # The boot log's ring (bootlog.rs, roadmap-boot-log.md step 1).
 logring = { path = "../logring" }
+# A task's mailbox, a place kept for every sender (roadmap-mailbox.md).
+mailring = { path = "../mailring" }
 syscall-abi = { path = "../syscall-abi" }
 # The key-sequence filter userland's readers use: the kernel uses it to keep
 # a key whole in the keyboard queue and across a change of owner.
