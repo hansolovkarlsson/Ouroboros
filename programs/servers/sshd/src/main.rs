@@ -1080,9 +1080,15 @@ fn listen() -> Result<u64, &'static [u8]> {
     };
     let mut announce = Path::new();
     announce.push(b"announce ").push(PORT);
-    if ulib::is_fs_error(ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), announce.bytes())) {
+    let r = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), announce.bytes());
+    if ulib::is_fs_error(r) {
         let _ = ulib::fs_write_inline(Path::conn(listener, b"ctl").str(), b"close");
-        return Err(b"port 22 refused: another listener holds it (a program, or an sshd before a restart); trying again each second");
+        // Only a taken port is said to be one (the review of #541).
+        return Err(if r == abi::FS_ERR_ALREADY_EXISTS {
+            b"port 22 refused: another listener holds it (a program, or an sshd before a restart); trying again each second"
+        } else {
+            b"netd refused port 22's announce; trying again each second"
+        });
     }
     Ok(listener)
 }

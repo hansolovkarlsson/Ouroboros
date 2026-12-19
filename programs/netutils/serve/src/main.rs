@@ -137,11 +137,13 @@ pub extern "C" fn _start() -> ! {
     };
     let r = fs_write_inline(ctl_path, &ctlbuf[..cw]);
     if r >= syscall_abi::FS_ERR_MIN {
-        // netd's reasons (dialslots::may_announce), said as they are.
+        // netd's reasons (dialslots::may_announce). PERM can also be a
+        // refusal that is not the port's (an export's), so it is said as
+        // the likely reason, not the certain one (the review of #541).
         fail_closed(
             match r {
-                syscall_abi::FS_ERR_ALREADY_EXISTS => b"serve: announce refused: another listener has that port\r\n",
-                syscall_abi::FS_ERR_PERM => b"serve: announce refused: a port below 1024 is root's, and 80 and 564 are netd's own\r\n",
+                syscall_abi::FS_ERR_ALREADY_EXISTS => b"serve: announce refused: that port is in use (another listener, or netd's own 80 or 564)\r\n",
+                syscall_abi::FS_ERR_PERM => b"serve: announce refused: permission denied (a port below 1024 is root's)\r\n",
                 _ => b"serve: announce refused\r\n",
             },
             target,

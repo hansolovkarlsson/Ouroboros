@@ -7014,8 +7014,11 @@ fn dial_file_op(
                 return (
                     match why {
                         dialslots::Refusal::Zero => syscall_abi::FS_ERR_INVALID_NAME,
-                        dialslots::Refusal::Reserved | dialslots::Refusal::Privileged => syscall_abi::FS_ERR_PERM,
-                        dialslots::Refusal::InUse => syscall_abi::FS_ERR_ALREADY_EXISTS,
+                        // netd's own ports are in use, by netd: said as a
+                        // taken port, so PERM is the below-1024 rule's alone
+                        // (the review of #541).
+                        dialslots::Refusal::Reserved | dialslots::Refusal::InUse => syscall_abi::FS_ERR_ALREADY_EXISTS,
+                        dialslots::Refusal::Privileged => syscall_abi::FS_ERR_PERM,
                     },
                     0,
                 );

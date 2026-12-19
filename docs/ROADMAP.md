@@ -5547,6 +5547,12 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   clone limit (`dialslots::CLONES_PER_TASK`, 2026-12-02) does not reach
   the export either: its callers are one owner, and their slots are still
   reaped idle, so they cannot hold one past 12 s of quiet.
+  Since 2026-12-18 (#541) it also undoes the root-only ports over the
+  export: `announce` below 1024 is refused to a remote caller who is not
+  root (by its proxied uid), but a listener a remote root announced is
+  every export caller's, so a remote user can still take its connections
+  with `listen`, or close it (the review of #541). Owners per export
+  caller close this too.
 - ~~**A live program still holds a slot whose peer left bytes unread.**~~
   **Fixed 2026-12-02** by a backstop, `dialslots::HELD_IDLE_TICKS` (five
   minutes): past it any held slot goes, whatever it holds, a listener
