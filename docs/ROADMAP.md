@@ -37,7 +37,8 @@ This document is the one to update first when direction changes.
 > and built 2026-12-19, D1 to D5 as recommended, booted on Parallels and
 > the Pi the same day), since one flooding program could take the
 > filesystem from every other one. Step 6, capacity and keepalive, was
-> built the same day on QEMU; its 6b, the slow call, is next. After SSH, the
+> built the same day on QEMU (#543); its 6b, the slow call, was deferred on
+> 2026-12-20, its case not reachable on the tree. Step 7 is next. After SSH, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
@@ -943,9 +944,12 @@ not yet checked on this tree are marked (predicted).
       2026-12-19 on QEMU:** two sessions at once, a third turned away with
       "too many connections", a silent client given up on after three
       keepalives, `MAX_DIAL` 8, and `SPAWNED_ID` for the spawn race (`make
-      test-ssh-capacity`). Step 6b is next, the known limit from the second
-      review of #540: a call of `sshd`'s blocked past about 1.4 s gets it
-      restarted (`roadmap-ssh.md` step 6, S4).
+      test-ssh-capacity`, #543). Step 6b, the known limit from the second
+      review of #540 (a call of `sshd`'s blocked past about 1.4 s gets it
+      restarted), was deferred on 2026-12-20: read before its rig, no
+      supervised server can make such a call to a live one today but in a
+      narrow window of `fsd` (`roadmap-ssh.md` step 6b). Step 7, terminals
+      in the kernel, is next, its sub-plan first.
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now
@@ -1874,7 +1878,11 @@ The small open tails those arcs deliberately left:
   A callee that never replies but blocks briefly now and then (short calls
   to `cond`, say) resets its own heartbeat and keeps the caller's pause on,
   so neither detector fires. A kernel rule needs a bound on the pause
-  before it is safe.
+  before it is safe. SSH step 6b was to build that bound (S4, 2026-12-19)
+  and was deferred on 2026-12-20: its motivating case, a call stuck
+  behind a slow 9P peer, is not reachable since `netd` parks remote
+  mounts, and what is left is a narrow window of a long `fsd` request
+  (`roadmap-ssh.md`, step 6b).
 
 - **A call's reply wait accepts the partner's own request (found
   2026-09-27, latent).** `send_message` direct-delivers any message from the
