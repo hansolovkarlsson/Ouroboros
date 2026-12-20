@@ -16,8 +16,9 @@ the same day. Step 5, `sshd` supervised, was built on 2026-12-18. Step 6,
 capacity and keepalive, was built on 2026-12-19 after the mailbox plan
 ([`roadmap-mailbox.md`](roadmap-mailbox.md)) that Hans put first (#543).
 Its step 6b, the slow call (S4), was deferred on 2026-12-20, its case not
-reachable on the tree. Step 7, terminals in the kernel, is next, its
-sub-plan first.**
+reachable on the tree. Step 7, terminals in the kernel, is next: its
+sub-plan, [`roadmap-terminals.md`](roadmap-terminals.md), was written on
+2026-12-20.**
 
 ## Decisions for Hans
 
@@ -898,8 +899,8 @@ reading beside it. The rig it would need is a slow live callee and a real
 deadlock still caught.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
-riskiest, so it gets its own sub-plan before code, written once step 0's
-reading is in.
+riskiest, so it gets its own sub-plan before code:
+[`roadmap-terminals.md`](roadmap-terminals.md) (2026-12-20).
 
 The rig is the console's own: `make test-keyboard-chain`, `test-kbd-*`
 and `test-ctermios` must pass unchanged on terminal 0.

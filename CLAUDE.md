@@ -257,6 +257,7 @@ make test-random              # RANDOM from the kernel's generator: reads differ
 make test-sshproto            # SSH's protocol engine on the host, the Mac's own ssh run against it, four controls refused (also in make test)
 make test-ssh                 # sshd on QEMU: the Mac's ssh runs commands as a user, 256 KiB byte for byte under rekeys, four logins refused
 make test-ssh-capacity        # sshd serves two sessions, turns a third away (too many connections), and gives up on a silent client after three keepalives
+make test-ssh-shell           # a shell over SSH through a terminal in the kernel: the Mac's ssh -tt under a pty, a line, more, Ctrl-C, a resize, two sessions, logout, hangup
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
 make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
@@ -391,7 +392,8 @@ docs/                every document is annotated in full in `docs/README.md` - r
                      roadmap-boot-log.md (the console's output kept by the board, read with no serial cable: planned 2026-11-20)
                      roadmap-persist-timer.md (the /net/tcp sender's persist timer, the rig first: planned 2026-12-14)
                      roadmap-ssh.md (SSH to reach a board, Pi item 5: planned 2026-12-16, decisions first)
-                     and roadmap-mailbox.md (a mailbox no one task can fill, before SSH step 6: planned and built 2026-12-19)
+                     roadmap-mailbox.md (a mailbox no one task can fill, before SSH step 6: planned and built 2026-12-19)
+                     and roadmap-terminals.md (terminals in the kernel, SSH step 7: planned 2026-12-20)
   work-journal/      chronological dev-log, one file per day plus an index README - a lighter companion to CHANGELOG.md
   testing/           testing-qemu.md (every `make run-*` target, the test images, the 9P host peers, the two-node
                      cluster rig), testing-parallels.md and testing-pi4.md (the real-hardware guides: Parallels has
