@@ -208,6 +208,13 @@ fn main() {
                 .expect("a refusal fits");
             let mut s = stream;
             let _ = s.write_all(&out[..n]);
+            // Our half closed, then the client read to its end: closing with
+            // its bytes unread resets the connection, and the reset can
+            // overtake the DISCONNECT (one run in three lost it).
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut sink = [0u8; 1024];
+            while matches!(s.read(&mut sink), Ok(k) if k > 0) {}
             eprintln!("harness: refused a connection: too many connections");
         }
     });
