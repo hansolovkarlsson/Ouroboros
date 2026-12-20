@@ -9,9 +9,8 @@ with a recommendation, then the reading they rest on, then the steps.*
 
 **Status: planned 2026-12-20.** Hans settled T1 to T5 as recommended the
 same day, in the plan reviewed before this document ("you can start").
-The reading below then changed T1's recommendation and added T6 and T7.
-Those three wait for Hans before step 7c's code. Steps 7a and 7b do not
-depend on them.
+The reading below then changed T1's recommendation and added T6 and T7,
+and Hans settled those three as recommended the same day.
 
 ## What step 7 must do
 
@@ -26,7 +25,7 @@ From `roadmap-ssh.md`'s step 7:
 ## Decisions for Hans
 
 **T1. Output: one kernel ring per terminal, and the console stays cond's.**
-*Recommended, revised by the reading (R3 and R4).* The plan reviewed on
+*Settled, as revised by the reading (R3 and R4).* The plan reviewed on
 the 20th had a session's output sent to `sshd` as the `MSG_CALL`s that go
 to `cond` today. The reading found two things that argue against it:
 - `PUTC` writes the kernel's console directly, and the shell's banner,
@@ -81,7 +80,7 @@ in raw mode for a `pty-req`.
 the caller's own terminal.
 
 **T6. The session's shell: spawned as the user, with one argument that
-says it is already logged in.** *Recommended, new (R5).* The shell runs
+says it is already logged in.** *Settled, new from the reading (R5).* The shell runs
 `login::login` before its first prompt, whatever started it, and logout
 loops back to the login prompt. `sshd` has already authenticated the user
 by key and spawns the shell as them, which cannot `SET_ID` to anyone
@@ -95,7 +94,7 @@ else. So:
 *The alternative:* a second login over SSH, by password, which D5 put
 out of the arc.
 
-**T7. `FG` stays inside a terminal.** *Recommended, new (R2).* `FG`
+**T7. `FG` stays inside a terminal.** *Settled, new from the reading (R2).* `FG`
 already refuses a caller that is not the keyboard's owner. With
 terminals, it also refuses a target on another terminal. Without that, a
 session's shell could `fg` a task on the console and take the board's
@@ -179,7 +178,8 @@ the channel request arm), and has no `window-change`.
 The arc's rule: **the rig first**, run against what exists until it fails
 for the reason expected, then the code. Each step is its own PR.
 
-**7a. This document.** Its check is Hans's reading of T1, T6 and T7.
+**7a. This document.** Done 2026-12-20: Hans settled T1, T6 and T7 on
+reading it.
 
 **7b. The rig, `make test-ssh-shell` (`scripts/test-ssh-shell.py`).** One
 boot of a copy of the ext2 image, set up as `test-ssh`'s. The Mac's
