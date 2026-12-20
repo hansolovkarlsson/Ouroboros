@@ -3594,11 +3594,14 @@ fn wipe(b: &mut [u8]) {
 /// since 2026-11-11. Until then it rode `serve`'s stack and these three sizes
 /// traded directly against netd's stack headroom; they now cost heap, of
 /// which there is far more, and were not raised when that changed.
-// A listener + a couple of concurrent accepted connections ("small fan-out").
-// Each DialConn carries its send+recv buffers. Capped tight when the whole
-// array lived on serve()'s guard-paged stack, where 4 overflowed; it is in
-// the heap region now (`Tables`) and the cap is as it was.
-const MAX_DIAL: usize = 3;
+// Eight since SSH step 6 (D7, docs/roadmap/roadmap-ssh.md): sshd holds its
+// listener for the boot and one slot for each of its two sessions, and a
+// third connection it turns away holds one while it lingers, which left
+// nothing of three for a `dial`, a `serve` or a mount. Each DialConn carries
+// its send+recv buffers, about 1.3 KB of the heap region (`Tables`); the cap
+// was 3 from when the array lived on serve()'s guard-paged stack, where 4
+// overflowed.
+const MAX_DIAL: usize = 8;
 // A clone read past offset 0 is at end of file, so the number is read in
 // one: a one-byte window gets it whole only while it is one digit.
 const _: () = assert!(MAX_DIAL <= 10);

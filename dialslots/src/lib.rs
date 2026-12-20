@@ -209,7 +209,8 @@ pub fn may_use(owner: Owner, caller: Owner) -> bool {
 }
 
 /// How many `/net/tcp` slots one local task may hold at once through `clone`,
-/// below the table's three so no one program can take them all. Since slots
+/// below the table's size (netd's `MAX_DIAL`, eight since SSH step 6) so
+/// no one program can take them all. Since slots
 /// a live owner holds are no longer reaped idle, a program that cloned every
 /// slot and slept kept every other `dial`, `serve` and export caller out
 /// until it exited (the review of #509). A listener's accepted connections
@@ -545,7 +546,7 @@ pub enum Probe {
 /// - **A window held at 0 has a cap** (D2): [`HELD_IDLE_TICKS`] after it
 ///   shut, five minutes, the connection is given up on, answered or not. A
 ///   peer that answers and never reads would otherwise hold one of the
-///   table's three slots for the boot, which is the bound the abandoned
+///   table's slots for the boot, which is the bound the abandoned
 ///   persist timer removed (`docs/ROADMAP.md`).
 ///
 /// It is made when the window shuts with bytes to send, and dropped when the
