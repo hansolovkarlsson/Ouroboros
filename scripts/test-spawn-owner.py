@@ -40,7 +40,8 @@ is refused and then until it succeeds. One boot, in this order:
 3. `exec /bin/stageprobe hold 1500 abandon`: after its abandon line, with the
    holder still alive for fifteen seconds more, `echo ok-three` must run
    before the holder's exiting line (the release by a SPAWN of total 0).
-4. `stageprobe identity` (SSH step 6, S3, 2026-12-19): `SPAWNED_ID` names a
+4. `stageprobe identity` (SSH step 6, S3, 2026-12-19; run first, while the
+   slots are free): `SPAWNED_ID` names a
    child killed before anything was read, by its slot and a real identity,
    where `TASK_IDENTITY` of its slot by then answers `GET_ID_ERR` (the read
    `sshd` and `netd`'s `cpu` made, which a refill would turn into a
@@ -93,6 +94,15 @@ def drive(guest):
     got = {}
     if not guest.run([("login:", "root"), ("assword", "root"), (PROMPT, "")]):
         return None
+
+    # Step 4 first, while every spawnable slot is free: the holders below
+    # are `exec`'d and stay zombies holding theirs (its first run, last,
+    # was refused SPAWN_ERR_NO_FREE_SLOT).
+    start = len(guest.transcript())
+    guest.type_line("/bin/stageprobe identity")
+    guest.wait_for(IDENTITY + r"[\s\S]*" + PROMPT, timeout=30)
+    m = re.search(IDENTITY, guest.transcript()[start:])
+    got["identity"] = tuple(int(x) for x in m.groups()) if m else None
     # 0. a child gets no more than its owner staged: a SPAWN of a total past
     # the one chunk is SPAWN_ERROR, not the previous stager's image parsed.
     guest.type_line("/bin/stageprobe over")
@@ -148,13 +158,6 @@ def drive(guest):
     got["three_out"] = guest.transcript()
     got["holder3_exit"] = guest.wait_for(rf"stageprobe {holder3}: exiting", timeout=40)
     got["slots"] = (checker, holder1, holder2, holder3)
-
-    # Step 4: SPAWNED_ID.
-    start = len(guest.transcript())
-    guest.type_line("/bin/stageprobe identity")
-    guest.wait_for(IDENTITY + r"[\s\S]*" + PROMPT, timeout=30)
-    m = re.search(IDENTITY, guest.transcript()[start:])
-    got["identity"] = tuple(int(x) for x in m.groups()) if m else None
     return got
 
 
