@@ -934,6 +934,8 @@ fn spawn_staged(total_len: u64, stdout_target: u64, argv_len: u64, cwd_len: u64)
             // command runs as whoever started it. Unlike the staged attributes
             // above, identity is carried, not chosen per-spawn.
             tasks::inherit_id(slot, tasks::current_task());
+            // Its identity, for SPAWNED_ID, before it can run and end.
+            tasks::record_spawned(tasks::current_task(), slot);
             // SAFETY: called from an SVC handler with interrupts masked
             // throughout - single-core, so nothing else can observe the
             // table set mid-rebuild.
@@ -1173,10 +1175,12 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             if let Err(code) = spawn_owner_check() {
                 return code;
             }
+            tasks::forget_spawned(tasks::current_task());
             let result = spawn_staged(arg0, arg1, arg2, arg3);
             release_staging();
             result
         }
+        syscall_abi::SPAWNED_ID => tasks::spawned_id(tasks::current_task()),
         syscall_abi::CWD_STAGE => {
             // arg0 = cwd pointer, arg1 = length. Copies the working-directory
             // string into the staging buffer for the next SPAWN (arg3).

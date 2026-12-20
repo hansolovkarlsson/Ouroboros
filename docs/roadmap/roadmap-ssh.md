@@ -767,6 +767,58 @@ Each control failed as it should:
   which. Four host tests in `dialslots`, and `make test-net-dial`'s
   announce checks on QEMU.
 
+**Read 2026-12-19, before step 6's code.** What the step touches, and
+four questions for Hans (S1 to S4 below):
+- **Two sessions need `sshd` restructured.** `session()` holds the whole
+  loop for one connection, and the listener is read only between
+  connections. Two at once means each connection's state (its engine,
+  its command, its output ring, `pend` and `side`) stepped from the one
+  loop, and the mailbox's messages sorted to a session by the sender's
+  task identity, as one session's already are.
+- **Memory.** The engine is about 85 KB of `.bss` (`size`: text 107877,
+  bss 85608), so a second costs 85 KB more. Images in the supervisor's
+  768 KB arena are files, not `.bss`, and the five come to 565 KB, so the
+  arena is untouched. The heap is 1 MiB and holds the two 24 KB file
+  buffers and `OUT_RING`, 512 KiB: two rings of 512 KiB do not fit, two
+  of 480 KiB do.
+- **A connection waiting behind a busy `sshd`** (found under step 4) is
+  reaped by `netd` after 12 s, since `sshd` reads `listen` only between
+  connections. With every connection taken at once, as two sessions
+  need, it no longer waits: a third is taken and refused (S2).
+- **The engine has no keepalive.** `sshproto` takes a
+  `REQUEST_SUCCESS` or `REQUEST_FAILURE` and drops it; D8 needs it to
+  send `keepalive@openssh.com` with want-reply and count the answers.
+  OpenSSH answers it with `REQUEST_FAILURE`, which counts.
+- **Accepted connections are not clones** (`dialslots::counts_against`),
+  so the listener and two sessions are within `CLONES_PER_TASK` (2).
+  `MAX_DIAL` is `netd`'s `const` at 3, asserted `<= 10`.
+- **The spawn race** (found under step 4): `sshd` reads a command's
+  identity by `TASK_IDENTITY` after `SPAWN` answers a slot, so a slot
+  freed and refilled between them is followed as the command: `sshd`
+  would send its output to the wrong session and `KILL_ID` a stranger's
+  task when the client goes. `netd`'s `cpu` reads it the same way. Two
+  sessions double `sshd`'s spawns (S3).
+- **The slow call** (above): a kernel rule that paused the ping while a
+  server's call chain ended in a running supervised server was built
+  and set aside on 2026-09-27 (`ROADMAP.md`, "Should the kernel, not each
+  server, know a waiting server is alive?"): a callee that blocks briefly
+  now and then kept the caller's pause on, so neither detector fired. It
+  needs a bound on the pause (S4).
+
+**Settled by Hans the same day, each as recommended:**
+- **S1:** two engines (the second a static, 85 KB more `.bss`) and an
+  output ring of 480 KiB a session.
+- **S2:** a third connection is taken and answered with `sshd`'s
+  identification line and an unencrypted `SSH_MSG_DISCONNECT`, reason 4,
+  "too many connections", then closed.
+- **S3:** the spawn race is fixed in this step: a spawn that answers the
+  new task's identity, slot and generation together, used by `sshd` and
+  `netd`'s `cpu`, with a rig.
+- **S4:** the slow call is step 6b, after the rest: the ping paused while
+  a server's call chain ends in a live supervised server, for at most a
+  bound, with a rig first (a 9P peer answering after 3 s, and a real
+  deadlock still caught).
+
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's
 reading is in.

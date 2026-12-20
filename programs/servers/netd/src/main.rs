@@ -6566,16 +6566,17 @@ fn handle_cpu_run(c: &mut TcpConn, msg: &[u8], auth: &Auth, who: Proxy) {
     };
     let spawned = cpu_spawn(cmdline);
     let busy = spawned == Err(CpuSpawnError::StagingBusy);
-    match spawned.ok().map(|slot| (slot, syscall(syscall_abi::TASK_IDENTITY, slot as u64))) {
+    // The kernel's record of the child, not TASK_IDENTITY of its slot,
+    // which a child that ended at once and a refill would make a
+    // stranger's (SPAWNED_ID, SSH step 6's S3).
+    match spawned.ok().map(|slot| (slot, syscall(syscall_abi::SPAWNED_ID, 0))) {
         Some((_, id)) if id != syscall_abi::GET_ID_ERR => {
             // Capture: hold the response until the child's output completes.
             c.cpu_child = id;
         }
         _ => {
-            // Nothing to capture - no /bin program, or the child's slot was
-            // already Unused by the time TASK_IDENTITY looked (it faulted on its
-            // first instruction, or a foreign WAIT reaped it between the two
-            // syscalls). Stream an error line and FIN (cpu_child stays NONE, so
+            // Nothing to capture - no /bin program (SPAWNED_ID answers
+            // GET_ID_ERR for a failed spawn). Stream an error line and FIN (cpu_child stays NONE, so
             // pump_send sends c.prefix immediately).
             let msg: &[u8] = if busy {
                 b"cpu: this machine is mid-spawn (its spawn staging is held by another task); try again\r\n"

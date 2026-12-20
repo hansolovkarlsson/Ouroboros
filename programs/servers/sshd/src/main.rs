@@ -574,9 +574,13 @@ fn run(cmd: &[u8], user: &[u8], scratch: &mut [u8], read: &mut [u8]) -> Result<C
                 if ulib::is_fs_error(slot) {
                     return Err(other);
                 }
+                // The kernel's record, not TASK_IDENTITY of the slot: a
+                // command that ended at once could have its slot refilled
+                // before a read, and sshd would follow a stranger (S3).
+                let id = ulib::spawned_identity();
                 // Every spawn may reach netd, as the shell's do.
                 syscall4(abi::DELEGATE, slot, abi::NET_TASK, 0, 0);
-                let c = Child { slot, id: ulib::task_identity(slot) };
+                let c = Child { slot, id };
                 // Before `_as_user` is dropped, which may give up.
                 HELD_CHILD.store(c.id, Ordering::Relaxed);
                 return Ok(c);
@@ -628,10 +632,10 @@ fn stage(path: &str, read: &mut [u8]) -> Result<u64, u64> {
 
 /// The command's status once it has ended, reaping it; `None` while it runs.
 fn ended(c: Child) -> Option<u32> {
-    // Gone before its identity was read: commands run on the other cores,
-    // so one that faults at once can be freed between SPAWN and
-    // TASK_IDENTITY. Its slot then answers GET_ID_ERR on both sides of the
-    // test below, and it would never end (the review of #539).
+    // No identity: the kernel answers SPAWNED_ID with one for every spawn
+    // that started a task, so this is a guard, kept from when the identity
+    // was read after the SPAWN and a command that faulted at once read
+    // GET_ID_ERR, which then never ended (the review of #539).
     if c.id == abi::GET_ID_ERR {
         return Some(KILLED);
     }

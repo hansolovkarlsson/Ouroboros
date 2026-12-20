@@ -40,6 +40,13 @@ is refused and then until it succeeds. One boot, in this order:
 3. `exec /bin/stageprobe hold 1500 abandon`: after its abandon line, with the
    holder still alive for fifteen seconds more, `echo ok-three` must run
    before the holder's exiting line (the release by a SPAWN of total 0).
+4. `stageprobe identity` (SSH step 6, S3, 2026-12-19): `SPAWNED_ID` names a
+   child killed before anything was read, by its slot and a real identity,
+   where `TASK_IDENTITY` of its slot by then answers `GET_ID_ERR` (the read
+   `sshd` and `netd`'s `cpu` made, which a refill would turn into a
+   stranger's); a second child gets an identity of its own; and after a
+   `SPAWN` that fails, `SPAWNED_ID` answers `GET_ID_ERR`, never the child
+   before. On a kernel with no `SPAWNED_ID` every one of the four fails.
 
 The four refusal checks fail on the tree with `claim_staging` answering Ok
 to everyone (the state before this change); with `SPAWN` not releasing, the
@@ -68,6 +75,10 @@ PROMPT = "# "
 BUSY = (1 << 64) - 1 - 44      # syscall_abi::SPAWN_ERR_STAGING_BUSY
 TOO_LARGE = (1 << 64) - 1 - 12  # syscall_abi::SPAWN_ERR_TOO_LARGE, a SPAWN of total 0
 SPAWN_ERROR = (1 << 64) - 1     # syscall_abi::SPAWN_ERROR, a total past what the owner staged
+GET_ID_ERR = (1 << 64) - 1      # syscall_abi::GET_ID_ERR
+SLOT_MASK = (1 << 8) - 1        # syscall_abi::TASK_ID_SLOT_BITS
+IDENTITY = (r"stageprobe \d+: identity gone (\d+) slot (\d+) now (\d+) "
+            r"refilled (\d+) slot (\d+) failed (\d+)")
 REFUSAL = r"echo: another task is mid-spawn and holds the kernel's spawn staging \(try again\)"
 
 
@@ -137,7 +148,29 @@ def drive(guest):
     got["three_out"] = guest.transcript()
     got["holder3_exit"] = guest.wait_for(rf"stageprobe {holder3}: exiting", timeout=40)
     got["slots"] = (checker, holder1, holder2, holder3)
+
+    # Step 4: SPAWNED_ID.
+    start = len(guest.transcript())
+    guest.type_line("/bin/stageprobe identity")
+    guest.wait_for(IDENTITY + r"[\s\S]*" + PROMPT, timeout=30)
+    m = re.search(IDENTITY, guest.transcript()[start:])
+    got["identity"] = tuple(int(x) for x in m.groups()) if m else None
     return got
+
+
+def identity_checks(ident):
+    if ident is None:
+        return [("`stageprobe identity` printed its line", False)]
+    gone, gone_slot, now, refilled, nap_slot, failed = ident
+    return [
+        ("SPAWNED_ID names a child that is already gone: a real identity, of its slot",
+         gone != GET_ID_ERR and gone & SLOT_MASK == gone_slot),
+        ("TASK_IDENTITY of that slot by then answers GET_ID_ERR, the read SPAWNED_ID replaces",
+         now == GET_ID_ERR),
+        ("a second child gets an identity of its own, of its slot",
+         refilled not in (GET_ID_ERR, gone) and refilled & SLOT_MASK == nap_slot),
+        ("after a SPAWN that fails, SPAWNED_ID answers GET_ID_ERR", failed == GET_ID_ERR),
+    ]
 
 
 def checks(got, out, faults):
@@ -173,6 +206,7 @@ def checks(got, out, faults):
         ("the third holder abandoned its staging (SPAWN of 0 refused as empty)", bool(got["abandoned"]) and holder3 is not None),
         ("echo ran after the abandon, the holder still alive", bool(got["ok_three"]) and ok3 >= 0 and (exit3 < 0 or exit3 > ok3)),
         ("the third holder exited afterwards", bool(got["holder3_exit"])),
+        *identity_checks(got["identity"]),
         ("no fault lines", faults == 0),
     ]
 
