@@ -3466,8 +3466,8 @@ pub unsafe fn on_tick(frame: *mut Context) {
     // `TASK_KILLED_STATUS`.
     // One mark a terminal. A kill of the current task switches away and
     // returns: a later terminal's mark stays set for the next tick.
-    for term in 0..NUM_TERMINALS {
-        let marked = PENDING_KILLS[term].swap(0, Ordering::Relaxed);
+    for pending_kill in &PENDING_KILLS {
+        let marked = pending_kill.swap(0, Ordering::Relaxed);
         let pending = marked & !PENDING_KILL_BY_QUIT;
         // Only a spawnable slot (>= FIRST_SPAWNABLE) may be terminated - the same
         // protected set KILL/EXIT/FG enforce (never the shell, idle, or a
