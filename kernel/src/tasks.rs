@@ -314,6 +314,11 @@ pub(crate) const CAP_NET: u32 = 1 << 18;
 /// filesystem server holds it - it serves the log as `/proc/log`, root's
 /// to read, and every other task reaches it only through that file.
 pub(crate) const CAP_LOG: u32 = 1 << 19;
+/// `CAP_TERM`: may open terminals (`TERM_OPEN`) and so feed, read, resize,
+/// stage onto and close the ones it opened (SSH step 7d,
+/// docs/roadmap/roadmap-terminals.md, decision T5). Only the SSH server
+/// holds it.
+pub(crate) const CAP_TERM: u32 = 1 << 20;
 
 // Send-mask bits (low `NUM_TASKS` bits of a `Caps` word): bit `t` set means
 // "may initiate a send/call to slot `t`". Named per target for readability.
@@ -381,7 +386,8 @@ fn caps_for_slot(slot: usize) -> u32 {
         // server. No device capability: its commands are spawned as the
         // user who logged in, and it delegates TO_NET to each (a child is
         // granted its spawner at spawn, so the command's output reaches it).
-        syscall_abi::SSHD_TASK => TO_FSD | TO_CON | TO_NET,
+        // CAP_TERM since SSH step 7d: a terminal for each session's shell.
+        syscall_abi::SSHD_TASK => TO_FSD | TO_CON | TO_NET | CAP_TERM,
         // Spawnable slots: may reach the servers a program legitimately needs
         // (fsd for a nested shell, cond for output) and message the shell
         // (e.g. pong's unsolicited echo). Not the NIC, not each other, not
@@ -827,8 +833,9 @@ pub(crate) fn kbd_raw(task: usize) -> bool {
 /// devices and `cond`. SSH step 7c (docs/roadmap/roadmap-terminals.md) moved
 /// the console's keyboard state into tables indexed by terminal
 /// ([`INPUT_OWNERS`], [`PENDING_KILLS`]) before any second terminal exists,
-/// so that move is judged by the console's rigs alone.
-pub(crate) const NUM_TERMINALS: usize = 1;
+/// so that move is judged by the console's rigs alone; step 7d added the
+/// SSH server's ([`crate::terminal`]), one a session.
+pub(crate) const NUM_TERMINALS: usize = 1 + crate::terminal::SESSIONS;
 
 /// Each task's terminal: its spawner's, set by [`spawn`] (decision T2 of the
 /// terminals plan), and 0 for every boot-loaded task. Reset to 0 by
@@ -844,9 +851,100 @@ pub(crate) fn terminal_of(task: usize) -> usize {
 /// The task terminal `term`'s keyboard falls back to, which Ctrl+C never
 /// kills or detaches: task 0, the boot shell, for the console. It never
 /// dies (`EXIT` and `KILL` refuse it), which is what makes it the fallback.
+/// A session's is the task `TERM_STAGE`'s spawn started on it
+/// ([`crate::terminal::root`]), whose end hangs the terminal up
+/// ([`terminal_task_ended`]) so nothing on it outlives its fallback; before
+/// that spawn and after that end the answer is 0, a task on the console,
+/// which [`interrupt_key_check`] and the reads both refuse to treat as the
+/// session's.
 fn terminal_root(term: usize) -> usize {
     debug_assert!(term < NUM_TERMINALS);
-    TaskIndex::FIRST.index()
+    if term == 0 {
+        TaskIndex::FIRST.index()
+    } else {
+        crate::terminal::root(term).unwrap_or(0)
+    }
+}
+
+/// Starts task `slot`, just spawned, as terminal `term`'s root
+/// (`TERM_STAGE`): on that terminal, and its keyboard's owner, with no
+/// previous owner below it.
+pub(crate) fn attach_root(slot: usize, term: usize) {
+    TERMINAL_OF[slot].store(term, Ordering::Relaxed);
+    crate::terminal::set_root(term, slot);
+    INPUT_OWNERS[term].store(slot, Ordering::Relaxed);
+    crate::syscall::keyboard_owner_changed(term);
+}
+
+/// Kills every task on terminal `term` but `except`, saying so for each: a
+/// hangup (decision T3 of the terminals plan). A task running on another
+/// core is ended there, as `KILL` ends one. The task running here, which
+/// `kill_task` must not free under its own `eret` (a supervisor's restart
+/// of the opener can come in a tick that interrupted a session's task), is
+/// marked for the tick's kill instead, as a Ctrl+C marks one. The caller
+/// rebuilds the translation tables, as after any teardown.
+fn hang_up(term: usize, except: usize) {
+    for slot in FIRST_SPAWNABLE..NUM_TASKS {
+        if slot == except || terminal_of(slot) != term {
+            continue;
+        }
+        let Some(t) = live_index(slot) else {
+            continue;
+        };
+        if t == current_index() {
+            if let Some(id) = task_id_of(slot) {
+                PENDING_KILLS[term].store(id, Ordering::Relaxed);
+                crate::console::println!("Ouroboros kernel: terminal {term} hung up: task {slot} marked, the tick ends it");
+            }
+            continue;
+        }
+        match kill_task(t) {
+            Ended::Now => crate::console::println!("Ouroboros kernel: terminal {term} hung up: task {slot} killed"),
+            Ended::OnCore(core) => crate::console::println!(
+                "Ouroboros kernel: terminal {term} hung up: task {slot} killed (running on core {core}, which ends it)"
+            ),
+        }
+    }
+}
+
+/// Closes session terminal `term` (`TERM_CLOSE`, or its opener's end): every
+/// task on it but `except` killed, then its keyboard state and the
+/// terminal's own forgotten.
+pub(crate) fn close_terminal(term: usize, except: usize) {
+    PENDING_KILLS[term].store(0, Ordering::Relaxed);
+    hang_up(term, except);
+    INPUT_OWNERS[term].store(0, Ordering::Relaxed);
+    crate::syscall::keyboard_terminal_closed(term);
+    crate::terminal::close(term);
+}
+
+/// What task `i`'s end does to the terminals, from [`end_task`] after the
+/// keyboard revert: the end of a session's root hangs its terminal up (its
+/// keyboard has no fallback left), and the end of an opener closes every
+/// terminal it opened, so a restarted SSH server finds none held.
+fn terminal_task_ended(i: usize) {
+    let term = terminal_of(i);
+    if term != 0 && crate::terminal::root(term) == Some(i) {
+        crate::terminal::clear_root(term);
+        INPUT_OWNERS[term].store(0, Ordering::Relaxed);
+        hang_up(term, i);
+    }
+    let opened = crate::terminal::opened_by(i);
+    for term in 1..NUM_TERMINALS {
+        if opened & (1 << term) != 0 {
+            close_terminal(term, i);
+        }
+    }
+}
+
+/// Whether task `slot` waits where the console's boot shell takes a Ctrl+C
+/// as an interrupt of the wait (`KeyVerdict::BootInterrupt`): for a child's
+/// end, or for a message.
+pub(crate) fn in_interruptible_wait(slot: usize) -> bool {
+    matches!(
+        unsafe { *STATES[slot].get() },
+        TaskState::Blocked(WaitReason::TaskExit(_) | WaitReason::Message { .. })
+    )
 }
 
 /// `FG`'s effect: hand the keyboard to task `owner`, keeping
@@ -867,7 +965,7 @@ pub(crate) fn set_input_owner(owner: usize, foreground_command: bool) {
     if previous == owner {
         return;
     }
-    crate::syscall::keyboard_owner_changed();
+    crate::syscall::keyboard_owner_changed(term);
     // Walk down from `previous`, remembering each link. Reaching `owner`
     // makes this a pop: the links walked are the entries above it.
     let mut walked = [0usize; NUM_TASKS];
@@ -942,7 +1040,7 @@ pub(crate) fn revert_input_owner_if(dying: usize) {
     // occupant_is and falls back to task 0 like any stale entry.
     let target = live_occupant(previous).map_or(terminal_root(term), TaskIndex::index);
     INPUT_OWNERS[term].store(target, Ordering::Relaxed);
-    crate::syscall::keyboard_owner_changed();
+    crate::syscall::keyboard_owner_changed(term);
 }
 
 /// Whether any live task is blocked in [`WaitReason::TaskExit`] on slot
@@ -1011,6 +1109,11 @@ fn task_waited_on(target: usize) -> bool {
 /// servers included), and its line editor ignores the byte.
 pub(crate) fn interrupt_key_check(term: usize, byte: u8) -> KeyVerdict {
     let owner = input_owner(term);
+    // A session's keyboard with no owner of its own (no root yet, or its
+    // root ended): never judged as task 0's.
+    if term != 0 && (owner == 0 || terminal_of(owner) != term) {
+        return KeyVerdict::Byte;
+    }
     if owner == terminal_root(term) {
         return if byte == KEY_INTERRUPT || byte == KEY_QUIT { KeyVerdict::BootInterrupt } else { KeyVerdict::Byte };
     }
@@ -1060,7 +1163,7 @@ pub(crate) fn interrupt_key_check(term: usize, byte: u8) -> KeyVerdict {
     // Every change of owner trims a cut key, this one too, though the
     // interrupt's flush that follows empties the queue anyway: the trim is
     // the rule, not a side effect of the flush (fifth high review of #238).
-    crate::syscall::keyboard_owner_changed();
+    crate::syscall::keyboard_owner_changed(term);
     KeyVerdict::Consumed
 }
 
@@ -2229,6 +2332,12 @@ pub(crate) enum WaitReason {
     /// network server's TCP retransmit timeout (RTO) needs to fire when a
     /// peer goes silent and no frames arrive.
     NetInput { deadline: u64 },
+    /// `TERM_WRITE` found its terminal's output full: woken with `0`, to be
+    /// called again, once there is room.
+    TermWrite,
+    /// `PUTC` found its terminal's output full: woken once `byte` has gone
+    /// in, so the byte is never lost.
+    TermPutc { byte: u8 },
 }
 
 impl WaitReason {
@@ -2320,6 +2429,8 @@ impl WaitReason {
                     None
                 }
             }
+            WaitReason::TermWrite => crate::terminal::out_has_room(terminal_of(waiter)).then_some(0),
+            WaitReason::TermPutc { byte } => (crate::terminal::out_push(terminal_of(waiter), &[byte]) == 1).then_some(0),
         }
     }
 }
@@ -2605,6 +2716,14 @@ pub(crate) unsafe fn block_current_and_switch_to(
     let frame = unsafe { &mut *frame };
     let current = current_index();
     save_frame(current, frame);
+    // A wait a session's Ctrl+C may interrupt begins with no interrupt
+    // marked (crate::terminal's root interrupt).
+    let term = terminal_of(current.index());
+    if matches!(reason, WaitReason::TaskExit(_) | WaitReason::Message { .. })
+        && crate::terminal::root(term) == Some(current.index())
+    {
+        crate::terminal::clear_root_interrupt(term);
+    }
     unsafe { *STATES[current.index()].get() = TaskState::Blocked(reason) };
     let next = match prefer {
         Some(p) if p != current && may_run_here(p) =>
@@ -2679,6 +2798,7 @@ fn end_task(i: TaskIndex, final_state: TaskState) {
     let (base, size) = task_region(i);
     free_runtime_region(base, size);
     revert_input_owner_if(i);
+    terminal_task_ended(i);
     fail_calls_to(i);
     crate::syscall::release_staging_of(i);
     crate::fbdev::server_ended(i as u64);

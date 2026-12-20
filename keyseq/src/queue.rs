@@ -270,6 +270,13 @@ impl KeyQueue {
         self.len == 0
     }
 
+    /// How many more bytes fit. A writer that pushes no more than this loses
+    /// none for want of room: the terminals' `TERM_INPUT` (SSH step 7d),
+    /// whose caller keeps what was not taken, where a keyboard cannot.
+    pub fn room(&self) -> usize {
+        QUEUE_LEN - self.len
+    }
+
     /// The oldest byte, for a reader.
     pub fn pop(&mut self) -> Option<u8> {
         if self.len == 0 {
@@ -312,6 +319,22 @@ mod tests {
             out.push(b);
         }
         out
+    }
+
+    #[test]
+    fn room_counts_down_with_each_byte_and_back_up_with_each_pop() {
+        let mut q = KeyQueue::new(2, 50);
+        assert_eq!(q.room(), QUEUE_LEN);
+        for (n, b) in (b'a'..).take(QUEUE_LEN).enumerate() {
+            q.push(b, Source::Serial, 0);
+            assert_eq!(q.room(), QUEUE_LEN - n - 1);
+        }
+        // Full: a byte pushed past room is dropped, which is why a writer
+        // that can keep its bytes asks first.
+        q.push(b'z', Source::Serial, 0);
+        assert_eq!(q.room(), 0);
+        assert_eq!(q.pop(), Some(b'a'));
+        assert_eq!(q.room(), 1);
     }
 
     #[test]

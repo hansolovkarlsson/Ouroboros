@@ -245,8 +245,7 @@ pub(crate) fn poll_keyboard_byte(reader: usize) -> Option<u8> {
     if !keyboard_key_waiting(reader) {
         return None;
     }
-    // SAFETY: the synccell argument (one core, interrupts masked in EL1).
-    unsafe { (*KBD_QUEUE.get()).pop() }
+    queue(tasks::terminal_of(reader)).pop()
 }
 
 /// How many bytes one read may take from the devices before it answers
@@ -265,20 +264,24 @@ const READ_DROPPED_MAX: usize = keyseq::QUEUE_LEN;
 /// (test-kbd-mode's `ef` check). [`poll_keyboard_byte`] is this and a pop;
 /// `KEY_WAIT_UNTIL` (C's `poll`) is this alone.
 pub(crate) fn keyboard_key_waiting(reader: usize) -> bool {
-    if reader != tasks::input_owner(tasks::terminal_of(reader)) || tasks::kill_pending_for(reader) {
+    let term = tasks::terminal_of(reader);
+    if reader != tasks::input_owner(term) || tasks::kill_pending_for(reader) {
         return false;
     }
+    if term != 0 {
+        // A session's keys were judged as TERM_INPUT took them; there is
+        // no device to read.
+        return !queue(term).is_empty();
+    }
     for _ in 0..READ_DROPPED_MAX {
-        // SAFETY: the synccell argument (one core, interrupts masked in EL1).
-        if !unsafe { (*KBD_QUEUE.get()).is_empty() } {
+        if !queue(0).is_empty() {
             return true;
         }
         if take_one(false) != Took::Byte {
             return false;
         }
     }
-    // SAFETY: as in poll_keyboard_byte.
-    !unsafe { (*KBD_QUEUE.get()).is_empty() }
+    !queue(0).is_empty()
 }
 
 /// `KEY_WAIT_UNTIL`'s answer for `task` with deadline `until_us`, the same at
@@ -305,9 +308,8 @@ pub(crate) fn key_wait_answer(task: usize, until_us: u64) -> Option<u64> {
 fn keyboard_device_byte() -> Option<(u8, keyseq::Source)> {
     // SAFETY: as in poll_keyboard_byte.
     let now = crate::exceptions::ticks();
-    let usb_first = unsafe { (*KBD_QUEUE.get()).inside_usb_key(now) };
-    // SAFETY: as above.
-    let serial_only = unsafe { (*KBD_QUEUE.get()).inside_serial_key(now) };
+    let usb_first = queue(0).inside_usb_key(now);
+    let serial_only = queue(0).inside_serial_key(now);
     if serial_only {
         // A serial key still arriving (a host terminal's burst): its rest
         // comes from the serial line, and a USB byte read now would land
@@ -362,19 +364,16 @@ fn take_one(boot_waits: bool) -> Took {
     match tasks::interrupt_key_check(0, byte) {
         tasks::KeyVerdict::Byte => {}
         tasks::KeyVerdict::Consumed => {
-            // SAFETY: as in poll_keyboard_byte.
-            unsafe { (*KBD_QUEUE.get()).flush(Some(byte)) };
+            queue(0).flush(Some(byte));
             return Took::Interrupted;
         }
         tasks::KeyVerdict::BootInterrupt if boot_waits => {
-            // SAFETY: as in poll_keyboard_byte.
-            unsafe { (*KBD_QUEUE.get()).flush(Some(byte)) };
+            queue(0).flush(Some(byte));
             return Took::BootInterrupt;
         }
         tasks::KeyVerdict::BootInterrupt => {}
     }
-    // SAFETY: as in poll_keyboard_byte.
-    unsafe { (*KBD_QUEUE.get()).push(byte, from, crate::exceptions::ticks()) };
+    queue(0).push(byte, from, crate::exceptions::ticks());
     Took::Byte
 }
 
@@ -390,7 +389,10 @@ fn take_one(boot_waits: bool) -> Took {
 /// shell's interrupt ([`Took::BootInterrupt`]), and stops there, so the keys
 /// typed after it stay on the devices.
 pub(crate) fn read_keyboard_ahead(reader: usize) -> bool {
-    if reader != tasks::input_owner(tasks::terminal_of(reader)) || tasks::kill_pending_for(reader) {
+    let term = tasks::terminal_of(reader);
+    if term != 0 || reader != tasks::input_owner(term) || tasks::kill_pending_for(reader) {
+        // A session's keys are judged as TERM_INPUT takes them: nothing to
+        // read ahead.
         return false;
     }
     for _ in 0..READ_AHEAD_MAX {
@@ -413,9 +415,56 @@ const FLUSH_EMPTY_MAX: usize = 8;
 /// For a task blocked waiting on a child's exit or on a message: whether a
 /// key typed now interrupts that wait. It reads ahead for the waiter, so
 /// the wait throws no typed byte away; only the boot shell's Ctrl+C or
-/// Ctrl+\ interrupts, decided as it is read ([`take_one`]).
+/// Ctrl+\ interrupts, decided as it is read ([`take_one`]). On a session's
+/// terminal the same key was decided as `TERM_INPUT` took it, while its root
+/// was in such a wait ([`term_input`]), and marked for the wait to take.
 pub(crate) fn keyboard_interrupts_wait(waiter: usize) -> bool {
-    read_keyboard_ahead(waiter)
+    let term = tasks::terminal_of(waiter);
+    if term == 0 {
+        return read_keyboard_ahead(waiter);
+    }
+    waiter == tasks::input_owner(term) && !tasks::kill_pending_for(waiter) && crate::terminal::take_root_interrupt(term)
+}
+
+/// `TERM_INPUT`'s work: offers `bytes`, typed on session terminal `term`,
+/// to its key queue, each judged as the console's [`take_one`] judges a
+/// device's byte, and answers how many it took. It stops at the first byte
+/// the queue has no room for, which the caller keeps. A Ctrl+C or Ctrl+\
+/// the kernel acts on flushes the queue, as on the console; one for the
+/// terminal's root while it waits where the boot shell's would interrupt
+/// the wait ([`tasks::in_interruptible_wait`]) flushes it and marks the
+/// interrupt for that wait, and otherwise is a byte for the root's line
+/// editor, as the boot shell's is. With no root (none spawned yet, or it
+/// ended) nothing reads the queue, so the bytes are taken and dropped.
+fn term_input(term: usize, bytes: &[u8]) -> usize {
+    let Some(root) = crate::terminal::root(term) else {
+        return bytes.len();
+    };
+    let q = queue(term);
+    let now = crate::exceptions::ticks();
+    let mut taken = 0;
+    for &byte in bytes {
+        match tasks::interrupt_key_check(term, byte) {
+            tasks::KeyVerdict::Consumed => q.flush(Some(byte)),
+            tasks::KeyVerdict::BootInterrupt if tasks::in_interruptible_wait(root) => {
+                q.flush(Some(byte));
+                crate::terminal::set_root_interrupt(term);
+            }
+            tasks::KeyVerdict::Byte | tasks::KeyVerdict::BootInterrupt => {
+                if q.room() == 0 {
+                    break;
+                }
+                q.push(byte, keyseq::Source::Serial, now);
+            }
+        }
+        taken += 1;
+    }
+    taken
+}
+
+/// A session terminal closed: its queue emptied, for the next to open it.
+pub(crate) fn keyboard_terminal_closed(term: usize) {
+    queue(term).flush(None);
 }
 
 /// The keyboard passed to another task (a death, or `fg`): if the task that
@@ -423,9 +472,8 @@ pub(crate) fn keyboard_interrupts_wait(waiter: usize) -> bool {
 /// owner never reads `[A` as text (decision E3 of the Ctrl-C plan: complete
 /// keys typed ahead stay). A detach needs no call: it is an interrupt, and
 /// its flush already emptied the queue.
-pub(crate) fn keyboard_owner_changed() {
-    // SAFETY: as in poll_keyboard_byte.
-    unsafe { (*KBD_QUEUE.get()).trim_cut_key(crate::exceptions::ticks()) };
+pub(crate) fn keyboard_owner_changed(term: usize) {
+    queue(term).trim_cut_key(crate::exceptions::ticks());
 }
 
 /// `KBD_MODE`'s flush (`KBD_FLUSH`, what `tcsetattr`'s `TCSAFLUSH` asks
@@ -440,7 +488,12 @@ pub(crate) fn keyboard_owner_changed() {
 /// interrupt gets: a Ctrl+\ typed before the flush is not lost with the
 /// type-ahead.
 pub(crate) fn keyboard_flush_input(reader: usize) {
-    if reader != tasks::input_owner(tasks::terminal_of(reader)) || tasks::kill_pending_for(reader) {
+    let term = tasks::terminal_of(reader);
+    if reader != tasks::input_owner(term) || tasks::kill_pending_for(reader) {
+        return;
+    }
+    if term != 0 {
+        queue(term).flush(None);
         return;
     }
     // Stops after FLUSH_EMPTY_MAX reads in a row that found nothing: enough
@@ -459,8 +512,7 @@ pub(crate) fn keyboard_flush_input(reader: usize) {
             Took::Interrupted | Took::BootInterrupt => return,
         }
     }
-    // SAFETY: as in poll_keyboard_byte.
-    unsafe { (*KBD_QUEUE.get()).flush(None) };
+    queue(0).flush(None);
 }
 
 /// How long a USB key whose rest has not come is held open before the queue
@@ -483,8 +535,19 @@ const ESC_ALONE_TICKS: u64 = 2;
 /// itself is `keyseq::KeyQueue`, host-tested there: one parser that knows
 /// where each key starts, whole keys kept, a cut key trimmed on a change of
 /// owner, one flush, and a bare `ESC` complete after [`ESC_ALONE_TICKS`].
-static KBD_QUEUE: crate::synccell::SyncCell<keyseq::KeyQueue> =
-    crate::synccell::SyncCell::new(keyseq::KeyQueue::new(ESC_ALONE_TICKS, USB_ALONE_TICKS));
+/// One a terminal since SSH step 7d: the console's, fed from the devices by
+/// [`take_one`], and each session's, fed by `TERM_INPUT` ([`term_input`]),
+/// so one session's half key never sits in front of another's.
+static KBD_QUEUES: crate::synccell::SyncCell<[keyseq::KeyQueue; tasks::NUM_TERMINALS]> = crate::synccell::SyncCell::new(
+    [const { keyseq::KeyQueue::new(ESC_ALONE_TICKS, USB_ALONE_TICKS) }; tasks::NUM_TERMINALS],
+);
+
+/// Terminal `term`'s key queue.
+fn queue(term: usize) -> &'static mut keyseq::KeyQueue {
+    // SAFETY: the synccell argument, under the kernel lock; each caller
+    // uses the reference within one syscall or tick, and none holds two.
+    unsafe { &mut (*KBD_QUEUES.get())[term] }
+}
 
 
 /// Size cap for a userland `(pointer, length)` argument pair.
@@ -634,6 +697,10 @@ static PENDING_ENV_LEN: core::sync::atomic::AtomicUsize =
 static STAGED_IMAGE_END: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static STAGED_ARGV_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static STAGED_CWD_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// The terminal `TERM_STAGE` named for the next `SPAWN` (`0` = none: the
+/// child takes its spawner's). Part of the staging, cleared with every
+/// release like the latches above.
+static STAGED_TERM: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// The owner of the spawn staging ([`SPAWN_STAGING`], [`ARGS_STAGING`],
 /// [`CWD_STAGING`], [`ENV_STAGING`] and [`PENDING_ENV_LEN`]): the packed
@@ -730,6 +797,7 @@ fn release_staging() {
     STAGED_IMAGE_END.store(0, Ordering::Relaxed);
     STAGED_ARGV_LEN.store(0, Ordering::Relaxed);
     STAGED_CWD_LEN.store(0, Ordering::Relaxed);
+    STAGED_TERM.store(0, Ordering::Relaxed);
 }
 
 /// Release the staging if task `slot` holds it: the owner's end, called by
@@ -815,6 +883,7 @@ fn spawn_staged(total_len: u64, stdout_target: u64, argv_len: u64, cwd_len: u64)
     let staged_image_end = STAGED_IMAGE_END.load(Ordering::Relaxed);
     let staged_argv_len = STAGED_ARGV_LEN.load(Ordering::Relaxed);
     let staged_cwd_len = STAGED_CWD_LEN.load(Ordering::Relaxed);
+    let staged_term = STAGED_TERM.load(Ordering::Relaxed);
     let staging = unsafe { &mut *SPAWN_STAGING.get() };
     let size = total_len as usize;
     // A program bigger than the staging buffer can't have been staged
@@ -937,6 +1006,17 @@ fn spawn_staged(total_len: u64, stdout_target: u64, argv_len: u64, cwd_len: u64)
             tasks::inherit_id(slot, tasks::current_task());
             // Its identity, for SPAWNED_ID, before it can run and end.
             tasks::record_spawned(tasks::current_task(), slot);
+            // A terminal TERM_STAGE named: the child starts there as its
+            // root, owning its keyboard (tasks::attach_root), before it can
+            // run. The stager is checked again, since a terminal can close
+            // between the TERM_STAGE and the SPAWN; a closed one leaves the
+            // child on its spawner's, as with no TERM_STAGE.
+            if staged_term != 0
+                && crate::terminal::is_opener(staged_term, tasks::current_task())
+                && crate::terminal::root(staged_term).is_none()
+            {
+                tasks::attach_root(slot, staged_term);
+            }
             // SAFETY: called from an SVC handler with interrupts masked
             // throughout - single-core, so nothing else can observe the
             // table set mid-rebuild.
@@ -1091,7 +1171,107 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             None => unsafe { tasks::block_current_and_switch(frame, tasks::WaitReason::KeyWait { until_us: arg0 }) },
         },
         syscall_abi::PUTC => {
-            console::putc(arg0 as u8);
+            // On a session's terminal, into its output with TERM_WRITE's
+            // bytes, in one order (decision T1); waiting for room keeps
+            // the byte.
+            let term = tasks::terminal_of(tasks::current_task());
+            if term == 0 {
+                console::putc(arg0 as u8);
+                0
+            } else if crate::terminal::out_push(term, &[arg0 as u8]) == 1 {
+                0
+            } else {
+                unsafe { tasks::block_current_and_switch(frame, tasks::WaitReason::TermPutc { byte: arg0 as u8 }) }
+            }
+        }
+        syscall_abi::TERMINAL => tasks::terminal_of(tasks::current_task()) as u64,
+        syscall_abi::TERM_WRITE => {
+            let term = tasks::terminal_of(tasks::current_task());
+            if term == 0 {
+                return syscall_abi::TERM_ERR_CONSOLE;
+            }
+            if arg1 == 0 {
+                return 0;
+            }
+            let len = arg1.min(MAX_USER_LEN);
+            if !valid_user_range(arg0, len) {
+                return syscall_abi::TERM_ERR;
+            }
+            // SAFETY: range checked in the caller's own region just above.
+            let bytes = unsafe { core::slice::from_raw_parts(arg0 as *const u8, len as usize) };
+            match crate::terminal::out_push(term, bytes) {
+                0 => unsafe { tasks::block_current_and_switch(frame, tasks::WaitReason::TermWrite) },
+                n => n as u64,
+            }
+        }
+        syscall_abi::TERM_OPEN => {
+            if !tasks::cap_has(tasks::current_task(), tasks::CAP_TERM) {
+                return syscall_abi::TERM_ERR;
+            }
+            match crate::terminal::open(tasks::current_task(), arg0 as u32, arg1 as u32) {
+                Some(term) => term as u64,
+                None => syscall_abi::TERM_ERR_NONE_FREE,
+            }
+        }
+        syscall_abi::TERM_INPUT => {
+            let term = arg0 as usize;
+            if !crate::terminal::is_opener(term, tasks::current_task()) {
+                return syscall_abi::TERM_ERR;
+            }
+            if arg2 == 0 {
+                return 0;
+            }
+            let len = arg2.min(MAX_USER_LEN);
+            if !valid_user_range(arg1, len) {
+                return syscall_abi::TERM_ERR;
+            }
+            // SAFETY: as in TERM_WRITE.
+            let bytes = unsafe { core::slice::from_raw_parts(arg1 as *const u8, len as usize) };
+            term_input(term, bytes) as u64
+        }
+        syscall_abi::TERM_READ => {
+            let term = arg0 as usize;
+            if !crate::terminal::is_opener(term, tasks::current_task()) {
+                return syscall_abi::TERM_ERR;
+            }
+            if arg2 == 0 {
+                return 0;
+            }
+            let len = arg2.min(MAX_USER_LEN);
+            if !valid_user_range(arg1, len) {
+                return syscall_abi::TERM_ERR;
+            }
+            // SAFETY: as in TERM_WRITE; the caller's own memory, written.
+            let dst = unsafe { core::slice::from_raw_parts_mut(arg1 as *mut u8, len as usize) };
+            crate::terminal::out_take(term, dst) as u64
+        }
+        syscall_abi::TERM_RESIZE => {
+            let term = arg0 as usize;
+            if !crate::terminal::is_opener(term, tasks::current_task()) {
+                return syscall_abi::TERM_ERR;
+            }
+            crate::terminal::resize(term, arg1 as u32, arg2 as u32);
+            0
+        }
+        syscall_abi::TERM_CLOSE => {
+            let term = arg0 as usize;
+            if !crate::terminal::is_opener(term, tasks::current_task()) {
+                return syscall_abi::TERM_ERR;
+            }
+            tasks::close_terminal(term, tasks::current_task());
+            // SAFETY: as after every teardown, under the kernel lock.
+            unsafe { mmu::rebuild_with_el0_regions(tasks::el0_regions()) };
+            0
+        }
+        syscall_abi::TERM_STAGE => {
+            let term = arg0 as usize;
+            if !crate::terminal::is_opener(term, tasks::current_task()) || crate::terminal::root(term).is_some() {
+                return syscall_abi::TERM_ERR;
+            }
+            if let Err(code) = claim_staging() {
+                return code;
+            }
+            STAGED_TERM.store(term, Ordering::Relaxed);
             0
         }
         syscall_abi::CON_WRITE => {
@@ -1116,6 +1296,18 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             // item 3). Open to every task since 2026-10-07: it reads three
             // numbers fixed at boot and grants nothing; drawing (FB_*) and
             // CON_WRITE stay gated to the console server.
+            // A session's terminal answers its own: a byte stream, the
+            // size its client gave (TERM_OPEN, TERM_RESIZE).
+            let term = tasks::terminal_of(tasks::current_task());
+            if term != 0 {
+                let (rows, cols) = crate::terminal::size(term);
+                return match arg0 {
+                    syscall_abi::CON_INFO_KIND => syscall_abi::CON_KIND_BYTESTREAM,
+                    syscall_abi::CON_INFO_COLS => cols,
+                    syscall_abi::CON_INFO_ROWS => rows,
+                    _ => 0,
+                };
+            }
             match arg0 {
                 syscall_abi::CON_INFO_KIND => {
                     if crate::fbdev::is_present() {
@@ -2273,6 +2465,12 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             // a cross-node change out of proportion to a value no legitimate
             // caller ever sees).
             if tasks::current_task() != tasks::input_owner(tasks::terminal_of(tasks::current_task())) {
+                return syscall_abi::TASK_ERR_PROTECTED;
+            }
+            // And only to a task on the caller's own terminal (decision T7
+            // of the terminals plan): a session must not take the console's
+            // keyboard, nor hand its own to a task on another terminal.
+            if tasks::terminal_of(target.index()) != tasks::terminal_of(tasks::current_task()) {
                 return syscall_abi::TASK_ERR_PROTECTED;
             }
             tasks::set_input_owner(target.index(), arg1 != 0);

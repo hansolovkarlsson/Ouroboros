@@ -62,10 +62,31 @@ fn print(s: &str) {
     con_write(s.as_bytes());
 }
 
+/// Writes `bytes` into this task's session terminal (SSH step 7d,
+/// docs/roadmap/roadmap-terminals.md, decision T1): `TERM_WRITE` takes what
+/// fits, and waits for room, answering 0, when nothing does. A refusal
+/// ends the write, as there is nowhere else to put it.
+fn term_write(bytes: &[u8]) {
+    let mut off = 0;
+    while off < bytes.len() {
+        let r = syscall4(syscall_abi::TERM_WRITE, bytes[off..].as_ptr() as u64, (bytes.len() - off) as u64, 0, 0);
+        if r >= syscall_abi::FS_ERR_MIN {
+            return;
+        }
+        off += r as usize;
+    }
+}
+
 /// Route output through the console server (task `CON_TASK`) as a batched
 /// `DSPOP_WRITE` message, falling back to the kernel console (`PUTC`) if
 /// there's no server this boot - same shape as the shell's `con_write`.
 fn con_write(bytes: &[u8]) {
+    // A task on a session's terminal writes there; the console server is
+    // the console's alone (terminal 0).
+    if syscall4(syscall_abi::TERMINAL, 0, 0, 0, 0) != 0 {
+        term_write(bytes);
+        return;
+    }
     let payload_off = ninep_abi::NP_REQ_PAYLOAD as usize;
     let mut off = 0;
     while off < bytes.len() {
