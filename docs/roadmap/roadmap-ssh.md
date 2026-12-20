@@ -14,8 +14,10 @@ the same day (#535), and step 2, the kernel's generator, after it. Step 3,
 the protocol engine, was built on 2026-12-17, and step 4, `sshd` on QEMU,
 the same day. Step 5, `sshd` supervised, was built on 2026-12-18. Step 6,
 capacity and keepalive, was built on 2026-12-19 after the mailbox plan
-([`roadmap-mailbox.md`](roadmap-mailbox.md)) that Hans put first; its
-step 6b, the slow call (S4), is next.**
+([`roadmap-mailbox.md`](roadmap-mailbox.md)) that Hans put first (#543).
+Its step 6b, the slow call (S4), was deferred on 2026-12-20, its case not
+reachable on the tree. Step 7, terminals in the kernel, is next, its
+sub-plan first.**
 
 ## Decisions for Hans
 
@@ -866,14 +868,34 @@ six of its eleven checks failing on the `sshd` before it):
 - `make test-ssh`, `test-sshd-restart` and `test-net-dial` pass.
 - **Not yet done:** Parallels has no networking, so step 6 is not
   booted there; the board is step 8.
-- **Found by the review of #543, not fixed here:** `sshd` (and `netd`'s
-  `cpu`) `DELEGATE`s netd's capability to the new command by slot, right
-  after the `SPAWN`: the race `SPAWNED_ID` closed for the identity read.
-  A command that ends at once, on another core, can have its slot taken
-  by another task's spawn first, and that task is given the grant meant
-  for the command. A kernel change: a `DELEGATE` that names the identity
-  and is refused for any other task, or the grant made by the `SPAWN`
-  itself. Wanted before the board (step 8), beside step 6b.
+- **Raised by the review of #543, and found not to hold (2026-12-20):**
+  that `sshd` (and `netd`'s `cpu`), granting netd's capability by slot
+  right after the `SPAWN`, could give it to a task that took the slot of
+  a command that ended at once. `DELEGATE` grants only to the caller's own
+  child (`tasks::may_delegate`), and `is_child_of` compares the identity
+  the kernel recorded for the grantee's spawner (`PARENTS`) with the
+  caller's current occupant: a task in a refilled slot was spawned by
+  another task, so the grant is refused. `sshd` makes no other spawn
+  between its `SPAWN` and its `DELEGATE`, so it cannot be the refill's
+  spawner. Written here on the 19th as a defect without that reading.
+
+**6b. The slow call (S4): deferred, by Hans's choice of 2026-12-20.** Read
+before its rig, the case it was settled on is not one the tree can make:
+- `netd` parks a remote mount's request (the async arc, `make
+  test-async-rmount`), so it stays live while a 9P peer is slow, and
+  `sshd`'s namespace binds only `/net`, so it cannot stage a command
+  from a remote mount at all.
+- `netd`'s `/net/tcp` operations never block (`net_op` only moves bytes).
+- What is reachable is narrow: a supervised server calling `fsd` while
+  `fsd` serves one request of between 1.4 s (the caller's ping) and
+  2.5 s (past that `fsd` is restarted itself, by the runnable heartbeat),
+  as `sshd` reading `authorized_keys` at a login, or `netd`'s export.
+
+So the bounded pause waits for a server that can make a long call to a
+live one; `ROADMAP.md`'s question of 2026-09-27 ("Should the kernel, not
+each server, know a waiting server is alive?") stays open with this
+reading beside it. The rig it would need is a slow live callee and a real
+deadlock still caught.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's
