@@ -329,7 +329,7 @@ def run(rig):
                out=b"keepalive answered\n", hlog=[r"keepalive sent: true", r"keepalive answered"])
     rig.expect("a refused connection: OpenSSH reports too many connections",
                rig.ssh("echo no", port=rig.refuse_port), 255, out=b"",
-               slog=[r"Received disconnect from 127\.0\.0\.1 port \d+:4: too many connections"])
+               slog=[r"Received disconnect from 127\.0\.0\.1 port \d+:12: too many connections"])
     rl = rig.relay("none")
     rig.expect("echo through the relay", rig.ssh("echo relayed", port=rl.port), 0, out=b"relayed\n")
 

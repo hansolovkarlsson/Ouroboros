@@ -813,7 +813,10 @@ four questions for Hans (S1 to S4 below):
   output ring of 480 KiB a session.
 - **S2:** a third connection is taken and answered with `sshd`'s
   identification line and an unencrypted `SSH_MSG_DISCONNECT`, reason 4,
-  "too many connections", then closed.
+  "too many connections", then closed. *Corrected by the review of #543:
+  RFC 4253's `SSH_DISCONNECT_TOO_MANY_CONNECTIONS` is 12, and 4 is
+  `RESERVED`; the recommendation had the number wrong, and the code sends
+  12.*
 - **S3:** the spawn race is fixed in this step: a spawn that answers the
   new task's identity, slot and generation together, used by `sshd` and
   `netd`'s `cpu`, with a rig.
@@ -844,10 +847,18 @@ six of its eleven checks failing on the `sshd` before it):
   stops reading holds up the other's output for at most `STALL_TICKS`,
   since the mailbox is one FIFO. A third connection is refused, and
   lingers for at most 5 s, in one of two places for it. While root's
-  `SSHOP_HOSTKEY` waits for the sessions to end, no connection is taken.
+  `SSHOP_HOSTKEY` waits for the sessions to end, a connection is turned
+  away with reason 7, "reading its host key again" (the review of #543:
+  left unread, netd reset each after 12 s).
   Keepalive counts intervals with nothing heard from the client, any
   byte counting as an answer; the silent client of the rig was given up
-  on 240 s after it froze.
+  on 240 s after it froze. The line that closes it says how many
+  keepalives were really sent, since the engine sends none during a key
+  exchange or with its buffer full.
+- **The review of #543** also found that `SPAWNED_ID` kept the last child
+  after a `SPAWN` the owner check refused (the record was cleared past
+  that check), now cleared first, with a refused case in `stageprobe
+  identity`.
 - **`MAX_DIAL` 8.** `make test-net-dial` reads it off the source. Its
   check 5 needed more refusals than `MAX_DIAL` inside 11 s, which nine
   typed refusals do not make, and had not been able to fail since
@@ -855,6 +866,14 @@ six of its eleven checks failing on the `sshd` before it):
 - `make test-ssh`, `test-sshd-restart` and `test-net-dial` pass.
 - **Not yet done:** Parallels has no networking, so step 6 is not
   booted there; the board is step 8.
+- **Found by the review of #543, not fixed here:** `sshd` (and `netd`'s
+  `cpu`) `DELEGATE`s netd's capability to the new command by slot, right
+  after the `SPAWN`: the race `SPAWNED_ID` closed for the identity read.
+  A command that ends at once, on another core, can have its slot taken
+  by another task's spawn first, and that task is given the grant meant
+  for the command. A kernel change: a `DELEGATE` that names the identity
+  and is refused for any other task, or the grant made by the `SPAWN`
+  itself. Wanted before the board (step 8), beside step 6b.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's

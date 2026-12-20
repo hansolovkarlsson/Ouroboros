@@ -700,6 +700,10 @@ struct Session<'a> {
     /// did (D8).
     next_probe: u64,
     probes: u32,
+    /// Of those intervals, how many had a keepalive actually sent: the
+    /// engine sends none before login, during a key exchange or with its
+    /// buffer full, and the line that closes the session says which.
+    asked: u32,
     /// The command, while it runs.
     child: Option<Child>,
     /// Its identity, kept after it ends: its last messages may still be
@@ -756,6 +760,7 @@ impl<'a> Session<'a> {
             started: 0,
             next_probe: 0,
             probes: 0,
+            asked: 0,
             child: None,
             child_id: 0,
             exit: None,
@@ -792,6 +797,7 @@ impl<'a> Session<'a> {
         self.started = now;
         self.next_probe = now + KEEPALIVE_US;
         self.probes = 0;
+        self.asked = 0;
         self.child = None;
         self.child_id = 0;
         self.exit = None;
@@ -857,6 +863,7 @@ impl<'a> Session<'a> {
             // keepalive is one.
             self.next_probe = now_us() + KEEPALIVE_US;
             self.probes = 0;
+            self.asked = 0;
         }
         let mut cmd = [0u8; CMD_MAX];
         let mut off = 0;
@@ -919,13 +926,22 @@ impl<'a> Session<'a> {
                 // A client gone without a FIN or a RST: netd's segments are
                 // ACKed by whatever holds its end (QEMU's user networking
                 // does), so nothing else would notice (D8).
-                con_write(b"sshd: the client answered none of three keepalives, 60 s apart, so the connection is closed\r\n");
+                if self.asked == KEEPALIVES {
+                    con_write(b"sshd: the client answered none of three keepalives, 60 s apart, so the connection is closed\r\n");
+                } else {
+                    let mut d = [0u8; 20];
+                    con_write(b"sshd: nothing from the client in three minutes, and ");
+                    con_write(decimal(self.asked as u64, &mut d));
+                    con_write(b" of three keepalives could be sent to it, so the connection is closed\r\n");
+                }
                 return (busy, true);
             }
-            // Asked whether it can be sent or not (before login, during a
-            // key exchange, with the engine's buffer full): the client
-            // gets three intervals either way.
-            busy |= self.server.keepalive();
+            // The interval counts whether one can be sent or not (before
+            // login, during a key exchange, with the engine's buffer full):
+            // the client gets three intervals either way.
+            let sent = self.server.keepalive();
+            busy |= sent;
+            self.asked += sent as u32;
             self.probes += 1;
             self.next_probe = now + KEEPALIVE_US;
         }
@@ -1163,8 +1179,8 @@ fn mail_pass(sessions: &mut [Session; SESSIONS]) -> Pass {
     pass
 }
 
-/// A connection turned away while both places are taken (S2): sent
-/// `sshproto::refusal`, then read and dropped until the client closes, for
+/// A connection turned away (S2), while both places are taken or while a
+/// reload waits for the sessions to end: sent `sshproto::refusal`, then read and dropped until the client closes, for
 /// at most [`REFUSE_LINGER_US`], and closed. Closed with the client's bytes
 /// unread, a connection can be reset, and a reset can overtake the
 /// DISCONNECT (seen in `sshproto`'s harness, one run in three).
@@ -1175,10 +1191,11 @@ struct Refusal {
 }
 
 impl Refusal {
-    /// Turns `conn` away, lingering in this place if it is free.
-    fn begin(&mut self, conn: u64) {
+    /// Turns `conn` away with `reason` and `why`, lingering in this place
+    /// if it is free.
+    fn begin(&mut self, conn: u64, reason: u32, why: &[u8]) {
         let mut out = [0u8; 128];
-        if let Some(n) = sshproto::refusal(&mut out, sshproto::DISCONNECT_TOO_MANY_CONNECTIONS, b"too many connections") {
+        if let Some(n) = sshproto::refusal(&mut out, reason, why) {
             let _ = ulib::fs_write_inline(Path::conn(conn, b"data").str(), &out[..n]);
         }
         if self.conn == NONE {
@@ -1359,9 +1376,9 @@ enum Stop {
 
 /// Connections on `listener`, up to [`SESSIONS`] at once and the next
 /// turned away, until the listener goes or root asks for the host key
-/// again. Either waits for the open sessions to end, and no connection is
-/// taken meanwhile: they are left to netd, which drops one not taken
-/// within 12 s.
+/// again. A reload waits for the open sessions to end, which keepalive may
+/// make a long time, and a connection meanwhile is turned away saying so
+/// (the review of #543: left unread, each was reset by netd after 12 s).
 fn serve(listener: u64, sessions: &mut [Session; SESSIONS], refusals: &mut [Refusal; REFUSING], host: &mut SshHost, secret: &[u8; 32], read: &mut [u8]) -> Stop {
     let listen = Path::conn(listener, b"listen");
     let mut gone = false;
@@ -1369,19 +1386,24 @@ fn serve(listener: u64, sessions: &mut [Session; SESSIONS], refusals: &mut [Refu
     loop {
         beat();
         let mut busy = false;
-        if !gone && !reload {
+        if !gone {
             let mut lbuf = [0u8; 16];
             let r = ulib::fs_read_file(listen.str(), &mut lbuf);
             if ulib::is_fs_error(r) {
                 gone = true;
             } else if let Some(conn) = parse_decimal(&lbuf[..(r as usize).min(lbuf.len())]) {
                 busy = true;
-                if let Some(s) = sessions.iter_mut().find(|s| !s.live()) {
+                let (reason, why): (u32, &[u8]) = if reload {
+                    (sshproto::DISCONNECT_SERVICE_NOT_AVAILABLE, b"reading its host key again; try again shortly")
+                } else {
+                    (sshproto::DISCONNECT_TOO_MANY_CONNECTIONS, b"too many connections")
+                };
+                if let Some(s) = sessions.iter_mut().find(|s| !reload && !s.live()) {
                     s.begin(conn, secret, host);
                 } else if let Some(f) = refusals.iter_mut().find(|f| f.conn == NONE) {
-                    f.begin(conn);
+                    f.begin(conn, reason, why);
                 } else {
-                    refusals[0].begin(conn); // sent the refusal and closed at once
+                    refusals[0].begin(conn, reason, why); // sent and closed at once
                 }
             }
         }

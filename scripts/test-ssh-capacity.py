@@ -11,19 +11,25 @@ as a session not yet logged in (60 s of grace). Checks:
    sessions at once (D7). Before step 6 sshd served one connection at a
    time, and netd dropped one it had not taken after 12 s.
 2. With two holders, a third connection, `ssh id`, is turned away at once
-   with `Received disconnect ...:4: too many connections` (S2).
+   with `Received disconnect ...:12: too many connections` (S2; RFC
+   4253's reason 12, which was 4 until the review of #543).
 3. With the holders closed, `ssh id` is served again: their slots came
    back.
 4. Two clients run `recv`, which waits quietly for ever: one direct, and
    one through a relay that, once both commands run, stops passing bytes
    either way and keeps both sockets open, a client that is gone without
    a FIN. sshd must end the silent one after three unanswered keepalives,
-   60 s apart (D8), saying so on the console, not before 120 s and not
-   after 270 s from the freeze; its command must be killed; and the
+   60 s apart (D8), saying so on the console, not before 195 s (two
+   would close it at 180 s) and not after 270 s from the freeze; its command must be killed; and the
    direct client, idle as long but answering, must still be connected.
 5. With the direct client still connected, `ssh id` is served: the silent
    session's place came back.
-6. No fault lines in QEMU's trace.
+6. Root's `sshkeygen reload` with that session open is told sshd waits
+   for the sessions; an `ssh id` meanwhile is turned away within 10 s
+   with `...:7: reading its host key again`; once the direct client is
+   killed sshd listens again and `ssh id` is served (the review of #543:
+   during a reload sshd read no connection, and netd reset each at 12 s).
+7. No fault lines in QEMU's trace.
 
 The transcript is build/test-ssh-capacity.txt. About six minutes. Run it
 whenever sshd's sessions, its keepalive, sshproto's keepalive or refusal,
@@ -175,7 +181,7 @@ def main() -> int:
         h2 = holder(port)
         time.sleep(2)
         rc, out, slog, took = timed_ssh(client, "id")
-        refused = re.search(r"Received disconnect from 127\.0\.0\.1 port \d+:4: too many connections", slog)
+        refused = re.search(r"Received disconnect from 127\.0\.0\.1 port \d+:12: too many connections", slog)
         check(rc == 255 and refused and took < 10,
               f"with two sessions, a third is turned away: too many connections: exit {rc}, {took:.1f} s, "
               f"{'the line' if refused else 'no line'}")
@@ -202,7 +208,10 @@ def main() -> int:
         gone = guest.wait_for(GONE_LINE, timeout=KEEPALIVE_S * 4 + 30)
         after = time.time() - frozen_at
         line = re.findall(GONE_LINE, guest.transcript()[mark:])
-        check(gone and line and 2 * KEEPALIVE_S <= after <= 4 * KEEPALIVE_S + 30,
+        # Three keepalives close it near 240 s; two would at 180 s, so the
+        # floor is past that with room for the loop's polling (the review
+        # of #543: a floor of 120 s passed with one or two).
+        check(gone and line and 3 * KEEPALIVE_S + 15 <= after <= 4 * KEEPALIVE_S + 30,
               f"the silent client is given up on after three keepalives: {after:.0f} s after the freeze, "
               f"{line[-1:] or 'no line'}")
         killed = re.search(r"task \d+ killed", guest.transcript()[mark:])
@@ -213,6 +222,26 @@ def main() -> int:
         rc, out, slog, took = timed_ssh(client, "id")
         check(rc == 0 and b"uid=1000" in out,
               f"with the answering client still connected, `ssh id` is served: exit {rc}, {took:.1f} s")
+
+        # 6: a reload while that session is open waits for it to end, and
+        # a connection meanwhile is turned away saying why, not left to
+        # netd's 12 s reset (the review of #543).
+        mark = len(guest.transcript())
+        guest.type_line("sshkeygen reload")
+        answered = guest.wait_for(r"sshkeygen: sshd: serving connections", timeout=30)
+        check(answered, "`sshkeygen reload` with a session open is told it waits for the sessions")
+        rc, out, slog, took = timed_ssh(client, "id")
+        why = re.search(r"Received disconnect from 127\.0\.0\.1 port \d+:7: reading its host key again", slog)
+        check(rc == 255 and why and took < 10,
+              f"meanwhile a connection is turned away: reading its host key again: exit {rc}, {took:.1f} s, "
+              f"{'the line' if why else 'no line'}")
+        live.kill()
+        live.wait()
+        mark = len(guest.transcript())
+        relisten = guest.wait_for(r"sshd: listening on 22", timeout=30)
+        rc, out, slog, took = timed_ssh(client, "id")
+        check(relisten and rc == 0 and b"uid=1000" in out,
+              f"once that session ends, sshd listens again and `ssh id` is served: exit {rc}")
         faults = guest.aborts()
         check(faults == 0, f"no fault lines ({faults})")
     finally:

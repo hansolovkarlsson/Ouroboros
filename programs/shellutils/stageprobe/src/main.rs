@@ -321,8 +321,21 @@ fn identity(target: u64, me: u64) -> ! {
         ulib::exit(6);
     }
     let refilled = ulib::syscall(syscall_abi::SPAWNED_ID, 0);
+    // A SPAWN the owner check refuses, nothing staged, after that success:
+    // it must not leave the record naming the nap child (the review of #543).
+    let _ = ulib::syscall4(syscall_abi::SPAWN, 0, syscall_abi::CON_TASK, 0, 0);
+    let refused = ulib::syscall(syscall_abi::SPAWNED_ID, 0);
     end_child(target, me, nap_slot);
-    // A SPAWN that fails: staged, then given up with a total of 0.
+    // Another success, so the next failure has a record to clear.
+    let again_slot = spawn_child(image, b"nap");
+    if again_slot >= syscall_abi::FS_ERR_MIN {
+        say(target, me, b"third child refused, code ", Some(again_slot));
+        ulib::end_of_stream(target);
+        ulib::exit(6);
+    }
+    end_child(target, me, again_slot);
+    // A SPAWN that fails past the owner check: staged, then given up with
+    // a total of 0.
     let _ = claim();
     let _ = abandon();
     let failed = ulib::syscall(syscall_abi::SPAWNED_ID, 0);
@@ -340,6 +353,8 @@ fn identity(target: u64, me: u64) -> ! {
     ulib::emit_dec(&mut out, &mut n, refilled);
     ulib::emit(&mut out, &mut n, b" slot ");
     ulib::emit_dec(&mut out, &mut n, nap_slot);
+    ulib::emit(&mut out, &mut n, b" refused ");
+    ulib::emit_dec(&mut out, &mut n, refused);
     ulib::emit(&mut out, &mut n, b" failed ");
     ulib::emit_dec(&mut out, &mut n, failed);
     ulib::emit(&mut out, &mut n, b"\r\n");

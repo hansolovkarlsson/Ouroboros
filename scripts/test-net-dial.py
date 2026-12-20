@@ -31,8 +31,8 @@ The checks:
    8-byte port argument and is not sent: `accounts`'s host test holds it.
 4. **Unreachable.** `dial /net 10.0.2.98 8000`: an ARP request for
    10.0.2.98, which nobody answers, no SYN, and `dial` says it was refused.
-   Run before the refusals of 3: its ARP wait is the slowest, and 5's
-   control needs the last `MAX_DIAL` failures quick.
+   Run before the refusals of 3, as it was for a timing control of 5's
+   that is gone (see 5).
 5. **The slots come back.** After those eight refusals a second good
    `dial` (port 8001) connects and is answered as in 2. Until SSH step 6
    (2026-12-19) the refusals were more than `MAX_DIAL` (3) and the last
@@ -64,11 +64,12 @@ The checks:
    4-tuple was used up there. Each client's FIN must reach netd before the
    `listen` read it is about (netd's own FIN, sent on taking it, shows it),
    or the run is INCONCLUSIVE.
-8. **`serve` gives its listener back.** `MAX_DIAL` (3) runs of `serve`
-   that nobody connects to each time out, and a third good `dial` (port
-   8002) after them connects: a `Listening` slot is never idle-reaped, so
-   before 2026-11-23, when `serve` closed it only on success, the three held
-   every slot for the rest of the boot.
+8. **`serve` gives its listener back.** `MAX_DIAL` runs of `serve` (read
+   off netd's source: 3 until 2026-12-19, 8 since) that nobody connects
+   to each time out, and a third good `dial` (port 8002) after them
+   connects: a `Listening` slot is never idle-reaped, so before
+   2026-11-23, when `serve` closed it only on success, they held every
+   slot for the rest of the boot.
 9. **A listener's close takes its unhanded connections.** `serve /net
    9100 hi` is sent two SYNs; the first client completes and is served, and
    the second, accepted and never handed out by `listen`, must be reset when

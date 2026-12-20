@@ -80,8 +80,10 @@ pub struct Error(pub &'static str);
 pub const VERSION: &[u8] = b"SSH-2.0-Ouroboros_sshproto_0.1";
 
 /// RFC 4253 section 11.1's reason for [`refusal`]: the server has as many
-/// connections as it serves.
-pub const DISCONNECT_TOO_MANY_CONNECTIONS: u32 = 4;
+/// connections as it serves. 12, not 4, which is `SSH_DISCONNECT_RESERVED`
+/// and which this was until the review of #543: OpenSSH prints whatever
+/// number it is sent, so nothing that ran it could tell.
+pub const DISCONNECT_TOO_MANY_CONNECTIONS: u32 = 12;
 
 /// The bytes that turn a connection away before anything is exchanged:
 /// our version line, then a `SSH_MSG_DISCONNECT` with `reason` and `why`,
@@ -190,7 +192,9 @@ const MSG_CHANNEL_FAILURE: u8 = 100;
 const DISCONNECT_PROTOCOL_ERROR: u32 = 2;
 const DISCONNECT_KEY_EXCHANGE_FAILED: u32 = 3;
 const DISCONNECT_MAC_ERROR: u32 = 5;
-const DISCONNECT_SERVICE_NOT_AVAILABLE: u32 = 7;
+/// RFC 4253 section 11.1: also `sshd`'s reason for a connection it turns
+/// away while it reads its host key again.
+pub const DISCONNECT_SERVICE_NOT_AVAILABLE: u32 = 7;
 const DISCONNECT_NO_MORE_AUTH_METHODS: u32 = 14;
 
 // Channel open failures (RFC 4254 section 5.1).
@@ -1594,7 +1598,8 @@ mod tests {
         let payload = &out[line + 5..line + 4 + len - pad];
         let mut r = Reader::new(payload);
         assert_eq!(r.byte(), Some(MSG_DISCONNECT));
-        assert_eq!(r.u32(), Some(4));
+        // RFC 4253 section 11.1: SSH_DISCONNECT_TOO_MANY_CONNECTIONS.
+        assert_eq!(r.u32(), Some(12));
         assert_eq!(r.string(), Some(&b"too many connections"[..]));
         assert_eq!(r.string(), Some(&b""[..]));
         assert!(refusal(&mut out[..40], 4, b"too many connections").is_none());

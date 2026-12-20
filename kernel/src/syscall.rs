@@ -1172,10 +1172,13 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             // staging is released whatever the outcome: a success, a
             // refusal, and the total of 0 a stager gives up with (refused as
             // SPAWN_ERR_TOO_LARGE by spawn_staged, as it always was).
+            // The record of the caller's last child goes first: a SPAWN the
+            // owner check refuses started nothing either, and SPAWNED_ID
+            // must not still name the child before it (the review of #543).
+            tasks::forget_spawned(tasks::current_task());
             if let Err(code) = spawn_owner_check() {
                 return code;
             }
-            tasks::forget_spawned(tasks::current_task());
             let result = spawn_staged(arg0, arg1, arg2, arg3);
             release_staging();
             result

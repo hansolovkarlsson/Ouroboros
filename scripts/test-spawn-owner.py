@@ -45,9 +45,17 @@ is refused and then until it succeeds. One boot, in this order:
    child killed before anything was read, by its slot and a real identity,
    where `TASK_IDENTITY` of its slot by then answers `GET_ID_ERR` (the read
    `sshd` and `netd`'s `cpu` made, which a refill would turn into a
-   stranger's); a second child gets an identity of its own; and after a
-   `SPAWN` that fails, `SPAWNED_ID` answers `GET_ID_ERR`, never the child
-   before. On a kernel with no `SPAWNED_ID` every one of the four fails.
+   stranger's); a second child gets an identity of its own; after a
+   `SPAWN` the owner check refuses (nothing staged) right after that
+   success, `SPAWNED_ID` answers `GET_ID_ERR`, never the second child
+   (the review of #543: the record was cleared only past the owner
+   check); and after another child, a `SPAWN` that fails past the owner
+   check (a total of 0) answers `GET_ID_ERR` too. On a kernel with no
+   `SPAWNED_ID` the first and third fail; the other three pass, since an
+   unknown syscall answers `u64::MAX`, which is `GET_ID_ERR`. The two
+   refusals are caught by the kernel's clearing: controlled 2026-12-19,
+   the clear after the owner check failed the refused case, and with no
+   clear both failed.
 
 The four refusal checks fail on the tree with `claim_staging` answering Ok
 to everyone (the state before this change); with `SPAWN` not releasing, the
@@ -79,7 +87,7 @@ SPAWN_ERROR = (1 << 64) - 1     # syscall_abi::SPAWN_ERROR, a total past what th
 GET_ID_ERR = (1 << 64) - 1      # syscall_abi::GET_ID_ERR
 SLOT_MASK = (1 << 8) - 1        # syscall_abi::TASK_ID_SLOT_BITS
 IDENTITY = (r"stageprobe \d+: identity gone (\d+) slot (\d+) now (\d+) "
-            r"refilled (\d+) slot (\d+) failed (\d+)")
+            r"refilled (\d+) slot (\d+) refused (\d+) failed (\d+)")
 REFUSAL = r"echo: another task is mid-spawn and holds the kernel's spawn staging \(try again\)"
 
 
@@ -164,7 +172,7 @@ def drive(guest):
 def identity_checks(ident):
     if ident is None:
         return [("`stageprobe identity` printed its line", False)]
-    gone, gone_slot, now, refilled, nap_slot, failed = ident
+    gone, gone_slot, now, refilled, nap_slot, refused, failed = ident
     return [
         ("SPAWNED_ID names a child that is already gone: a real identity, of its slot",
          gone != GET_ID_ERR and gone & SLOT_MASK == gone_slot),
@@ -172,7 +180,8 @@ def identity_checks(ident):
          now == GET_ID_ERR),
         ("a second child gets an identity of its own, of its slot",
          refilled not in (GET_ID_ERR, gone) and refilled & SLOT_MASK == nap_slot),
-        ("after a SPAWN that fails, SPAWNED_ID answers GET_ID_ERR", failed == GET_ID_ERR),
+        ("after a SPAWN the owner check refuses, SPAWNED_ID answers GET_ID_ERR", refused == GET_ID_ERR),
+        ("after a SPAWN that fails past the owner check, SPAWNED_ID answers GET_ID_ERR", failed == GET_ID_ERR),
     ]
 
 
