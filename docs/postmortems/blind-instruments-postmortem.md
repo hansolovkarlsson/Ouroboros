@@ -1,6 +1,6 @@
 # Blind instruments
 
-*A process retrospective, 2026-09-02, extended through 2026-12-12. It began
+*A process retrospective, 2026-09-02, extended through 2026-12-20. It began
 with a day of small roadmap items (five PRs, one release, no arc) during which
 five separate tools reported success while proving nothing. Every later day
 that found another instrument of the same kind added a dated section after
@@ -8,7 +8,7 @@ that found another instrument of the same kind added a dated section after
 off a phone photo, the Raspberry Pi's bench tools, and on 2026-10-09 the
 stale-image guard and the four blind spots in the guard that replaced it, and
 on 2026-10-10 the controls a keyboard change blinded and then the multi-core
-rigs, and on 2026-10-14 the one-disk stick's and the linker choice's, and on 2026-10-15 the C library's, and on 2026-10-19 the filesystem hardening's, and on 2026-10-20 the volume bounds', and on 2026-10-21 the exFAT sets' and names', and on 2026-10-22 the stall classifier's and sector 0's, and on 2026-10-23 the blank disk's, and on 2026-10-24 the exFAT frees' mutants and plants, and on 2026-10-25 the disk-trace stalls' classifier, fake, arithmetic and a host sleep, and on 2026-10-28 the read-only gate's control, review, run script and wait, and on 2026-10-29 the open probes' and the disk gate rig's silence, sites, truncate check and unspellable control, and on 2026-10-30 the read-only mount's shared tail, unheld order, overwritten transcript and unread pass, and the disk-gate staging's check run once, and that evening the boot start's bug no mount showed, its rig's absent step read as empty and its recomputed signature, and on 2026-10-31 the exFAT free's counts blind to order, the batch model's assertion that skipped the head, a fix no boot could grade, and a count I predicted for an order, and on 2026-11-01 an exit code that flattened two verdicts, a hint a byte wide read a cluster at a time, a model that started where it assumed and two citations that pointed at nothing, and on 2026-11-04 a rig that attached its disks so macOS could not mount them, a test helper whose encoding broke a deep nest before the walk reached it, and a grep that hid where a fault happened, and on 2026-11-05 a probe whose two writes libc joined into one, a control run without its boot flag, and a diagnostic whose only first run was on the Pi, and on 2026-11-07 a self-test case refused by the wrong rule, a rig that graded only runs that succeed, and a mutation caught as a crash, and on 2026-11-08 a filter that read a refused boot as silence, a control placed where the two answers agree, and a glob that read yesterday's logs, and on 2026-11-09 a control the far side's reap graded, a control a new guard answered for, and a review that read a mutant as the code, and on 2026-11-10 to 2026-11-11 a rig whose two rounds could have been one, a mark that covered only the paths driven, a reading that dropped the calls it could not name, a self-test that passed on text its author wrote, and a clause and a premise nothing observed, and on 2026-11-11 to 2026-11-12 an instrument's note taken for a finding, a check that passed for another reason, an observer too patient to see the fault, and a round that passed with its fix taken out, and later on 2026-11-12, from the Pi's Ethernet scan, a test that broke two things at once, a reading taken at the wrong moment, a rig named as the guard of code it never runs, and a list of what must not appear that was already short, and on 2026-11-13, from the Pi's first frame, an observer placed where neither answer could reach it and a pass that prints nothing, and on 2026-11-15, from the Pi's receive path and its address, a model written from the driver it tests, a line said once, a checksum of an error page, a comparison with a copy the device did not hold, and a wait that passed over its own answer, and on 2026-11-16, from the supervisor's restart rigs and the Pi's receive interrupt, a serving check that passed with its server dead, a check that passed in its own control, a count that passed with the fault in it, two tests that checked the parts and not the property, and a write no emulator could make fail, and on 2026-11-17 to 2026-11-18, from `netd`'s waits and its receive loop, a duration the mutation also met, a rig that checked a restart did not happen and never that one did, and a probe that judged the kernel's answer with a reading of its own, and on 2026-11-19, from the Pi net plan's last open items, a board run with nothing to test, a stop that was the firmware's, and tests named for a defect that lived elsewhere, and on 2026-11-19 to 2026-11-20, from the echo reply and the lint, cases an earlier check turned away, an observer with a floor above the answer, a mutation cut in half by precedence, and a suite green on a tree its own clippy refused, and on 2026-11-21, from the lint's reach and `wait_for`, a guard narrower than the property it guards, an observer's rule that was wrong for one reason and right for another, and a rig red on main that nobody ran, and on 2026-12-04 to 2026-12-05, from the clone fixes and the boot log's ring, an anchor taken from the thing being checked, a mutation that hung instead of failing, two readings taken at different moments compared as one, and a blind spot already written down, and on 2026-12-06 to 2026-12-07, from the boot log's last three steps, a count the failure also reached, a rig that booted a stand-in for the board's card, and a capture that edits what it records, and on 2026-12-08 to 2026-12-12, from a download onto the board, a tool that said done when it was not, a check the subject's own behaviour could pass, a rig that named the wrong peer, and an expected number from another day. The spine below has held for all of them.*
+rigs, and on 2026-10-14 the one-disk stick's and the linker choice's, and on 2026-10-15 the C library's, and on 2026-10-19 the filesystem hardening's, and on 2026-10-20 the volume bounds', and on 2026-10-21 the exFAT sets' and names', and on 2026-10-22 the stall classifier's and sector 0's, and on 2026-10-23 the blank disk's, and on 2026-10-24 the exFAT frees' mutants and plants, and on 2026-10-25 the disk-trace stalls' classifier, fake, arithmetic and a host sleep, and on 2026-10-28 the read-only gate's control, review, run script and wait, and on 2026-10-29 the open probes' and the disk gate rig's silence, sites, truncate check and unspellable control, and on 2026-10-30 the read-only mount's shared tail, unheld order, overwritten transcript and unread pass, and the disk-gate staging's check run once, and that evening the boot start's bug no mount showed, its rig's absent step read as empty and its recomputed signature, and on 2026-10-31 the exFAT free's counts blind to order, the batch model's assertion that skipped the head, a fix no boot could grade, and a count I predicted for an order, and on 2026-11-01 an exit code that flattened two verdicts, a hint a byte wide read a cluster at a time, a model that started where it assumed and two citations that pointed at nothing, and on 2026-11-04 a rig that attached its disks so macOS could not mount them, a test helper whose encoding broke a deep nest before the walk reached it, and a grep that hid where a fault happened, and on 2026-11-05 a probe whose two writes libc joined into one, a control run without its boot flag, and a diagnostic whose only first run was on the Pi, and on 2026-11-07 a self-test case refused by the wrong rule, a rig that graded only runs that succeed, and a mutation caught as a crash, and on 2026-11-08 a filter that read a refused boot as silence, a control placed where the two answers agree, and a glob that read yesterday's logs, and on 2026-11-09 a control the far side's reap graded, a control a new guard answered for, and a review that read a mutant as the code, and on 2026-11-10 to 2026-11-11 a rig whose two rounds could have been one, a mark that covered only the paths driven, a reading that dropped the calls it could not name, a self-test that passed on text its author wrote, and a clause and a premise nothing observed, and on 2026-11-11 to 2026-11-12 an instrument's note taken for a finding, a check that passed for another reason, an observer too patient to see the fault, and a round that passed with its fix taken out, and later on 2026-11-12, from the Pi's Ethernet scan, a test that broke two things at once, a reading taken at the wrong moment, a rig named as the guard of code it never runs, and a list of what must not appear that was already short, and on 2026-11-13, from the Pi's first frame, an observer placed where neither answer could reach it and a pass that prints nothing, and on 2026-11-15, from the Pi's receive path and its address, a model written from the driver it tests, a line said once, a checksum of an error page, a comparison with a copy the device did not hold, and a wait that passed over its own answer, and on 2026-11-16, from the supervisor's restart rigs and the Pi's receive interrupt, a serving check that passed with its server dead, a check that passed in its own control, a count that passed with the fault in it, two tests that checked the parts and not the property, and a write no emulator could make fail, and on 2026-11-17 to 2026-11-18, from `netd`'s waits and its receive loop, a duration the mutation also met, a rig that checked a restart did not happen and never that one did, and a probe that judged the kernel's answer with a reading of its own, and on 2026-11-19, from the Pi net plan's last open items, a board run with nothing to test, a stop that was the firmware's, and tests named for a defect that lived elsewhere, and on 2026-11-19 to 2026-11-20, from the echo reply and the lint, cases an earlier check turned away, an observer with a floor above the answer, a mutation cut in half by precedence, and a suite green on a tree its own clippy refused, and on 2026-11-21, from the lint's reach and `wait_for`, a guard narrower than the property it guards, an observer's rule that was wrong for one reason and right for another, and a rig red on main that nobody ran, and on 2026-12-04 to 2026-12-05, from the clone fixes and the boot log's ring, an anchor taken from the thing being checked, a mutation that hung instead of failing, two readings taken at different moments compared as one, and a blind spot already written down, and on 2026-12-06 to 2026-12-07, from the boot log's last three steps, a count the failure also reached, a rig that booted a stand-in for the board's card, and a capture that edits what it records, and on 2026-12-08 to 2026-12-12, from a download onto the board, a tool that said done when it was not, a check the subject's own behaviour could pass, a rig that named the wrong peer, and an expected number from another day, and on 2026-12-19 to 2026-12-20, from SSH's capacity step, an observer that echoes whatever number it is sent, a window wide enough for the fault, a control stated and not run, and a reviewer's finding passed on unread. The spine below has held for all of them.*
 
 The previous day's retrospective
 ([`repairing-the-repairs-postmortem.md`](repairing-the-repairs-postmortem.md))
@@ -3498,4 +3498,59 @@ the same server at the time of the run, the count was exact. The rig
 already did this, reading the header's length from the server it was
 about to use, and I had not done it by hand. **An expected value is
 measured too, and it belongs to the run it is compared with.**
+
+## Four more, from SSH's capacity step (2026-12-19 to 2026-12-20)
+
+SSH step 6 (#543), its review, and the reading of step 6b (#544). Two
+were found by the review, one by a question the review prompted, and
+one by reading the code the review pointed at.
+
+**An observer that echoes whatever number it is sent.** The refusal a
+third connection gets carried reason 4, "too many connections", and
+`make test-sshproto` and `make test-ssh-capacity` both checked that
+OpenSSH printed `:4: too many connections`. Both passed from the first
+run. RFC 4253 gives `SSH_DISCONNECT_TOO_MANY_CONNECTIONS` as 12, and 4
+is `RESERVED`: the number came from my recommendation for S2, the code
+was written from the decision, and the checks were written from the
+code. OpenSSH prints any reason it is given, so it confirmed my number
+back to me. A mutation to reason 3 failed the check, and that showed the
+check could tell two numbers apart, not that either was right. Found
+while answering the review of #543, which did not raise it. **When the
+observer reports what it was sent, the check grades the sender's belief:
+the expected value needs a source outside the code, here the RFC's
+table.**
+
+**A window wide enough for the fault.** The keepalive check required
+`sshd` to give up on a silent client between 120 s and 270 s after it
+went quiet. Three keepalives 60 s apart close it near 240 s, but one
+would close it at 120 s and two at 180 s, both inside the window, and
+the console line is a fixed string. The run on the `sshd` before step 6
+failed the check because it had no keepalive at all, which was the
+only control run. The review of #543 found it. The floor is now 195 s,
+and `KEEPALIVES` set to 2 fails it (closed at 180 s). **A bound is a
+check only for the values outside it: put the wrong count's value
+outside, and run that count.**
+
+**A control stated and not run.** `test-spawn-owner`'s docstring said
+that on a kernel with no `SPAWNED_ID` all four identity checks fail.
+Two would pass: an unknown syscall answers `u64::MAX`, which is
+`GET_ID_ERR`, the value two checks expect. The controls that were run
+removed one half of the kernel's change at a time, and each failed what
+it should; the whole-syscall case was written down as a consequence and
+never booted. The review found it from the dispatch table's default arm.
+**A control is what was run; a control inferred from the ones that
+were is a claim, and the sentinel an unknown call returns is the first
+thing it gets wrong.**
+
+**A reviewer's finding passed on unread.** The review of #543 reported,
+as pre-existing, that `sshd` grants netd's capability by slot after the
+`SPAWN`, so a task that refilled the slot of a command that ended at
+once would get the grant. I relayed it to Hans as a kernel change wanted
+before the board, and wrote it into `roadmap-ssh.md` in the same PR.
+When I came to fix it the next morning, the code refused it in one
+line: `DELEGATE` grants only to the caller's own child, and
+`is_child_of` compares the grantee's recorded spawner identity with the
+caller's current occupant, so a stranger in the slot is refused. #544
+corrects the record. **A finding is an observer's report too: read the
+code it names before it becomes a roadmap item, not after.**
 
