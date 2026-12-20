@@ -215,6 +215,19 @@ terminal 0 existing, and each task's terminal recorded (always 0). A
 small diff judged by the guard rigs alone, so a defect in the move is not
 mixed with the new code.
 
+*Done 2026-12-20.* `INPUT_OWNERS` and `PENDING_KILLS`, one a terminal;
+`TERMINAL_OF`, its spawner's at `spawn` and 0 at teardown, after the
+revert that reads it; `terminal_root` in task 0's four places (R2); the
+tick's kill a loop over the marks. `make check-statics` refused the
+renames until the multi-core inventory's row E named them. All sixteen
+rigs below passed, and `make test`, but not at the first run: under a
+host load of 17 (macOS's `mobileassetd` at 98%), `test-ssh`,
+`test-ssh-capacity` and `test-sshd-restart` failed on sshd's timeouts and
+took up to three times as long. Run on main at a load of 2 to 5 all three
+passed (330 s, 196 s, 124 s), and on this branch at the same load again
+(333 s, 200 s, 126 s). A failing SSH rig is compared with main at the same
+load before it is read as the change's.
+
 **7d. Terminals 1 to `SESSIONS`.** The `TERM_*` syscalls under
 `CAP_TERM` (T5), the input rings judged at `TERM_INPUT` (Ctrl-C's one
 choke point, per terminal), the output rings and their wait (T1),

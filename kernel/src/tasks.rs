@@ -684,7 +684,12 @@ pub(crate) fn el0_regions() -> [(u64, u64); NUM_TASKS] {
 /// Task 0 can never die (`EXIT` and `KILL` both refuse it), so the
 /// fallback is always valid, the same permanence argument the original
 /// hardcoding relied on, now load-bearing for the revert too.
-static INPUT_OWNER: AtomicUsize = AtomicUsize::new(0);
+///
+/// One owner a terminal ([`NUM_TERMINALS`], indexed by [`terminal_of`] the
+/// task), since SSH step 7c (docs/roadmap/roadmap-terminals.md): the rules
+/// above hold within each terminal, with its root ([`terminal_root`]) in
+/// task 0's place.
+static INPUT_OWNERS: [AtomicUsize; NUM_TERMINALS] = [const { AtomicUsize::new(0) }; NUM_TERMINALS];
 
 /// Who owned the keyboard when each task was last handed it by `FG`, as a
 /// packed identity ([`task_id_of`]; `0` = never handed over), so that its
@@ -743,9 +748,12 @@ static FOREGROUND_COMMAND: [AtomicBool; NUM_TASKS] = [const { AtomicBool::new(fa
 /// owns that. The key that marked it rides in the same value
 /// ([`PENDING_KILL_BY_QUIT`]), so the mark and the key the kill line names
 /// are one store and one swap, and cannot disagree.
-static PENDING_KILL: AtomicU64 = AtomicU64::new(0);
+///
+/// One a terminal since SSH step 7c, so a Ctrl+C on one terminal never
+/// overwrites another's mark made in the same tick.
+static PENDING_KILLS: [AtomicU64; NUM_TERMINALS] = [const { AtomicU64::new(0) }; NUM_TERMINALS];
 
-/// Set in [`PENDING_KILL`] beside the identity when Ctrl+\ made the mark
+/// Set in [`PENDING_KILLS`] beside the identity when Ctrl+\ made the mark
 /// rather than Ctrl+C, so the kill line names the key the user pressed: in
 /// raw mode Ctrl+C never kills, and a line saying it did would point at the
 /// wrong way out. The top bit: a packed identity never reaches it (the
@@ -762,7 +770,7 @@ const PENDING_KILL_BY_QUIT: u64 = 1 << 63;
 /// task neither reads keys nor has a second Ctrl+C judged as its own (the
 /// high review of #266); the keys wait for the owner after it.
 pub(crate) fn kill_pending_for(slot: usize) -> bool {
-    let marked = PENDING_KILL.load(Ordering::Relaxed) & !PENDING_KILL_BY_QUIT;
+    let marked = PENDING_KILLS[terminal_of(slot)].load(Ordering::Relaxed) & !PENDING_KILL_BY_QUIT;
     let doomed = DOOMED.get(slot).map_or(0, |d| d.load(Ordering::Relaxed));
     let id = task_id_of(slot);
     (marked != 0 && id == Some(marked)) || (doomed != 0 && id == Some(doomed))
@@ -815,6 +823,32 @@ pub(crate) fn kbd_raw(task: usize) -> bool {
     KBD_RAW[task].load(Ordering::Relaxed)
 }
 
+/// How many terminals there are. Terminal 0 is the console: the keyboard
+/// devices and `cond`. SSH step 7c (docs/roadmap/roadmap-terminals.md) moved
+/// the console's keyboard state into tables indexed by terminal
+/// ([`INPUT_OWNERS`], [`PENDING_KILLS`]) before any second terminal exists,
+/// so that move is judged by the console's rigs alone.
+pub(crate) const NUM_TERMINALS: usize = 1;
+
+/// Each task's terminal: its spawner's, set by [`spawn`] (decision T2 of the
+/// terminals plan), and 0 for every boot-loaded task. Reset to 0 by
+/// [`end_task`] after the keyboard revert, which reads it. A task never
+/// changes terminal while it lives.
+static TERMINAL_OF: [AtomicUsize; NUM_TASKS] = [const { AtomicUsize::new(0) }; NUM_TASKS];
+
+/// Task `task`'s terminal.
+pub(crate) fn terminal_of(task: usize) -> usize {
+    TERMINAL_OF[task].load(Ordering::Relaxed)
+}
+
+/// The task terminal `term`'s keyboard falls back to, which Ctrl+C never
+/// kills or detaches: task 0, the boot shell, for the console. It never
+/// dies (`EXIT` and `KILL` refuse it), which is what makes it the fallback.
+fn terminal_root(term: usize) -> usize {
+    debug_assert!(term < NUM_TERMINALS);
+    TaskIndex::FIRST.index()
+}
+
 /// `FG`'s effect: hand the keyboard to task `owner`, keeping
 /// [`PREVIOUS_OWNERS`] a stack: a push if `owner` is not in the chain below
 /// the task that held it, a pop of everything above `owner` if it is.
@@ -828,7 +862,8 @@ pub(crate) fn set_input_owner(owner: usize, foreground_command: bool) {
     if owner < NUM_TASKS {
         FOREGROUND_COMMAND[owner].store(foreground_command, Ordering::Relaxed);
     }
-    let previous = INPUT_OWNER.swap(owner, Ordering::Relaxed);
+    let term = terminal_of(owner);
+    let previous = INPUT_OWNERS[term].swap(owner, Ordering::Relaxed);
     if previous == owner {
         return;
     }
@@ -842,7 +877,7 @@ pub(crate) fn set_input_owner(owner: usize, foreground_command: bool) {
         walked[n] = link;
         n += 1;
         let Some(below) = live_occupant(PREVIOUS_OWNERS[link].load(Ordering::Relaxed)) else {
-            break; // the chain ends here: task 0, or a link that is gone
+            break; // the chain ends here: the root, or a link that is gone
         };
         if below.index() == owner {
             for &above in &walked[..n] {
@@ -852,13 +887,13 @@ pub(crate) fn set_input_owner(owner: usize, foreground_command: bool) {
         }
         link = below.index();
     }
-    // A push. Task 0 never dies, so its entry is never read: `fg 0` from
-    // outside the chain records nothing, and the table holds only entries
-    // the revert can reach. A holder that is not a task cannot happen,
+    // A push. The terminal's root never dies, so its entry is never read:
+    // `fg 0` from outside the chain records nothing, and the table holds
+    // only entries the revert can reach. A holder that is not a task cannot happen,
     // since ownership reverts on death; if a future death path forgets
     // that, say so, as `interrupt_key_check` does for the same state, and
     // record no previous owner rather than a stranger.
-    if owner != 0 {
+    if owner != terminal_root(term) {
         let holder = task_id_of(previous).unwrap_or_else(|| {
             crate::console::println_force!(
                 "Ouroboros kernel: keyboard owner slot {previous} holds no task - a kernel bug (its two writers are set_input_owner and revert_input_owner_if)"
@@ -872,8 +907,8 @@ pub(crate) fn set_input_owner(owner: usize, foreground_command: bool) {
 /// The task that owns the keyboard: the only one whose reads consume
 /// keystrokes (the `TRY_READ_CHAR`/`READ_CHAR` arms gate on this, and the
 /// tick's wake-check polls only for it).
-pub(crate) fn input_owner() -> usize {
-    INPUT_OWNER.load(Ordering::Relaxed)
+pub(crate) fn input_owner(term: usize) -> usize {
+    INPUT_OWNERS[term].load(Ordering::Relaxed)
 }
 
 /// If `dying` currently owns the keyboard, hand it back to the task that
@@ -899,13 +934,14 @@ pub(crate) fn revert_input_owner_if(dying: usize) {
             let _ = entry.compare_exchange(id, previous, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
-    if input_owner() != dying {
+    let term = terminal_of(dying);
+    if input_owner(term) != dying {
         return;
     }
     // `0` (never handed over) names slot 0 and no generation, so it fails
     // occupant_is and falls back to task 0 like any stale entry.
-    let target = live_occupant(previous).map_or(0, TaskIndex::index);
-    INPUT_OWNER.store(target, Ordering::Relaxed);
+    let target = live_occupant(previous).map_or(terminal_root(term), TaskIndex::index);
+    INPUT_OWNERS[term].store(target, Ordering::Relaxed);
     crate::syscall::keyboard_owner_changed();
 }
 
@@ -928,7 +964,7 @@ fn task_waited_on(target: usize) -> bool {
 /// whether the owner is a foreground command (its [`FOREGROUND_COMMAND`] flag,
 /// OR a live task blocked in `WAIT` on it - see the body): a foreground
 /// COMMAND (a `/bin` program `run_found_command` will `WAIT` on) is marked for
-/// death ([`PENDING_KILL`], killed by [`on_tick`]); a SESSION handed over with
+/// death ([`PENDING_KILLS`], killed by [`on_tick`]); a SESSION handed over with
 /// a bare `fg` is DETACHED, the keyboard reverting to whoever handed it over
 /// without killing it, so a stray Ctrl+C at a nested shell's prompt does not
 /// throw away its login, cwd and env. Either way the byte is swallowed
@@ -973,9 +1009,9 @@ fn task_waited_on(target: usize) -> bool {
 /// is [`KeyVerdict::BootInterrupt`]: it never kills there, it interrupts the
 /// boot shell's waits (for a child, or for a message, its calls to the
 /// servers included), and its line editor ignores the byte.
-pub(crate) fn interrupt_key_check(byte: u8) -> KeyVerdict {
-    let owner = input_owner();
-    if owner == 0 {
+pub(crate) fn interrupt_key_check(term: usize, byte: u8) -> KeyVerdict {
+    let owner = input_owner(term);
+    if owner == terminal_root(term) {
         return if byte == KEY_INTERRUPT || byte == KEY_QUIT { KeyVerdict::BootInterrupt } else { KeyVerdict::Byte };
     }
     match byte {
@@ -983,7 +1019,7 @@ pub(crate) fn interrupt_key_check(byte: u8) -> KeyVerdict {
         KEY_INTERRUPT if !kbd_raw(owner) => {}
         _ => return KeyVerdict::Byte,
     }
-    // The occupant, not the slot: see PENDING_KILL. An owner that is not a
+    // The occupant, not the slot: see PENDING_KILLS. An owner that is not a
     // task (an Unused slot) cannot happen, since ownership reverts on
     // death; if a future death path forgets that, say so rather than
     // silently eat every Ctrl+C, and let the byte through.
@@ -1010,17 +1046,17 @@ pub(crate) fn interrupt_key_check(byte: u8) -> KeyVerdict {
         // Terminate: a task is, or is about to be, blocked in `WAIT` on `owner`,
         // and its `WAIT` wakes with `TASK_KILLED_STATUS`.
         let by_quit = if byte == KEY_QUIT { PENDING_KILL_BY_QUIT } else { 0 };
-        PENDING_KILL.store(id | by_quit, Ordering::Relaxed);
+        PENDING_KILLS[term].store(id | by_quit, Ordering::Relaxed);
         return KeyVerdict::Consumed;
     }
     // Detach: hand the keyboard back to whoever handed it over (or task 0 if
     // none is live) without killing `owner`. This only flips the ownership
     // atomic - no task teardown, no context switch - so it is safe from the
-    // poll context that `PENDING_KILL` is deferred out of. `owner`'s
+    // poll context that `PENDING_KILLS` is deferred out of. `owner`'s
     // `PREVIOUS_OWNERS` entry is left intact, so a later `fg owner` resumes it
     // (`set_input_owner` re-records the same link).
-    let target = live_occupant(PREVIOUS_OWNERS[owner].load(Ordering::Relaxed)).map_or(0, TaskIndex::index);
-    INPUT_OWNER.store(target, Ordering::Relaxed);
+    let target = live_occupant(PREVIOUS_OWNERS[owner].load(Ordering::Relaxed)).map_or(terminal_root(term), TaskIndex::index);
+    INPUT_OWNERS[term].store(target, Ordering::Relaxed);
     // Every change of owner trims a cut key, this one too, though the
     // interrupt's flush that follows empties the queue anyway: the trim is
     // the rule, not a side effect of the flush (fifth high review of #238).
@@ -2659,6 +2695,8 @@ fn end_task(i: TaskIndex, final_state: TaskState) {
     clear_cwd(i);
     clear_env(i);
     set_kbd_raw(i, false);
+    // After revert_input_owner_if above, which reads it.
+    TERMINAL_OF[i].store(0, Ordering::Relaxed);
     clear_namespace(i);
     reset_stdout_target(i);
     reset_id(i);
@@ -3031,6 +3069,7 @@ pub(crate) fn spawn(context: Context, region: (u64, u64)) -> Result<usize, Spawn
             issue_generation(i);
             let spawner = current_task();
             set_parent(i, spawner); // overwrites the previous occupant's parent
+            TERMINAL_OF[i].store(terminal_of(spawner), Ordering::Relaxed);
             clear_previous_owner(i);
             // A parent and its child may always exchange messages: the child
             // pipes its output to the parent for capture and redirection, the
@@ -3359,7 +3398,7 @@ unsafe extern "C" {
 /// the same bound this kernel's keyboard input has always had, blocking
 /// or not.
 ///
-/// **Keyboard input is routed to exactly one task, [`INPUT_OWNER`],
+/// **Keyboard input is routed to exactly one task a terminal, [`INPUT_OWNERS`],
 /// not to "whichever blocked task this loop reaches first" - a real bug,
 /// not a hypothetical.** `poll_keyboard_byte` (what `WaitReason::Keyboard`
 /// polls) destructively consumes a byte the instant *any* caller asks for
@@ -3379,7 +3418,7 @@ unsafe extern "C" {
 /// syscalls could not miss it. A task other than the owner that blocks on
 /// `Keyboard` just stays blocked until ownership reaches it (an `FG`
 /// naming it, or the revert on the owner's death; see
-/// `INPUT_OWNER`) - honest, not silently
+/// `INPUT_OWNERS`) - honest, not silently
 /// wrong, and it's what makes `exec`ing a second program that reads
 /// input behave like a real background task rather than a second
 /// terminal racing the first for every keystroke.
@@ -3412,8 +3451,10 @@ pub unsafe fn on_tick(frame: *mut Context) {
     // preempted at this tick reads at the same rate as a running one (the
     // review of #232). The boot shell is exempt, as before: its type-ahead
     // waits on the devices for its own read.
-    let owner = input_owner();
-    if owner != TaskIndex::FIRST.index() {
+    // The console alone: its keys come from the devices, read here. A
+    // second terminal's keys are judged as they are written into it.
+    let owner = input_owner(0);
+    if owner != terminal_root(0) {
         crate::syscall::read_keyboard_ahead(owner);
     }
 
@@ -3423,37 +3464,41 @@ pub unsafe fn on_tick(frame: *mut Context) {
     // like the supervised-server restart below but without a restart. Its death
     // reverts the keyboard to the shell that ran it, whose `WAIT` wakes with
     // `TASK_KILLED_STATUS`.
-    let marked = PENDING_KILL.swap(0, Ordering::Relaxed);
-    let pending = marked & !PENDING_KILL_BY_QUIT;
-    // Only a spawnable slot (>= FIRST_SPAWNABLE) may be terminated - the same
-    // protected set KILL/EXIT/FG enforce (never the shell, idle, or a
-    // supervised server). FG refuses to foreground any slot from 1 up to
-    // FIRST_SPAWNABLE, so a real keyboard owner other than the boot shell
-    // is always in range; this guard is the belt-and-braces backstop.
-    // Range, the protected bound, liveness, AND the same occupant: a
-    // foreground program that exited between the mark and this tick is a
-    // Zombie whose status the parent may already have collected (not live,
-    // so skipped), and a slot reaped and re-spawned in that window holds a
-    // different generation than the mark (not the same occupant, so
-    // skipped). Tearing either down would kill a task that was never
-    // interrupted.
-    // 0 ("nothing pending") names slot 0 and no generation, so it fails
-    // is_spawnable and occupant_is alike; no separate guard is needed.
-    let victim = live_occupant(pending).filter(|v| v.is_spawnable());
-    if let Some(victim_slot) = victim {
-        let key = if marked & PENDING_KILL_BY_QUIT != 0 { "Ctrl+\\" } else { "Ctrl+C" };
-        crate::console::println!("Ouroboros kernel: {key} - foreground task {} terminated", victim_slot.index());
-        if victim_slot == current {
-            unsafe { kill_current_and_switch(frame) };
+    // One mark a terminal. A kill of the current task switches away and
+    // returns: a later terminal's mark stays set for the next tick.
+    for pending_kill in &PENDING_KILLS {
+        let marked = pending_kill.swap(0, Ordering::Relaxed);
+        let pending = marked & !PENDING_KILL_BY_QUIT;
+        // Only a spawnable slot (>= FIRST_SPAWNABLE) may be terminated - the same
+        // protected set KILL/EXIT/FG enforce (never the shell, idle, or a
+        // supervised server). FG refuses to foreground any slot from 1 up to
+        // FIRST_SPAWNABLE, so a real keyboard owner other than the boot shell
+        // is always in range; this guard is the belt-and-braces backstop.
+        // Range, the protected bound, liveness, AND the same occupant: a
+        // foreground program that exited between the mark and this tick is a
+        // Zombie whose status the parent may already have collected (not live,
+        // so skipped), and a slot reaped and re-spawned in that window holds a
+        // different generation than the mark (not the same occupant, so
+        // skipped). Tearing either down would kill a task that was never
+        // interrupted.
+        // 0 ("nothing pending") names slot 0 and no generation, so it fails
+        // is_spawnable and occupant_is alike; no separate guard is needed.
+        let victim = live_occupant(pending).filter(|v| v.is_spawnable());
+        if let Some(victim_slot) = victim {
+            let key = if marked & PENDING_KILL_BY_QUIT != 0 { "Ctrl+\\" } else { "Ctrl+C" };
+            crate::console::println!("Ouroboros kernel: {key} - foreground task {} terminated", victim_slot.index());
+            if victim_slot == current {
+                unsafe { kill_current_and_switch(frame) };
+                unsafe { crate::mmu::rebuild_with_el0_regions(el0_regions()) };
+                return;
+            }
+            // A victim running on a secondary is ended there (kill_task), at
+            // that core's next entry: the kick's, or at the latest its tick's.
+            if let Ended::OnCore(core) = kill_task(victim_slot) {
+                crate::console::println!("Ouroboros kernel: task {} is running on core {core}, which ends it", victim_slot.index());
+            }
             unsafe { crate::mmu::rebuild_with_el0_regions(el0_regions()) };
-            return;
         }
-        // A victim running on a secondary is ended there (kill_task), at
-        // that core's next entry: the kick's, or at the latest its tick's.
-        if let Ended::OnCore(core) = kill_task(victim_slot) {
-            crate::console::println!("Ouroboros kernel: task {} is running on core {core}, which ends it", victim_slot.index());
-        }
-        unsafe { crate::mmu::rebuild_with_el0_regions(el0_regions()) };
     }
 
     // Heartbeat: catch a supervised server (fsd/cond) wedged in a loop -

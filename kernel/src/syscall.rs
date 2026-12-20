@@ -265,7 +265,7 @@ const READ_DROPPED_MAX: usize = keyseq::QUEUE_LEN;
 /// (test-kbd-mode's `ef` check). [`poll_keyboard_byte`] is this and a pop;
 /// `KEY_WAIT_UNTIL` (C's `poll`) is this alone.
 pub(crate) fn keyboard_key_waiting(reader: usize) -> bool {
-    if reader != tasks::input_owner() || tasks::kill_pending_for(reader) {
+    if reader != tasks::input_owner(tasks::terminal_of(reader)) || tasks::kill_pending_for(reader) {
         return false;
     }
     for _ in 0..READ_DROPPED_MAX {
@@ -358,7 +358,8 @@ fn take_one(boot_waits: bool) -> Took {
     let Some((byte, from)) = keyboard_device_byte() else {
         return Took::Nothing;
     };
-    match tasks::interrupt_key_check(byte) {
+    // The devices are the console's, terminal 0.
+    match tasks::interrupt_key_check(0, byte) {
         tasks::KeyVerdict::Byte => {}
         tasks::KeyVerdict::Consumed => {
             // SAFETY: as in poll_keyboard_byte.
@@ -389,7 +390,7 @@ fn take_one(boot_waits: bool) -> Took {
 /// shell's interrupt ([`Took::BootInterrupt`]), and stops there, so the keys
 /// typed after it stay on the devices.
 pub(crate) fn read_keyboard_ahead(reader: usize) -> bool {
-    if reader != tasks::input_owner() || tasks::kill_pending_for(reader) {
+    if reader != tasks::input_owner(tasks::terminal_of(reader)) || tasks::kill_pending_for(reader) {
         return false;
     }
     for _ in 0..READ_AHEAD_MAX {
@@ -439,7 +440,7 @@ pub(crate) fn keyboard_owner_changed() {
 /// interrupt gets: a Ctrl+\ typed before the flush is not lost with the
 /// type-ahead.
 pub(crate) fn keyboard_flush_input(reader: usize) {
-    if reader != tasks::input_owner() || tasks::kill_pending_for(reader) {
+    if reader != tasks::input_owner(tasks::terminal_of(reader)) || tasks::kill_pending_for(reader) {
         return;
     }
     // Stops after FLUSH_EMPTY_MAX reads in a row that found nothing: enough
@@ -1571,7 +1572,7 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
                 // "0-4" until a fourth server arrived, and a fifth will
                 // do it again. Today that set is the boot shell (0 -
                 // nothing would own the keyboard, see
-                // tasks::INPUT_OWNER's fallback), idle (1 - never makes
+                // tasks::INPUT_OWNERS' fallback), idle (1 - never makes
                 // syscalls, refused for completeness), the filesystem
                 // server (2 - its death would strand the disk for the
                 // rest of the boot, and its slot is
@@ -2271,7 +2272,7 @@ fn dispatch_locked(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64, fram
             // allowed" code; a dedicated code would move the packed error floor,
             // a cross-node change out of proportion to a value no legitimate
             // caller ever sees).
-            if tasks::current_task() != tasks::input_owner() {
+            if tasks::current_task() != tasks::input_owner(tasks::terminal_of(tasks::current_task())) {
                 return syscall_abi::TASK_ERR_PROTECTED;
             }
             tasks::set_input_owner(target.index(), arg1 != 0);
