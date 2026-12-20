@@ -6,10 +6,10 @@ output. The reading showed it is not `sshd`'s: any task can fill any
 server's mailbox. Five decisions for Hans are at the end, each with a
 recommendation. No code until they are settled.*
 
-**Status: built 2026-12-19, on QEMU.** D1 to D5 settled as recommended
-the same day ("Agree with all five, go ahead"). Steps 0 to 4 are done;
-the boot on Parallels and the Pi (step 2) is not yet run. Each step
-below says what it found.
+**Status: built 2026-12-19, on QEMU, Parallels and the Pi.** D1 to D5
+settled as recommended the same day ("Agree with all five, go ahead").
+Steps 0 to 4 are done, the boots on Parallels and the Pi included. Each
+step below says what it found.
 
 ## Why
 
@@ -178,7 +178,16 @@ Each ends in a check that can fail; the rig first.
    send is asked before the message is built, so it copies nothing.
    About 131 KB by the layout (a `Message` is 840 bytes, a ring of 17
    about 14.3 KB). `check-statics` passes (`MAILBOXES` is class C, as
-   before). Parallels and the Pi are not yet booted.
+   before).
+
+   *Booted on hardware the same day* (build `ae2aac9c`). Parallels: to
+   `shell ready` on four cores with no fault, but with the `.hdd` alone
+   no filesystem mounts there, so the flood could not run
+   (`testing-parallels.md`). The Pi, board A from its card: to a login
+   with no fault, and with three `send -s 20 2 x` flooding `fsd`, all
+   three `exec`s started, `ls /` listed the root and `echo` ran
+   (`testing-pi4.md` section 6). The SSH command under a flood was not
+   run there: the card has no host key.
 3. **The rigs**: step 0's passes; `test-sshd-restart`, `test-ssh`,
    `test-keyboard-chain`, the pipeline and restart rigs, which all go
    through mailboxes, rerun.
