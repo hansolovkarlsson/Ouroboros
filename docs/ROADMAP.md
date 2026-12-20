@@ -31,7 +31,12 @@ This document is the one to update first when direction changes.
 > rig first and its board run against the Mac on the 15th. Then
 > SSH, Pi item 5, whose plan opens with Hans's decisions
 > ([`roadmap-ssh.md`](roadmap/roadmap-ssh.md), written 2026-12-16, D1 to D8
-> settled as recommended the same day). After it, the
+> settled as recommended the same day; steps 0 to 5 done by 2026-12-18).
+> Before its step 6, by Hans's order of 2026-12-19: a mailbox no one task
+> can fill ([`roadmap-mailbox.md`](roadmap/roadmap-mailbox.md), planned
+> and built 2026-12-19, D1 to D5 as recommended, booted on Parallels and
+> the Pi the same day), since one flooding program could take the
+> filesystem from every other one. After SSH, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
@@ -1847,9 +1852,14 @@ The small open tails those arcs deliberately left:
   is still unread in its mailbox. So a server that stays inside one long
   loop (`netd`'s `cpu_spawn`, or its multi-round-trip remote reads, both of
   which beat) is pinged again every `PING_INTERVAL`, and after about five
-  seconds its 4-deep mailbox is full of pings and refuses clients
-  (`MSG_ERR_FULL`) until the loop ends. Not seen in a run. Keeping the flag
-  set until the ping itself is answered would close it.
+  seconds its 4-deep mailbox was full of pings and refused clients
+  (`MSG_ERR_FULL`) until the loop ended. Since every sender has a place
+  (2026-12-19, #542) the pings take only the kernel's place and the four
+  shared ones, so a client's first message still goes in; what they take
+  is the room a client's stream would use past its first message, so output
+  streamed into that server (`sshd`'s) slows to one message at a time. Not seen in
+  a run. Keeping the flag set until the ping itself is answered would
+  close it.
 
 - **Should the kernel, not each server, know a waiting server is alive?
   (open question, 2026-09-27).** The per-loop `heartbeat()` is opt-in: this

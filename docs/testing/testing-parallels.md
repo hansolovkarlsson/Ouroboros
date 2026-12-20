@@ -328,6 +328,21 @@ before this boot: variable present, file present; boot entropy 0 bytes`.
 Both stores serve the counter here, and the firmware offers no
 `EFI_RNG_PROTOCOL`.
 
+## The mailbox of 17 places (2026-12-19)
+
+`docs/roadmap/roadmap-mailbox.md` step 2, PR #542: the first kernel with
+mailboxes of 17 places, about 131 KB more `.bss`. `make parallels-hdd`
+from #542's head, then `make test-parallels BOOT_WAIT=20` with a login,
+`bootid`, `ls /` and three `exec /bin/send -s 20 2 x`. The serial log
+(`parallels/com.output.txt`): `console live, build ae2aac9c71a7 debug`,
+`3 of 3 started cores up, 4 cores in all`, `shell ready`, every core
+ticking, no fault; the screen: every server ready. **The flood was not
+tested here:** with the `.hdd` alone no filesystem mounts (the kernel has
+no driver for Parallels' SATA disk, and the root here has always come
+from a USB stick, above), so every command was `unknown command` and
+`send` said `no filesystem mounted this boot`, with or without the
+change. The Pi ran the flood the same day (`testing-pi4.md` section 6).
+
 ## Recommended sequence
 
 1. **Run Part A now.** It's fast (`make test-parallels` for A3, a hand pass for

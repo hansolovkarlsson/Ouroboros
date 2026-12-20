@@ -1,0 +1,17 @@
+[package]
+name = "mailring"
+version = "0.1.0"
+edition = "2021"
+
+# Pure, no_std, no I/O, no syscalls, no heap: a task's mailbox
+# (docs/roadmap/roadmap-mailbox.md, step 1). One FIFO ring with a place kept
+# for every sender, so no one sender can fill it. The kernel is its one
+# caller (step 2); the rule is here so it is walked on the host, against a
+# model.
+#
+# Host-testable: cargo test -p mailring --target aarch64-apple-darwin, or
+# `make test`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

@@ -41,9 +41,11 @@ trigger only it receives:
   user's authorized_keys is written as test-ssh's is; and three `send -s 60 6`
   flood sshd's mailbox for 60 s from the other cores without sshd being
   restarted, which it was, as a loop wedge, before its drains were capped
-  (the review of #540); and an `ssh ls /` run during them ends with its
-  status within 40 s, while they still run (the second review: the status waited
-  for an empty mailbox, which came only when they stopped).
+  (the review of #540); and an `ssh ls /` run during them ends with status
+  0 and its listing within 40 s, while they still run (the second review:
+  the status waited for an empty mailbox, which came only when they
+  stopped; the listing was lost to the full mailbox until every sender had
+  a place in it, roadmap-mailbox.md).
 
 One boot, two rounds, a fault and then a spin. In each:
 
@@ -201,10 +203,10 @@ class Ssh:
         # ended and it was never restarted: that check could not fail.
         # A command run during the flood ends with a status: it once
         # waited for an empty mailbox, which a flood never shows (the second
-        # review of #540). Its output is not required: the command's sends
-        # share sshd's four-slot mailbox with the flood and are refused
-        # until its pipe_out gives up, which sshd cannot change (a known
-        # limit, roadmap-ssh.md step 6).
+        # review of #540). And with its output: the command's sends shared
+        # sshd's four-place mailbox with the flood and were refused until
+        # its pipe_out gave up, until the mailbox kept a place for every
+        # sender (roadmap-mailbox.md; the check failed on the old kernel).
         mark = len(g.transcript())
         for _ in range(3):
             g.type_line("exec /bin/send -s 60 6 flood")
@@ -225,8 +227,8 @@ class Ssh:
         # Within 40 s, while the 60 s floods still run: a status that waits
         # for an empty mailbox comes only when they stop (18.3 s against
         # 20 s floods, the control of 2026-12-18; 15.5 s with the fix).
-        check(isinstance(during[0], int) and during[0] != 255 and during[2] < 40,
-              f"`ssh -l user ls /` during the floods ends with a status within 40 s, while they run: "
+        check(during[0] == 0 and during[1] and during[2] < 40,
+              f"`ssh -l user ls /` during the floods ends with status 0 and its listing within 40 s, while they run: "
               f"exit {during[0]}, listing {during[1]}, {during[2]:.1f} s {err.strip()[-80:]!r}")
 
     def give_up(self, g):

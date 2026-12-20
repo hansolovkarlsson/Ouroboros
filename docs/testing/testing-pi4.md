@@ -1947,6 +1947,23 @@ time), the Mac as the reader: the foreign TCP the plan asked for.
   B's console, which nobody saw). A keyboard and screen on B, or the
   serial cable moved, would run it.
 
+**2026-12-19: a mailbox no one task can fill (its step 2,
+`docs/roadmap/roadmap-mailbox.md`; PR #542).** The card staged by Hans
+from #542's head; the kernel named build `ae2aac9c71a7`, boot 61 (board
+A, the card its root: `sd: ... the boot disk, ahead of any USB stick`,
+`ext2 mounted`, 4 cores, `RANDOM` seeded from the firmware's RNG). The
+boot is the first on hardware with mailboxes of 17 places (about 131 KB
+more `.bss`), and it reached a login with no fault. Typed over serial as
+root: `bootid` (boot 61), `cat /proc/cpus` (4), `ls /`, then three `exec
+/bin/send -s 20 2 x`, a flood of `fsd` from the other cores, and during
+it `ls /` listed the root and `echo spawned` printed `spawned`. All three
+flooders started (on the old kernel the second and third `exec` print
+`exec: failed`, as `make test-mailbox-flood`'s control shows on QEMU) and
+ended with their summaries (`send: 478644 sent, 914561 refused full`,
+and two more). No `EXCEPTION`, no server restarted or called wedged.
+*Not run:* the SSH command under a flood, since this card's `/etc` holds
+no host key (`sshd: no host key in /etc/ssh/host_ed25519`).
+
 ---
 
 ## 7. Risks, ranked

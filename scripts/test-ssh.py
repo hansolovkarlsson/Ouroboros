@@ -269,10 +269,11 @@ def main() -> int:
             # answered at once (the second review of #540: no mail was read
             # while a message was held, which here is the stall's rest).
             # After the stall kill, keyed on the kernel's line for it: before
-            # it, the live command's retried sends fill the four-slot mailbox
-            # and sshkeygen is told sshd is busy, the shared-mailbox limit
-            # (roadmap-ssh.md step 6). The kill came 5 to 25 s in, as the
-            # buffers between drained, so no fixed delay times it.
+            # it, the live command's retried sends filled the four-place
+            # mailbox and sshkeygen was told sshd is busy. Since every sender
+            # has a place (roadmap-mailbox.md) that cannot happen, but the
+            # check is kept where it was proven. The kill came 5 to 25 s in,
+            # as the buffers between drained, so no fixed delay times it.
             def reload_in_stall():
                 begun = len(guest.transcript())
                 until = time.time() + STALL_S - 10

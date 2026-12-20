@@ -325,6 +325,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailring"
+version = "0.1.0"
+
+[[package]]
 name = "man"
 version = "0.1.0"
 dependencies = [
@@ -431,6 +435,7 @@ dependencies = [
  "keyseq",
  "log",
  "logring",
+ "mailring",
  "parttable",
  "syscall-abi",
  "uefi",

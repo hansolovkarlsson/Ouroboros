@@ -1173,26 +1173,36 @@ pub(crate) fn task_id_of(slot: usize) -> Option<u64> {
 const MSG_MAX: usize = syscall_abi::MSG_MAX_LEN as usize;
 const MSG_QUEUE_DEPTH: usize = syscall_abi::MSG_QUEUE_DEPTH as usize;
 
-/// One task's bounded mailbox - a tiny ring of pending messages.
-struct Mailbox {
-    msgs: [Message; MSG_QUEUE_DEPTH],
-    head: usize,
-    count: usize,
+/// The mailbox's senders: every task by slot, and the kernel (its
+/// supervisor's ping) as one more, [`KERNEL_MAIL_SENDER`].
+const MAIL_SENDERS: usize = NUM_TASKS + 1;
+const KERNEL_MAIL_SENDER: usize = NUM_TASKS;
+const _: () = assert!(
+    MSG_QUEUE_DEPTH == MAIL_SENDERS + syscall_abi::MSG_SHARED_PLACES as usize,
+    "a place for every sender, and the shared ones"
+);
+
+/// One task's mailbox: a FIFO ring with a place kept for every sender, so
+/// no one sender can fill it (`mailring`, `docs/roadmap/roadmap-mailbox.md`).
+/// Before it a mailbox was four places refused to anyone once full, and a
+/// program flooding `fsd` took the filesystem from every other program.
+type Mailbox = mailring::Ring<Message, MAIL_SENDERS, MSG_QUEUE_DEPTH>;
+
+const fn empty_mailbox() -> Mailbox {
+    mailring::Ring::new(Message { sender: 0, len: 0, cred: Cred::none(), data: [0; MSG_MAX] })
 }
 
-impl Mailbox {
-    const fn new() -> Self {
-        Mailbox {
-            msgs: [Message { sender: 0, len: 0, cred: Cred::none(), data: [0; MSG_MAX] };
-                MSG_QUEUE_DEPTH],
-            head: 0,
-            count: 0,
-        }
+/// Who `sender` (a slot, or `KERNEL_SENDER`) is to the mailbox's rule.
+fn mail_sender(sender: usize) -> usize {
+    if sender == syscall_abi::KERNEL_SENDER as usize {
+        KERNEL_MAIL_SENDER
+    } else {
+        sender
     }
 }
 
 static MAILBOXES: [SyncCell<Mailbox>; NUM_TASKS] =
-    [const { SyncCell::new(Mailbox::new()) }; NUM_TASKS];
+    [const { SyncCell::new(empty_mailbox()) }; NUM_TASKS];
 
 /// `MSG_SEND`'s core: deliver `data` to `dest`. The caller validates
 /// `dest` exists; this only enforces the size and depth bounds.
@@ -1238,18 +1248,22 @@ pub(crate) fn send_message(sender: usize, dest: usize, data: &[u8], call: u64) -
         }
     }
     let mailbox = unsafe { &mut *MAILBOXES[dest].get() };
-    if mailbox.count >= MSG_QUEUE_DEPTH {
+    // Written into its place where it lies, and only once the rule admits
+    // it, so a refused send copies nothing and no message is built on the
+    // stack (the review of #542). The bytes past `len` are a predecessor's
+    // and are never read: a receive copies `len`.
+    let placed = mailbox.push_with(mail_sender(sender), |msg| {
+        msg.sender = sender as u8;
+        msg.len = data.len() as u16;
+        // Bind the sender's credential to the message NOW. Reading it back
+        // at dequeue would read whoever occupies the slot by then - see
+        // SENDER_CREDS.
+        msg.cred = Cred { call, ..cred_of(sender) };
+        msg.data[..data.len()].copy_from_slice(data);
+    });
+    if placed.is_err() {
         return syscall_abi::MSG_ERR_FULL;
     }
-    let slot = (mailbox.head + mailbox.count) % MSG_QUEUE_DEPTH;
-    let msg = &mut mailbox.msgs[slot];
-    msg.sender = sender as u8;
-    msg.len = data.len() as u16;
-    // Bind the sender's credential to the message NOW. Reading it back at
-    // dequeue would read whoever occupies the slot by then - see SENDER_CREDS.
-    msg.cred = Cred { call, ..cred_of(sender) };
-    msg.data[..data.len()].copy_from_slice(data);
-    mailbox.count += 1;
     // A destination parked in NET_WAIT isn't in a Message wait, so the
     // direct-delivery path above didn't fire - but it *does* want to wake on
     // a queued message. Mark it runnable now so a client call reaches it this
@@ -1274,19 +1288,16 @@ pub(crate) fn send_message(sender: usize, dest: usize, data: &[u8], call: u64) -
 /// against.
 pub(crate) fn try_recv_message(task: usize, buf: u64, buf_len: u64) -> Option<u64> {
     let mailbox = unsafe { &mut *MAILBOXES[task].get() };
-    if mailbox.count == 0 {
-        return None;
-    }
-    let msg = mailbox.msgs[mailbox.head];
-    mailbox.head = (mailbox.head + 1) % MSG_QUEUE_DEPTH;
-    mailbox.count -= 1;
-    let copy_len = (msg.len as u64).min(buf_len) as usize;
-    let dst = buf as *mut u8;
-    for (k, &b) in msg.data[..copy_len].iter().enumerate() {
-        unsafe { core::ptr::write_volatile(dst.add(k), b) };
-    }
-    record_sender_cred(task, msg.cred);
-    Some(((msg.sender as u64) << 32) | copy_len as u64)
+    let (cred, packed) = mailbox.pop_with(|_, msg| {
+        let copy_len = (msg.len as u64).min(buf_len) as usize;
+        let dst = buf as *mut u8;
+        for (k, &b) in msg.data[..copy_len].iter().enumerate() {
+            unsafe { core::ptr::write_volatile(dst.add(k), b) };
+        }
+        (msg.cred, ((msg.sender as u64) << 32) | copy_len as u64)
+    })?;
+    record_sender_cred(task, cred);
+    Some(packed)
 }
 
 /// `MSG_REPLY`'s delivery, once [`reply_target`] has found `dest` blocked in
@@ -1314,9 +1325,7 @@ pub(crate) fn deliver_reply(server: usize, dest: usize, data: &[u8]) {
 /// paths (`exit`/`kill`), so a later occupant of the same slot can
 /// never receive a predecessor's messages.
 pub(crate) fn clear_mailbox(task: usize) {
-    let mailbox = unsafe { &mut *MAILBOXES[task].get() };
-    mailbox.head = 0;
-    mailbox.count = 0;
+    unsafe { (*MAILBOXES[task].get()).clear() };
 }
 
 /// Per-task argv store: the argument-vector blob a task was spawned with
@@ -2260,7 +2269,7 @@ pub(crate) fn ready_now(reason: WaitReason) -> Option<u64> {
 /// Whether `task`'s mailbox holds at least one queued message - the
 /// message half of `WaitReason::NetInput`'s wake condition.
 fn has_queued_message(task: usize) -> bool {
-    unsafe { (*MAILBOXES[task].get()).count > 0 }
+    unsafe { !(*MAILBOXES[task].get()).is_empty() }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3474,7 +3483,7 @@ pub unsafe fn on_tick(frame: *mut Context) {
                     if let Some(f) = from {
                         if f < STATES.len() {
                             // SAFETY: as above.
-                            let (state, queued) = unsafe { (*STATES[f].get(), (*MAILBOXES[f].get()).count) };
+                            let (state, queued) = unsafe { (*STATES[f].get(), (*MAILBOXES[f].get()).len()) };
                             match state {
                                 TaskState::Blocked(WaitReason::Message { from: ff, .. }) => crate::console::println!(
                                     "Ouroboros kernel:   task {f} is blocked receiving (from {ff:?}), {queued} queued"

@@ -505,7 +505,9 @@ pub fn note_pass(slot: usize) {
 /// - **Blocked, no ping outstanding**: count idle ticks; every
 ///   [`PING_INTERVAL`], ask the caller to inject one
 ///   ([`PingAction::Inject`]) and mark it outstanding. One ping outstanding
-///   at a time, so the server's 4-deep mailbox can never fill with pings.
+///   at a time. Pings that pile up anyway (ROADMAP.md, "A long loop's
+///   acks let pings pile up") take the kernel's own place in the mailbox
+///   and then its shared ones, never a place kept for a client.
 pub fn poll_ping(slot: usize, blocked: bool) -> PingAction {
     let reg = unsafe { &mut *REGISTRY.get() };
     let Some(e) = reg.entries.iter_mut().find(|e| e.slot == Some(slot)) else {
