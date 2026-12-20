@@ -12,7 +12,10 @@ the same day, by Hans's choice to fix it first ("fixing it now is
 probably the best approach"). Step 1, the `chachapoly` crate, was built
 the same day (#535), and step 2, the kernel's generator, after it. Step 3,
 the protocol engine, was built on 2026-12-17, and step 4, `sshd` on QEMU,
-the same day. Step 5 is next.**
+the same day. Step 5, `sshd` supervised, was built on 2026-12-18. Step 6,
+capacity and keepalive, was built on 2026-12-19 after the mailbox plan
+([`roadmap-mailbox.md`](roadmap-mailbox.md)) that Hans put first; its
+step 6b, the slow call (S4), is next.**
 
 ## Decisions for Hans
 
@@ -818,6 +821,40 @@ four questions for Hans (S1 to S4 below):
   a server's call chain ends in a live supervised server, for at most a
   bound, with a rig first (a 9P peer answering after 3 s, and a real
   deadlock still caught).
+
+**Built 2026-12-19, on QEMU** (`make test-ssh-capacity`, the rig first,
+six of its eleven checks failing on the `sshd` before it):
+- **S3:** the `SPAWNED_ID` syscall (82), the kernel's record of the task
+  a caller's last `SPAWN` started, kept per caller and cleared at each
+  `SPAWN`. `sshd` and `netd`'s `cpu` read it in place of `TASK_IDENTITY`
+  of the slot. `make test-spawn-owner`'s first step: a child killed
+  before the read is still named, a second child in the same slot is
+  named apart, a failed `SPAWN` answers `GET_ID_ERR`. Each half of the
+  kernel's change, removed, failed its own checks.
+- **The engine:** `Server::keepalive` and `unanswered_keepalives`, and
+  `refusal()`, which needs no engine. Two host tests, and two checks in
+  `make test-sshproto` against the Mac's `ssh`, each failing under its
+  own mutation. The refusing port first failed one run in three: closed
+  with the client's KEXINIT unread, the connection was reset and the
+  reset overtook the DISCONNECT. So a refusal is read until the client
+  closes, in the harness and in `sshd`.
+- **`sshd`:** two `Session`s, each with an engine (a second static) and
+  a 480 KiB ring, stepped by one loop that reads the listener every pass;
+  one mail pass sorts output by sender identity. A session whose client
+  stops reading holds up the other's output for at most `STALL_TICKS`,
+  since the mailbox is one FIFO. A third connection is refused, and
+  lingers for at most 5 s, in one of two places for it. While root's
+  `SSHOP_HOSTKEY` waits for the sessions to end, no connection is taken.
+  Keepalive counts intervals with nothing heard from the client, any
+  byte counting as an answer; the silent client of the rig was given up
+  on 240 s after it froze.
+- **`MAX_DIAL` 8.** `make test-net-dial` reads it off the source. Its
+  check 5 needed more refusals than `MAX_DIAL` inside 11 s, which nine
+  typed refusals do not make, and had not been able to fail since
+  `close_orphans` (2026-12-01): the window went, the refusals stayed.
+- `make test-ssh`, `test-sshd-restart` and `test-net-dial` pass.
+- **Not yet done:** Parallels has no networking, so step 6 is not
+  booted there; the board is step 8.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's

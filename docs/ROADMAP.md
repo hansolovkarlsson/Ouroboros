@@ -36,7 +36,8 @@ This document is the one to update first when direction changes.
 > can fill ([`roadmap-mailbox.md`](roadmap/roadmap-mailbox.md), planned
 > and built 2026-12-19, D1 to D5 as recommended, booted on Parallels and
 > the Pi the same day), since one flooding program could take the
-> filesystem from every other one. After SSH, the
+> filesystem from every other one. Step 6, capacity and keepalive, was
+> built the same day on QEMU; its 6b, the slow call, is next. After SSH, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
@@ -938,10 +939,13 @@ not yet checked on this tree are marked (predicted).
       QEMU, a command over SSH from the Mac's `ssh` (`make test-ssh`).
       **Step 5 done 2026-12-18:** `sshd` is the supervised server in slot
       6, listening once `sshkeygen` has made a host key and restarted after
-      a fault or a wedge (`make test-sshd-restart`). Step 6, capacity and
-      keepalive, is next; it also holds a known limit from the second
+      a fault or a wedge (`make test-sshd-restart`). **Step 6 done
+      2026-12-19 on QEMU:** two sessions at once, a third turned away with
+      "too many connections", a silent client given up on after three
+      keepalives, `MAX_DIAL` 8, and `SPAWNED_ID` for the spawn race (`make
+      test-ssh-capacity`). Step 6b is next, the known limit from the second
       review of #540: a call of `sshd`'s blocked past about 1.4 s gets it
-      restarted (`roadmap-ssh.md` step 6).
+      restarted (`roadmap-ssh.md` step 6, S4).
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now
@@ -5576,13 +5580,15 @@ in [`roadmap-completed.md`](roadmap-completed.md)):
   controls, each sending a byte and a FIN, and sleeps can so hold slots for
   as long as it runs, two programs the whole table. A bound wants a choice:
   a longer idle period for an unread held slot, or a larger table
-  (`MAX_DIAL` is 3). Raised by the third review of #509, 2026-12-02.
+  (`MAX_DIAL` was 3, and is 8 since SSH step 6 on 2026-12-19, which
+  raises the bar but does not remove it). Raised by the third review of
+  #509, 2026-12-02.
 - **A `serve` that keeps its accepts busy still holds the table.** The
   five-minute backstop (`dialslots::HELD_IDLE_TICKS`) counts quiet only:
   every `data` read, even one that gets nothing, and every segment from the
   peer reset a slot's clock. Accepted connections count against no clone
   limit, so one `serve` whose peers keep connections open with keepalives,
-  or which polls them, holds all three slots while it lives, and every
+  or which polls them, holds all eight slots (three before 2026-12-19) while it lives, and every
   other clone is refused `DISK_FULL`. Closing it wants a choice: count a
   handed-out accept against its task (the third review of #509 found that
   refused a `serve` a clone to dial out), reset the clock only when bytes

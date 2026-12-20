@@ -256,6 +256,7 @@ make test-spawn-memory        # a spawned program's memory given back in any ord
 make test-random              # RANDOM from the kernel's generator: reads differing within and across boots, unavailable unseeded
 make test-sshproto            # SSH's protocol engine on the host, the Mac's own ssh run against it, four controls refused (also in make test)
 make test-ssh                 # sshd on QEMU: the Mac's ssh runs commands as a user, 256 KiB byte for byte under rekeys, four logins refused
+make test-ssh-capacity        # sshd serves two sessions, turns a third away (too many connections), and gives up on a silent client after three keepalives
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
 make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
@@ -506,8 +507,9 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
   servers/accountd/  THE ACCOUNT SERVER, protected slot 5. Exists because a setuid binary CANNOT work here:
                      the shell reads the binary, so "this is setuid" would be a claim by a task the capability
                      model distrusts. One op (ACCTOP_PASSWD); it authorizes on SENDER_ID, never GET_ID(sender)
-  servers/sshd/      THE SSH SERVER, protected slot 6 (SSH steps 4 and 5): sshproto's engine on a /net/tcp listener on
-                     port 22, one connection at a time, one command each, spawned as the user who logged in by key.
+  servers/sshd/      THE SSH SERVER, protected slot 6 (SSH steps 4 to 6): sshproto's engine on a /net/tcp listener on
+                     port 22, two sessions at once (a third turned away), one command each, spawned as the user who
+                     logged in by key; a silent client given up on after three keepalives.
                      Never exits: it parks, or waits for a host key (sshkeygen tells it, SSHOP_HOSTKEY), holding no
                      netd slot until it has one; every message it takes is answered
   fileutils/         ls cat mkdir rmdir touch rm cp mv writeat chmod chown tree write more (cp/mv REFUSE an
