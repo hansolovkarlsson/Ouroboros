@@ -202,6 +202,13 @@ would. Checks:
 Against today's tree it must fail at the first check, the channel request
 refused. Its controls come with the code that passes it.
 
+*Built 2026-12-20, 12 checks.* Run on this branch before any terminal
+code, it failed at the first, as expected: the client logged `PTY
+allocation request failed on channel 0`. Check 4 first matched `task N
+killed`, which is the `KILL` syscall's line; a Ctrl-C prints `Ctrl+C -
+foreground task N terminated` (`tasks.rs`, `on_tick`), and the check was
+corrected before the run.
+
 **7c. Terminal 0 as a table, with nothing else changed.** The owner, the
 root, the pending kill and the queue indexed by terminal, with only
 terminal 0 existing, and each task's terminal recorded (always 0). A

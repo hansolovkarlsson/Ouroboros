@@ -257,6 +257,7 @@ make test-random              # RANDOM from the kernel's generator: reads differ
 make test-sshproto            # SSH's protocol engine on the host, the Mac's own ssh run against it, four controls refused (also in make test)
 make test-ssh                 # sshd on QEMU: the Mac's ssh runs commands as a user, 256 KiB byte for byte under rekeys, four logins refused
 make test-ssh-capacity        # sshd serves two sessions, turns a third away (too many connections), and gives up on a silent client after three keepalives
+make test-ssh-shell           # a shell over SSH through a terminal in the kernel: the Mac's ssh -tt under a pty, a line, more, Ctrl-C, a resize, two sessions, logout, hangup
 make test-proc-cpus           # /proc/cpus, the cores that take tasks as a file
 make test-boot-log            # the boot log's ring, dumped by QEMU's monitor, against the serial capture byte for byte; and /proc/log, read on the console, over the export and refused to a user
 make test-stack-free          # a stack's never-written bytes, counted by the kernel and read as /proc/<n>/stackfree
