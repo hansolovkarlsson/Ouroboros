@@ -11,6 +11,22 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**`sshd` serves two sessions, and gives up on a client that is gone
+(2026-12-19).** It served one connection at a time, so a second `ssh`
+waited behind the first and was dropped by `netd` after 12 s. Now two
+sessions run at once, and a third connection is told "too many
+connections" (OpenSSH prints `Received disconnect ...: 12: too many
+connections`) and closed; while `sshd` waits to read a new host key, a
+connection is told that instead. A client quiet for 60 s is asked whether it is
+there with OpenSSH's own keepalive request, and one that answers none of
+three is closed and its command ended: a laptop that sleeps or a cable
+pulled no longer holds a session for good. `netd` has eight `/net/tcp`
+slots, up from three, so `sshd`'s listener and sessions leave room for
+`dial`, `serve` and mounts. A new syscall, `SPAWNED_ID`, answers the
+identity of the task a `spawn` started, which `sshd` and `netd`'s remote
+execution use, so a command that ends at once can never be confused with
+the next task to take its slot. `make test-ssh-capacity` is the rig.
+
 **No one program can fill a server's mailbox (2026-12-19).** A mailbox
 held four messages and refused anyone once full, and every program may
 send to the servers, so one program sending as fast as it could took the

@@ -257,6 +257,16 @@ pub fn task_identity(slot: u64) -> u64 {
     syscall(syscall_abi::TASK_IDENTITY, slot)
 }
 
+/// The packed identity of the task this task's last `SPAWN` started, or
+/// [`GET_ID_ERR`](syscall_abi::GET_ID_ERR) if that `SPAWN` failed. Read it
+/// right after the `SPAWN`, in place of [`task_identity`] of the slot it
+/// answered: the kernel recorded it inside the `SPAWN`, so a child that has
+/// already ended, its slot given to another task, is still named, not the
+/// stranger (`SPAWNED_ID`, SSH step 6).
+pub fn spawned_identity() -> u64 {
+    syscall(syscall_abi::SPAWNED_ID, 0)
+}
+
 /// The supplementary group list captured alongside [`sender_id`]. Returns how
 /// many gids the sender actually had (which may exceed `out`), or `None` if no
 /// message has been received.

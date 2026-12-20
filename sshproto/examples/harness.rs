@@ -7,7 +7,10 @@
 //! its public half to `<host-key-out>` as a `known_hosts` key (`ssh-ed25519
 //! <base64>`), listens on a port the system picks, prints `port N` on
 //! stdout, and serves connections one at a time until killed. Only the user
-//! `test` may log in, with a key in `<authorized_keys>`.
+//! `test` may log in, with a key in `<authorized_keys>`. A second port,
+//! printed as `refuse-port N` on the next line, answers every connection
+//! with `sshproto::refusal` (too many connections) and closes it: what
+//! `sshd` sends a third connection (SSH step 6, S2).
 //!
 //! **It runs no host command.** A session's command is one of four
 //! built-ins, enough to check what the protocol carries:
@@ -15,6 +18,8 @@
 //! - `exit N`: no output, status N;
 //! - `count N`: N bytes, byte i being `i % 251`, status 0;
 //! - `bytes`: reads its input to the end and prints how many bytes it had;
+//! - `keepalive`: sends the engine's `keepalive@openssh.com` request, and
+//!   prints `keepalive answered` once the client has answered it (D8);
 //! - anything else: `harness: CMD: not found` on stderr, status 127.
 
 use std::io::{Read, Write};
@@ -44,6 +49,8 @@ struct Command {
     status: u32,
     /// `bytes`: the output waits for the input's end.
     counting: Option<usize>,
+    /// `keepalive`: the output waits for the client's answer.
+    waiting: bool,
 }
 
 fn command(line: &[u8]) -> Command {
@@ -51,7 +58,7 @@ fn command(line: &[u8]) -> Command {
     let mut words = text.split_whitespace();
     let name = words.next().unwrap_or("");
     let rest: Vec<&str> = words.collect();
-    let mut c = Command { out: Vec::new(), err: Vec::new(), status: 0, counting: None };
+    let mut c = Command { out: Vec::new(), err: Vec::new(), status: 0, counting: None, waiting: false };
     match (name, rest.as_slice()) {
         ("echo", w) => {
             c.out = format!("{}\n", w.join(" ")).into_bytes();
@@ -61,6 +68,8 @@ fn command(line: &[u8]) -> Command {
             c.out = (0..n.parse::<usize>().unwrap()).map(|i| (i % 251) as u8).collect();
         }
         ("bytes", []) => c.counting = Some(0),
+        // Its line is set once the client answers (see `session`).
+        ("keepalive", []) => c.waiting = true,
         _ => {
             c.err = format!("harness: {text}: not found\n").into_bytes();
             c.status = 127;
@@ -81,6 +90,8 @@ fn session(stream: &mut TcpStream, host: &mut HarnessHost, secret: &[u8; 32]) {
     let mut server = Server::new();
     server.start(secret, host);
     let mut cmd: Option<Command> = None;
+    // A keepalive asked and not yet answered.
+    let mut asked = false;
     let (mut out_sent, mut err_sent, mut finished) = (0, 0, false);
     let mut buf = vec![0u8; 65536];
     loop {
@@ -110,6 +121,10 @@ fn session(stream: &mut TcpStream, host: &mut HarnessHost, secret: &[u8; 32]) {
                         eprintln!("harness: exec {:?} as {:?}", String::from_utf8_lossy(&line),
                             String::from_utf8_lossy(server.user().unwrap_or(b"?")));
                         cmd = Some(command(&line));
+                        if line == b"keepalive" {
+                            asked = server.keepalive();
+                            eprintln!("harness: keepalive sent: {asked}");
+                        }
                     }
                     Ok(Some(Event::Data(d))) => {
                         if let Some(Command { counting: Some(k), .. }) = cmd.as_mut() {
@@ -132,10 +147,18 @@ fn session(stream: &mut TcpStream, host: &mut HarnessHost, secret: &[u8; 32]) {
                 }
             }
         }
+        if asked && server.unanswered_keepalives() == 0 {
+            asked = false;
+            eprintln!("harness: keepalive answered");
+            if let Some(c) = cmd.as_mut() {
+                c.waiting = false;
+                c.out = b"keepalive answered\n".to_vec();
+            }
+        }
         if let Some(c) = cmd.as_mut() {
             // As much as the window lets through, flushing as it goes; a
             // read waits only once the window (or a rekey) stops it.
-            while c.counting.is_none() && !finished {
+            while c.counting.is_none() && !c.waiting && !finished {
                 let e = server.send_stderr(&c.err[err_sent..]);
                 let o = server.send_data(&c.out[out_sent..]);
                 err_sent += e;
@@ -174,8 +197,27 @@ fn main() {
         .expect("host key out");
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let refuser = TcpListener::bind("127.0.0.1:0").expect("bind");
     println!("port {}", listener.local_addr().unwrap().port());
+    println!("refuse-port {}", refuser.local_addr().unwrap().port());
     std::io::stdout().flush().unwrap();
+    std::thread::spawn(move || {
+        for stream in refuser.incoming().flatten() {
+            let mut out = [0u8; 256];
+            let n = sshproto::refusal(&mut out, sshproto::DISCONNECT_TOO_MANY_CONNECTIONS, b"too many connections")
+                .expect("a refusal fits");
+            let mut s = stream;
+            let _ = s.write_all(&out[..n]);
+            // Our half closed, then the client read to its end: closing with
+            // its bytes unread resets the connection, and the reset can
+            // overtake the DISCONNECT (one run in three lost it).
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut sink = [0u8; 1024];
+            while matches!(s.read(&mut sink), Ok(k) if k > 0) {}
+            eprintln!("harness: refused a connection: too many connections");
+        }
+    });
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {

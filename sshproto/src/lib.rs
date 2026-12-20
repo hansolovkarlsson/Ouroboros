@@ -79,6 +79,47 @@ pub struct Error(pub &'static str);
 /// Our version line, without its CR LF.
 pub const VERSION: &[u8] = b"SSH-2.0-Ouroboros_sshproto_0.1";
 
+/// RFC 4253 section 11.1's reason for [`refusal`]: the server has as many
+/// connections as it serves. 12, not 4, which is `SSH_DISCONNECT_RESERVED`
+/// and which this was until the review of #543: OpenSSH prints whatever
+/// number it is sent, so nothing that ran it could tell.
+pub const DISCONNECT_TOO_MANY_CONNECTIONS: u32 = 12;
+
+/// The bytes that turn a connection away before anything is exchanged:
+/// our version line, then a `SSH_MSG_DISCONNECT` with `reason` and `why`,
+/// in the binary packet format with no cipher, as every packet is before
+/// the first NEWKEYS. OpenSSH prints it as `Received disconnect from ...:
+/// <reason>: <why>`. Written into `out`, its length returned; `None` when
+/// `out` is too small or `why` too long. No engine is needed: `sshd` sends
+/// it while both of its engines serve (SSH step 6, S2).
+pub fn refusal(out: &mut [u8], reason: u32, why: &[u8]) -> Option<usize> {
+    if why.len() > 200 {
+        return None;
+    }
+    let line = VERSION.len() + 2;
+    // The payload: the message, the reason, `why`, an empty language tag.
+    let p = 1 + 4 + 4 + why.len() + 4;
+    let mut pad = 8 - (5 + p) % 8;
+    if pad < 4 {
+        pad += 8;
+    }
+    let len = 1 + p + pad;
+    let total = line + 4 + len;
+    if out.len() < total {
+        return None;
+    }
+    out[..VERSION.len()].copy_from_slice(VERSION);
+    out[VERSION.len()..line].copy_from_slice(b"\r\n");
+    let o = line;
+    out[o..o + 4].copy_from_slice(&(len as u32).to_be_bytes());
+    out[o + 4] = pad as u8;
+    let mut w = Writer::new(&mut out[o + 5..o + 5 + p]);
+    w.byte(MSG_DISCONNECT).u32(reason).string(why).string(b"");
+    w.ok()?;
+    out[o + 5 + p..total].fill(0);
+    Some(total)
+}
+
 /// The largest packet length field accepted. RFC 4253 section 6.1 says
 /// every implementation must handle packets of 35000 bytes in all; this
 /// bounds the length field at that, so a whole packet, with the length
@@ -151,7 +192,9 @@ const MSG_CHANNEL_FAILURE: u8 = 100;
 const DISCONNECT_PROTOCOL_ERROR: u32 = 2;
 const DISCONNECT_KEY_EXCHANGE_FAILED: u32 = 3;
 const DISCONNECT_MAC_ERROR: u32 = 5;
-const DISCONNECT_SERVICE_NOT_AVAILABLE: u32 = 7;
+/// RFC 4253 section 11.1: also `sshd`'s reason for a connection it turns
+/// away while it reads its host key again.
+pub const DISCONNECT_SERVICE_NOT_AVAILABLE: u32 = 7;
 const DISCONNECT_NO_MORE_AUTH_METHODS: u32 = 14;
 
 // Channel open failures (RFC 4254 section 5.1).
@@ -283,6 +326,9 @@ pub struct Server {
     user: [u8; USER_MAX],
     user_len: usize,
     channel: Channel,
+    /// `keepalive@openssh.com` requests sent since the client last answered
+    /// one (D8).
+    keepalives: u32,
 }
 
 impl Server {
@@ -320,6 +366,7 @@ impl Server {
             user_len: 0,
             channel: Channel::NONE,
             auth_requests: 0,
+            keepalives: 0,
         }
     }
 
@@ -354,6 +401,7 @@ impl Server {
         self.auth_requests = 0;
         self.user_len = 0;
         self.channel = Channel::NONE;
+        self.keepalives = 0;
         let key = SigningKey::from_secret(host_secret);
         self.host_public = key.public();
         self.host_key = Some(key);
@@ -440,6 +488,34 @@ impl Server {
     /// The same for the command's standard error.
     pub fn send_stderr(&mut self, data: &[u8]) -> usize {
         self.send_channel_data(data, Some(1))
+    }
+
+    /// Asks the client to show it is there: a `keepalive@openssh.com`
+    /// global request with want-reply, which OpenSSH always answers
+    /// (`REQUEST_FAILURE`, as it knows no such request), the way OpenSSH's
+    /// own `ClientAliveInterval` asks (D8). `false`, with nothing sent,
+    /// before login, during a key exchange, with no room, or once the
+    /// connection is over; the caller asks again at its next interval.
+    pub fn keepalive(&mut self) -> bool {
+        if !self.live || self.stage != Stage::Connected || self.kex.active || self.room() < OVERHEAD + 64 {
+            return false;
+        }
+        if self
+            .send(|w| {
+                w.byte(MSG_GLOBAL_REQUEST).string(b"keepalive@openssh.com").boolean(true);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        self.keepalives += 1;
+        true
+    }
+
+    /// How many [`Server::keepalive`] requests have gone unanswered: since
+    /// the client last sent a `REQUEST_SUCCESS` or `REQUEST_FAILURE`.
+    pub fn unanswered_keepalives(&self) -> u32 {
+        self.keepalives
     }
 
     /// Ends the command: EOF, its exit status and the channel's close.
@@ -621,7 +697,11 @@ impl Server {
                 }
                 Ok(Got::Nothing)
             }
-            MSG_REQUEST_SUCCESS | MSG_REQUEST_FAILURE => Ok(Got::Nothing),
+            // The answers to our keepalives: the client is there.
+            MSG_REQUEST_SUCCESS | MSG_REQUEST_FAILURE => {
+                self.keepalives = 0;
+                Ok(Got::Nothing)
+            }
             MSG_CHANNEL_OPEN => self.on_channel_open(start, len),
             MSG_CHANNEL_WINDOW_ADJUST..=MSG_CHANNEL_FAILURE => self.on_channel(msg, start, len),
             _ => {
@@ -1475,6 +1555,55 @@ mod tests {
         assert!(st.ends_with(&[0, 0, 0, 3]));
         c.expect(MSG_CHANNEL_CLOSE);
         assert_eq!(c.error, None);
+    }
+
+    #[test]
+    fn a_keepalive_is_asked_after_login_and_counted_until_answered() {
+        let mut c = Client::new();
+        assert!(!c.server.keepalive(), "a keepalive before login");
+        let mut c2 = Client::logged_in();
+        assert!(c2.server.keepalive());
+        assert!(c2.server.keepalive());
+        assert_eq!(c2.server.unanswered_keepalives(), 2);
+        c2.feed(&[]);
+        for _ in 0..2 {
+            let req = c2.expect(MSG_GLOBAL_REQUEST);
+            let mut r = Reader::new(&req[1..]);
+            assert_eq!(r.string(), Some(&b"keepalive@openssh.com"[..]));
+            assert_eq!(r.boolean(), Some(true));
+        }
+        c2.send_packet(&payload(|w| {
+            w.byte(MSG_REQUEST_FAILURE);
+        }));
+        assert_eq!(c2.server.unanswered_keepalives(), 0);
+        assert_eq!(c2.error, None);
+        // A new connection starts at none.
+        assert!(c2.server.keepalive());
+        c2.server.start(&HOST_SECRET, &mut c.host);
+        assert_eq!(c2.server.unanswered_keepalives(), 0);
+    }
+
+    #[test]
+    fn a_refusal_is_a_version_line_and_a_plain_disconnect() {
+        let mut out = [0u8; 256];
+        let n = refusal(&mut out, DISCONNECT_TOO_MANY_CONNECTIONS, b"too many connections").unwrap();
+        let line = VERSION.len() + 2;
+        assert_eq!(&out[..line - 2], VERSION);
+        assert_eq!(&out[line - 2..line], b"\r\n");
+        let len = u32::from_be_bytes(out[line..line + 4].try_into().unwrap()) as usize;
+        assert_eq!(line + 4 + len, n);
+        assert_eq!((4 + len) % 8, 0, "a whole number of blocks");
+        let pad = out[line + 4] as usize;
+        assert!(pad >= 4);
+        let payload = &out[line + 5..line + 4 + len - pad];
+        let mut r = Reader::new(payload);
+        assert_eq!(r.byte(), Some(MSG_DISCONNECT));
+        // RFC 4253 section 11.1: SSH_DISCONNECT_TOO_MANY_CONNECTIONS.
+        assert_eq!(r.u32(), Some(12));
+        assert_eq!(r.string(), Some(&b"too many connections"[..]));
+        assert_eq!(r.string(), Some(&b""[..]));
+        assert!(refusal(&mut out[..40], 4, b"too many connections").is_none());
+        assert!(refusal(&mut out, 4, &[b'x'; 201]).is_none());
     }
 
     #[test]

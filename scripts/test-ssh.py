@@ -57,8 +57,8 @@ second, whose race no run here has hit:
 - `id` + ESC + `[2J`: 127, the escape shown as `?` to the client and on
   the console;
 - `ssh -N`, a login that asks for no command: closed at 60 s, and the
-  next connection served. Not queued behind it: netd drops a connection
-  sshd has not taken after 12 s, a matter for step 6.
+  next connection served. Not one made during it: that is
+  test-ssh-capacity's (SSH step 6), which serves two at once.
 
 The controls, each refused:
 - a client key not in authorized_keys: `Permission denied (publickey)`;
@@ -290,8 +290,7 @@ def main() -> int:
             results["faults"] = [client.ssh("stackprobe 200") for _ in range(5)]
             results["long"] = client.ssh("a" * 300)
             results["escape"] = client.ssh("id\x1b[2J")
-            # Not queued behind it: netd reaps a connection sshd has not
-            # taken after 12 s, a capacity matter for step 6.
+            # A connection beside it is test-ssh-capacity's (step 6).
             idle, idle_start = client.idle()
             # Root's SSHOP_HOSTKEY during that login: answered at once, not
             # when the connection ends (the review of #540: sshd read no
@@ -441,11 +440,11 @@ def main() -> int:
     checks.append(("the supervisor never restarted sshd", not restarts, f"{restarts}"))
     r = results.get("reload in stall")
     checks.append(("`sshkeygen reload` while a command's output is held is answered within 10 s",
-                   r is not None and r[0] < 10 and "serving a connection" in r[1],
+                   r is not None and r[0] < 10 and "serving connections" in r[1],
                    "not run" if r is None else f"{r[0]:.1f} s, {r[1].strip()[-160:]!r}"))
     r = results.get("reload during login")
     checks.append(("`sshkeygen reload` during a login with no command is answered within 10 s",
-                   r is not None and r[0] and r[1] < 10 and "serving a connection" in r[2],
+                   r is not None and r[0] and r[1] < 10 and "serving connections" in r[2],
                    "not run" if r is None else f"{r[1]:.1f} s, {r[2].strip()[-160:]!r}"))
     r = results.get("reload 644")
     checks.append(("`sshkeygen reload` with the key mode 644: sshd says why, and refuses connections",
@@ -459,7 +458,7 @@ def main() -> int:
     r = results.get("rekey")
     checks.append(("root runs `sshkeygen -f` over SSH: it ends, and sshd says it takes the key after",
                    r is not None and r[0] == 0 and b"sshkeygen: ssh-ed25519" in r[1]
-                   and b"sshkeygen: sshd: serving a connection" in r[1],
+                   and b"sshkeygen: sshd: serving connections" in r[1],
                    "not run" if r is None else f"exit {r[0]}, stdout {r[1][-200:]!r}, stderr {r[2][-200:]!r}"))
     for name, (good, detail) in [
         ("the next connection presents the new key: the old one is refused", ok("old key", 255, None, r"Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED")),

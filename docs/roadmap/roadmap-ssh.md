@@ -12,7 +12,10 @@ the same day, by Hans's choice to fix it first ("fixing it now is
 probably the best approach"). Step 1, the `chachapoly` crate, was built
 the same day (#535), and step 2, the kernel's generator, after it. Step 3,
 the protocol engine, was built on 2026-12-17, and step 4, `sshd` on QEMU,
-the same day. Step 5 is next.**
+the same day. Step 5, `sshd` supervised, was built on 2026-12-18. Step 6,
+capacity and keepalive, was built on 2026-12-19 after the mailbox plan
+([`roadmap-mailbox.md`](roadmap-mailbox.md)) that Hans put first; its
+step 6b, the slow call (S4), is next.**
 
 ## Decisions for Hans
 
@@ -766,6 +769,111 @@ Each control failed as it should:
   `SENDER_ID`, or the export's proxied uid). `serve` and `sshd` say
   which. Four host tests in `dialslots`, and `make test-net-dial`'s
   announce checks on QEMU.
+
+**Read 2026-12-19, before step 6's code.** What the step touches, and
+four questions for Hans (S1 to S4 below):
+- **Two sessions need `sshd` restructured.** `session()` holds the whole
+  loop for one connection, and the listener is read only between
+  connections. Two at once means each connection's state (its engine,
+  its command, its output ring, `pend` and `side`) stepped from the one
+  loop, and the mailbox's messages sorted to a session by the sender's
+  task identity, as one session's already are.
+- **Memory.** The engine is about 85 KB of `.bss` (`size`: text 107877,
+  bss 85608), so a second costs 85 KB more. Images in the supervisor's
+  768 KB arena are files, not `.bss`, and the five come to 565 KB, so the
+  arena is untouched. The heap is 1 MiB and holds the two 24 KB file
+  buffers and `OUT_RING`, 512 KiB: two rings of 512 KiB do not fit, two
+  of 480 KiB do.
+- **A connection waiting behind a busy `sshd`** (found under step 4) is
+  reaped by `netd` after 12 s, since `sshd` reads `listen` only between
+  connections. With every connection taken at once, as two sessions
+  need, it no longer waits: a third is taken and refused (S2).
+- **The engine has no keepalive.** `sshproto` takes a
+  `REQUEST_SUCCESS` or `REQUEST_FAILURE` and drops it; D8 needs it to
+  send `keepalive@openssh.com` with want-reply and count the answers.
+  OpenSSH answers it with `REQUEST_FAILURE`, which counts.
+- **Accepted connections are not clones** (`dialslots::counts_against`),
+  so the listener and two sessions are within `CLONES_PER_TASK` (2).
+  `MAX_DIAL` is `netd`'s `const` at 3, asserted `<= 10`.
+- **The spawn race** (found under step 4): `sshd` reads a command's
+  identity by `TASK_IDENTITY` after `SPAWN` answers a slot, so a slot
+  freed and refilled between them is followed as the command: `sshd`
+  would send its output to the wrong session and `KILL_ID` a stranger's
+  task when the client goes. `netd`'s `cpu` reads it the same way. Two
+  sessions double `sshd`'s spawns (S3).
+- **The slow call** (above): a kernel rule that paused the ping while a
+  server's call chain ended in a running supervised server was built
+  and set aside on 2026-09-27 (`ROADMAP.md`, "Should the kernel, not each
+  server, know a waiting server is alive?"): a callee that blocks briefly
+  now and then kept the caller's pause on, so neither detector fired. It
+  needs a bound on the pause (S4).
+
+**Settled by Hans the same day, each as recommended:**
+- **S1:** two engines (the second a static, 85 KB more `.bss`) and an
+  output ring of 480 KiB a session.
+- **S2:** a third connection is taken and answered with `sshd`'s
+  identification line and an unencrypted `SSH_MSG_DISCONNECT`, reason 4,
+  "too many connections", then closed. *Corrected by the review of #543:
+  RFC 4253's `SSH_DISCONNECT_TOO_MANY_CONNECTIONS` is 12, and 4 is
+  `RESERVED`; the recommendation had the number wrong, and the code sends
+  12.*
+- **S3:** the spawn race is fixed in this step: a spawn that answers the
+  new task's identity, slot and generation together, used by `sshd` and
+  `netd`'s `cpu`, with a rig.
+- **S4:** the slow call is step 6b, after the rest: the ping paused while
+  a server's call chain ends in a live supervised server, for at most a
+  bound, with a rig first (a 9P peer answering after 3 s, and a real
+  deadlock still caught).
+
+**Built 2026-12-19, on QEMU** (`make test-ssh-capacity`, the rig first,
+six of its eleven checks failing on the `sshd` before it):
+- **S3:** the `SPAWNED_ID` syscall (82), the kernel's record of the task
+  a caller's last `SPAWN` started, kept per caller and cleared at each
+  `SPAWN`. `sshd` and `netd`'s `cpu` read it in place of `TASK_IDENTITY`
+  of the slot. `make test-spawn-owner`'s first step: a child killed
+  before the read is still named, a second child in the same slot is
+  named apart, a failed `SPAWN` answers `GET_ID_ERR`. Each half of the
+  kernel's change, removed, failed its own checks.
+- **The engine:** `Server::keepalive` and `unanswered_keepalives`, and
+  `refusal()`, which needs no engine. Two host tests, and two checks in
+  `make test-sshproto` against the Mac's `ssh`, each failing under its
+  own mutation. The refusing port first failed one run in three: closed
+  with the client's KEXINIT unread, the connection was reset and the
+  reset overtook the DISCONNECT. So a refusal is read until the client
+  closes, in the harness and in `sshd`.
+- **`sshd`:** two `Session`s, each with an engine (a second static) and
+  a 480 KiB ring, stepped by one loop that reads the listener every pass;
+  one mail pass sorts output by sender identity. A session whose client
+  stops reading holds up the other's output for at most `STALL_TICKS`,
+  since the mailbox is one FIFO. A third connection is refused, and
+  lingers for at most 5 s, in one of two places for it. While root's
+  `SSHOP_HOSTKEY` waits for the sessions to end, a connection is turned
+  away with reason 7, "reading its host key again" (the review of #543:
+  left unread, netd reset each after 12 s).
+  Keepalive counts intervals with nothing heard from the client, any
+  byte counting as an answer; the silent client of the rig was given up
+  on 240 s after it froze. The line that closes it says how many
+  keepalives were really sent, since the engine sends none during a key
+  exchange or with its buffer full.
+- **The review of #543** also found that `SPAWNED_ID` kept the last child
+  after a `SPAWN` the owner check refused (the record was cleared past
+  that check), now cleared first, with a refused case in `stageprobe
+  identity`.
+- **`MAX_DIAL` 8.** `make test-net-dial` reads it off the source. Its
+  check 5 needed more refusals than `MAX_DIAL` inside 11 s, which nine
+  typed refusals do not make, and had not been able to fail since
+  `close_orphans` (2026-12-01): the window went, the refusals stayed.
+- `make test-ssh`, `test-sshd-restart` and `test-net-dial` pass.
+- **Not yet done:** Parallels has no networking, so step 6 is not
+  booted there; the board is step 8.
+- **Found by the review of #543, not fixed here:** `sshd` (and `netd`'s
+  `cpu`) `DELEGATE`s netd's capability to the new command by slot, right
+  after the `SPAWN`: the race `SPAWNED_ID` closed for the identity read.
+  A command that ends at once, on another core, can have its slot taken
+  by another task's spawn first, and that task is given the grant meant
+  for the command. A kernel change: a `DELEGATE` that names the identity
+  and is refused for any other task, or the grant made by the `SPAWN`
+  itself. Wanted before the board (step 8), beside step 6b.
 
 **7. Terminals in the kernel (D6(b)).** This is the largest step and the
 riskiest, so it gets its own sub-plan before code, written once step 0's

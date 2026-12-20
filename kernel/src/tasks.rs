@@ -1105,6 +1105,37 @@ fn cred_of(task: usize) -> Cred {
 /// took its slot and is calling the same server. The rule until 2026-10-09
 /// was "the caller is blocked calling me", which both of those passed.
 static CURRENT_CALLS: [AtomicU64; NUM_TASKS] = [const { AtomicU64::new(0) }; NUM_TASKS];
+/// The packed identity of the task each slot's occupant last spawned, set
+/// inside the `SPAWN` that started it and read by `SPAWNED_ID`; `GET_ID_ERR`
+/// before a `SPAWN` and after a failed one. A child that ends at once, its
+/// slot then refilled, is still named here, which a `TASK_IDENTITY` read
+/// after the `SPAWN` was not (S3 of `roadmap-ssh.md`).
+static SPAWNED: [AtomicU64; NUM_TASKS] = [const { AtomicU64::new(syscall_abi::GET_ID_ERR) }; NUM_TASKS];
+
+/// `parent`'s next `SPAWN` begins: what it last spawned is forgotten, so a
+/// failure answers `GET_ID_ERR` and not the child before.
+pub(crate) fn forget_spawned(parent: usize) {
+    if parent < NUM_TASKS {
+        SPAWNED[parent].store(syscall_abi::GET_ID_ERR, Ordering::Relaxed);
+    }
+}
+
+/// `parent` has just spawned `child`, which is live: its identity kept.
+pub(crate) fn record_spawned(parent: usize, child: usize) {
+    if parent < NUM_TASKS {
+        SPAWNED[parent].store(task_id_of(child).unwrap_or(syscall_abi::GET_ID_ERR), Ordering::Relaxed);
+    }
+}
+
+/// `SPAWNED_ID`'s answer for `parent`.
+pub(crate) fn spawned_id(parent: usize) -> u64 {
+    if parent < NUM_TASKS {
+        SPAWNED[parent].load(Ordering::Relaxed)
+    } else {
+        syscall_abi::GET_ID_ERR
+    }
+}
+
 /// The next call number. Starts at 1 so that 0 never names a call.
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
@@ -2616,6 +2647,7 @@ fn end_task(i: TaskIndex, final_state: TaskState) {
     crate::syscall::release_staging_of(i);
     crate::fbdev::server_ended(i as u64);
     CURRENT_CALLS[i].store(0, Ordering::Relaxed);
+    SPAWNED[i].store(syscall_abi::GET_ID_ERR, Ordering::Relaxed);
 
     unsafe { *STATES[i].get() = final_state };
     unsafe { *REGIONS[i].get() = (0, 0) };

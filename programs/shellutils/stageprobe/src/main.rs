@@ -40,6 +40,19 @@
 //!                                 the end; a refused spawn says its code
 //!                                 and exits 6
 //! stageprobe nap                  churn's child: sleep until killed
+//! stageprobe identity            SPAWNED_ID (SSH step 6, S3): spawn a `nap`
+//!                                 child, kill it before reading anything,
+//!                                 so its slot is free (as one that faulted
+//!                                 at once is, without a fault line in
+//!                                 QEMU's trace), then a `nap` child that
+//!                                 takes a free slot, then a SPAWN that
+//!                                 fails. One line:
+//!                                 `identity gone <id> slot <s> now <id>
+//!                                 refilled <id> slot <s> failed <id>`:
+//!                                 what SPAWNED_ID named for the gone child,
+//!                                 its slot, what TASK_IDENTITY reads there
+//!                                 after it ended, the same two for the nap
+//!                                 child, and SPAWNED_ID after the failure
 //! ```
 //!
 //! `churn` is for `make test-spawn-memory`: until 2026-12-16 a region ended
@@ -61,7 +74,7 @@ const GIVE_UP_US: u64 = 40_000_000;
 static CHUNK: [u8; 16] = *b"stageprobe-chunk";
 
 fn usage(target: u64) -> ! {
-    ulib::write_out(target, b"usage: stageprobe hold <ms> [abandon] | check <ms> | over | sparse <total> | churn <rounds> | nap\r\n");
+    ulib::write_out(target, b"usage: stageprobe hold <ms> [abandon] | check <ms> | over | sparse <total> | churn <rounds> | nap | identity\r\n");
     ulib::end_of_stream(target);
     ulib::exit(2);
 }
@@ -109,8 +122,12 @@ pub extern "C" fn _start() -> ! {
         b"sparse" => 3,
         b"churn" => 4,
         b"nap" => 5,
+        b"identity" => 6,
         _ => usage(target),
     };
+    if mode == 6 {
+        identity(target, me);
+    }
     if mode == 5 {
         // Blocked, not spinning, so a kill ends it where it sleeps.
         loop {
@@ -226,6 +243,11 @@ const SELF_PATH: &str = "/bin/STAGEPROBE";
 /// Spawn one `stageprobe nap` from `image`: the staging, the argv, the
 /// `SPAWN`. Its answer: the child's slot, or the kernel's code.
 fn spawn_nap(image: &[u8]) -> u64 {
+    spawn_child(image, b"nap")
+}
+
+/// Spawn one `stageprobe <word>` from `image`.
+fn spawn_child(image: &[u8], mode: &[u8]) -> u64 {
     let mut offset = 0usize;
     while offset < image.len() {
         let end = (offset + 512).min(image.len());
@@ -244,7 +266,7 @@ fn spawn_nap(image: &[u8]) -> u64 {
     let mut w = 0usize;
     blob[w..w + 4].copy_from_slice(&2u32.to_le_bytes());
     w += 4;
-    for word in [&b"stageprobe"[..], &b"nap"[..]] {
+    for word in [&b"stageprobe"[..], mode] {
         blob[w..w + 4].copy_from_slice(&(word.len() as u32).to_le_bytes());
         w += 4;
         blob[w..w + word.len()].copy_from_slice(word);
@@ -278,7 +300,71 @@ fn end_child(target: u64, me: u64, child: u64) {
     ulib::exit(7);
 }
 
-fn churn(target: u64, me: u64, rounds: u64) -> ! {
+/// SPAWNED_ID against TASK_IDENTITY read after the spawn (S3 of
+/// `roadmap-ssh.md`): see the module doc's `identity`.
+fn identity(target: u64, me: u64) -> ! {
+    let image = read_self(target, me);
+    let gone_slot = spawn_child(image, b"nap");
+    if gone_slot >= syscall_abi::FS_ERR_MIN {
+        say(target, me, b"first child refused, code ", Some(gone_slot));
+        ulib::end_of_stream(target);
+        ulib::exit(6);
+    }
+    // Gone, and its slot free, before its identity is read.
+    end_child(target, me, gone_slot);
+    let gone = ulib::syscall(syscall_abi::SPAWNED_ID, 0);
+    let now = ulib::syscall(syscall_abi::TASK_IDENTITY, gone_slot);
+    let nap_slot = spawn_child(image, b"nap");
+    if nap_slot >= syscall_abi::FS_ERR_MIN {
+        say(target, me, b"nap child refused, code ", Some(nap_slot));
+        ulib::end_of_stream(target);
+        ulib::exit(6);
+    }
+    let refilled = ulib::syscall(syscall_abi::SPAWNED_ID, 0);
+    // A SPAWN the owner check refuses, nothing staged, after that success:
+    // it must not leave the record naming the nap child (the review of #543).
+    let _ = ulib::syscall4(syscall_abi::SPAWN, 0, syscall_abi::CON_TASK, 0, 0);
+    let refused = ulib::syscall(syscall_abi::SPAWNED_ID, 0);
+    end_child(target, me, nap_slot);
+    // Another success, so the next failure has a record to clear.
+    let again_slot = spawn_child(image, b"nap");
+    if again_slot >= syscall_abi::FS_ERR_MIN {
+        say(target, me, b"third child refused, code ", Some(again_slot));
+        ulib::end_of_stream(target);
+        ulib::exit(6);
+    }
+    end_child(target, me, again_slot);
+    // A SPAWN that fails past the owner check: staged, then given up with
+    // a total of 0.
+    let _ = claim();
+    let _ = abandon();
+    let failed = ulib::syscall(syscall_abi::SPAWNED_ID, 0);
+    let mut out = [0u8; 200];
+    let mut n = 0;
+    ulib::emit(&mut out, &mut n, b"stageprobe ");
+    ulib::emit_dec(&mut out, &mut n, me);
+    ulib::emit(&mut out, &mut n, b": identity gone ");
+    ulib::emit_dec(&mut out, &mut n, gone);
+    ulib::emit(&mut out, &mut n, b" slot ");
+    ulib::emit_dec(&mut out, &mut n, gone_slot);
+    ulib::emit(&mut out, &mut n, b" now ");
+    ulib::emit_dec(&mut out, &mut n, now);
+    ulib::emit(&mut out, &mut n, b" refilled ");
+    ulib::emit_dec(&mut out, &mut n, refilled);
+    ulib::emit(&mut out, &mut n, b" slot ");
+    ulib::emit_dec(&mut out, &mut n, nap_slot);
+    ulib::emit(&mut out, &mut n, b" refused ");
+    ulib::emit_dec(&mut out, &mut n, refused);
+    ulib::emit(&mut out, &mut n, b" failed ");
+    ulib::emit_dec(&mut out, &mut n, failed);
+    ulib::emit(&mut out, &mut n, b"\r\n");
+    ulib::write_out(target, &out[..n]);
+    ulib::end_of_stream(target);
+    ulib::exit(0);
+}
+
+/// This program's file, read whole into the heap.
+fn read_self(target: u64, me: u64) -> &'static [u8] {
     let heap = ulib::heap();
     let mut len = 0usize;
     loop {
@@ -300,7 +386,11 @@ fn churn(target: u64, me: u64, rounds: u64) -> ! {
         }
         len += r as usize;
     }
-    let image = &heap[..len];
+    &heap[..len]
+}
+
+fn churn(target: u64, me: u64, rounds: u64) -> ! {
+    let image = read_self(target, me);
     say(target, me, b"churn rounds ", Some(rounds));
     for round in 1..=rounds {
         let first = spawn_nap(image);

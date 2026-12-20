@@ -198,6 +198,11 @@ class Rig:
         if not m:
             raise SystemExit(f"FAIL: the harness did not start: {line!r}")
         self.port = int(m.group(1))
+        line = self.proc.stdout.readline()
+        m = re.match(r"refuse-port (\d+)", line)
+        if not m:
+            raise SystemExit(f"FAIL: the harness printed no refusing port: {line!r}")
+        self.refuse_port = int(m.group(1))
         with open(hostkey) as f:
             self.hostkey = f.read().strip()
         with open(os.path.join(tmp, "otherhost.pub")) as f:
@@ -318,6 +323,13 @@ def run(rig):
     rig.check("the client rekeyed mid-stream", rekeys >= 2,
               f"{rekeys} NEWKEYS received, wanted 2 or more (the first and a rekey)")
     rig.expect("1 MiB in", rig.ssh("bytes", stdin=bytes(1024 * 1024)), 0, out=b"1048576\n")
+    # SSH step 6: the engine's keepalive, answered by OpenSSH (D8), and the
+    # refusal a third connection gets (S2), as OpenSSH reads it.
+    rig.expect("a keepalive, answered by the client", rig.ssh("keepalive"), 0,
+               out=b"keepalive answered\n", hlog=[r"keepalive sent: true", r"keepalive answered"])
+    rig.expect("a refused connection: OpenSSH reports too many connections",
+               rig.ssh("echo no", port=rig.refuse_port), 255, out=b"",
+               slog=[r"Received disconnect from 127\.0\.0\.1 port \d+:12: too many connections"])
     rl = rig.relay("none")
     rig.expect("echo through the relay", rig.ssh("echo relayed", port=rl.port), 0, out=b"relayed\n")
 

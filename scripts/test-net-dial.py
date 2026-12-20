@@ -31,14 +31,17 @@ The checks:
    8-byte port argument and is not sent: `accounts`'s host test holds it.
 4. **Unreachable.** `dial /net 10.0.2.98 8000`: an ARP request for
    10.0.2.98, which nobody answers, no SYN, and `dial` says it was refused.
-   Run before the refusals of 3: its ARP wait is the slowest, and 5's
-   control needs the last `MAX_DIAL` failures quick.
-5. **The slots come back.** After those eight refusals, more than
-   `MAX_DIAL` (3) connections' worth, a second good `dial` (port 8001)
-   connects and is answered as in 2.
-   Only while the last `MAX_DIAL` failures and that clone fall within
-   `LEAK_WINDOW_S` of each other, or a leaking `dial`'s slots would be
-   idle-reaped in time: a slower run is INCONCLUSIVE.
+   Run before the refusals of 3, as it was for a timing control of 5's
+   that is gone (see 5).
+5. **The slots come back.** After those eight refusals a second good
+   `dial` (port 8001) connects and is answered as in 2. Until SSH step 6
+   (2026-12-19) the refusals were more than `MAX_DIAL` (3) and the last
+   three had to fall within 11 s, under netd's idle reap, so a `dial`
+   that leaked its slot would run the table dry. With `MAX_DIAL` at 8
+   that needs nine typed refusals in 11 s, which a run does not make, and
+   the control had stopped failing anyway: since 2026-12-01 a `dial`
+   that leaks its slot loses it when it exits (`close_orphans`), and the
+   owner checks of 10 are what fail for a leak.
 6. **A closed slot is its client's until it closes it.** `dialprobe
    10.0.2.98!8000`, in one process: clone slot A, `connect` to its `ctl`
    fails (ARP unanswered, netd sets A `Closed`, `NO_FS`), a second
@@ -61,11 +64,12 @@ The checks:
    4-tuple was used up there. Each client's FIN must reach netd before the
    `listen` read it is about (netd's own FIN, sent on taking it, shows it),
    or the run is INCONCLUSIVE.
-8. **`serve` gives its listener back.** `MAX_DIAL` (3) runs of `serve`
-   that nobody connects to each time out, and a third good `dial` (port
-   8002) after them connects: a `Listening` slot is never idle-reaped, so
-   before 2026-11-23, when `serve` closed it only on success, the three held
-   every slot for the rest of the boot.
+8. **`serve` gives its listener back.** `MAX_DIAL` runs of `serve` (read
+   off netd's source: 3 until 2026-12-19, 8 since) that nobody connects
+   to each time out, and a third good `dial` (port 8002) after them
+   connects: a `Listening` slot is never idle-reaped, so before
+   2026-11-23, when `serve` closed it only on success, they held every
+   slot for the rest of the boot.
 9. **A listener's close takes its unhanded connections.** `serve /net
    9100 hi` is sent two SYNs; the first client completes and is served, and
    the second, accepted and never handed out by `listen`, must be reset when
@@ -120,7 +124,7 @@ The checks:
    trace.
 
 Exit status: 0, 1 for a failed check, drive-qemu's INCONCLUSIVE for a boot
-the firmware never started or a run too slow for check 5's control.
+the firmware never started.
 """
 import importlib.util
 import os
@@ -151,13 +155,6 @@ QUIET_S = echo_reply.QUIET_S
 RIG = "test-net-dial"
 IMAGE = os.path.join(os.path.dirname(HERE), "build", "esp.img")
 PORT = 5672
-# netd idle-reaps a slot DIAL_IDLE_TICKS (600 ticks, 12 s) after its last
-# activity. The last MAX_DIAL failed dials must clone within this of the second
-# good dial's clone for a leak to hold all MAX_DIAL slots there. The window is
-# timed from before the first of the three is typed to the good dial's SYN on
-# the wire, so it holds both clones and overstates the time between them by
-# the first one's typing; 1 s of margin below the 12.
-LEAK_WINDOW_S = 11
 # The client the early-close check opens, what it sends with its FIN, and how
 # long dialprobe waits before its `listen` read: time for the handshake, the
 # request and the pump passes that freed the connection before the fix.
@@ -179,8 +176,7 @@ SERVE_TIMEOUT_S = 120
 BACK_MS = 2000
 # The port this script answers the silent client's connect on.
 SILENT_PORT = 8003
-# The connects netd must refuse with nothing on the wire: more of them than
-# MAX_DIAL, so a leaking dial runs out of slots.
+# The connects netd must refuse with nothing on the wire (check 3).
 REFUSALS = [
     ("10.0.2.2", "65536", "a port past 65535"),
     ("10.0.2.2", "99999", "a port of five digits past 65535"),
@@ -190,7 +186,6 @@ REFUSALS = [
     ("10.0.2", "8000", "an address of three parts"),
     ("10.0.2.2.5", "8000", "an address of five parts"),
 ]
-assert len(REFUSALS) > MAX_DIAL, "test-net-dial: more refusals than netd's MAX_DIAL are needed"
 # The far ports of the two clients the listener check opens.
 CLIENT_A, CLIENT_B = 43001, 43002
 PEER_ISN = 0x20000000
@@ -272,7 +267,6 @@ def main():
         "-device", "virtio-net-device,netdev=net0",
     ), label="[net-dial] ")
     booted = False
-    slow = None
     unforced = []
     try:
         conn, _ = lst.accept()
@@ -303,18 +297,14 @@ def main():
             def prompt(command):
                 check(g.wait_for("# ", timeout=20), f"`{command}` ends and the shell prompts again")
 
-            def good_dial(port, n, window=None):
+            def good_dial(port, n):
                 """`dial` to the peer's `port`, served by this script: SYN-ACK,
-                the request read, the answer sent with a FIN. With `window`,
-                its "end" is the moment the SYN is seen: the clone is done by
-                then."""
+                the request read, the answer sent with a FIN."""
                 command = f"dial /net 10.0.2.2 {port} hello"
                 wire.drain()
                 before = len(g.transcript())
                 g.type_line(command)
                 syn = wire.wait(is_syn, 15)
-                if window is not None:
-                    window["end"] = time.monotonic()
                 t = tcp_of(syn) if syn else None
                 check(t is not None and t[0] == PEER_IP and t[2] == port,
                       f"`{command}`: the guest's SYN goes to 10.0.2.2 port {port}"
@@ -370,11 +360,6 @@ def main():
 
             if logged_in:
                 good_dial(8000, 1)
-                # The leak control below needs the last MAX_DIAL failed dials to
-                # hold their slots together when good_dial(8001) clones: under
-                # netd's DIAL_IDLE_TICKS (12 s) of each other, or a leaking
-                # dial's slots are reaped in time and the control cannot fail.
-                window = {}
                 # Unreachable: the ARP request goes out, nobody answers it.
                 command = "dial /net 10.0.2.98 8000"
                 wire.drain()
@@ -388,15 +373,9 @@ def main():
                       f"`{command}` (nobody answers ARP): an ARP request, no SYN, and refused"
                       + ("" if asked else " (no ARP request)") + (" (a SYN)" if syn else "")
                       + ("" if "dial: connect refused" in out else f" (not refused; it said: {said(out)})"))
-                # The window opens before the last MAX_DIAL refusals: a leak
-                # needs that many held at once to refuse the good dial.
-                for i, case in enumerate(REFUSALS):
-                    if i == len(REFUSALS) - MAX_DIAL:
-                        window["start"] = time.monotonic()
+                for case in REFUSALS:
                     refused(*case)
-                good_dial(8001, 2, window)
-                slow = window.get("end", time.monotonic()) - window["start"]
-                print(f"[net-dial] the last {MAX_DIAL} failed dials took {slow:.1f} s (the window is {LEAK_WINDOW_S} s)", flush=True)
+                good_dial(8001, 2)
                 # A slot netd has closed is held until its client writes
                 # `close`: the review of #504 found that freeing it on `Closed`
                 # alone let the next clone reuse it, and the first client's
@@ -760,9 +739,6 @@ def main():
         check(False, "the boot reaches netd and a login")
     check(faults == 0, f"no fault lines in QEMU's trace ({faults})")
     failed = sum(1 for ok, _ in checks if not ok)
-    if slow is not None and slow > LEAK_WINDOW_S:
-        unforced.append(f"the last {MAX_DIAL} failed dials took {slow:.1f} s, past {LEAK_WINDOW_S} s: "
-                        "a leaking dial's slots could be reaped in time, so the leak control could not fail")
     if not failed and unforced:
         for why in unforced:
             print(f"{RIG}: INCONCLUSIVE, {why}")

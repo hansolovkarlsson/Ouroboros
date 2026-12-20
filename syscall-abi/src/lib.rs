@@ -326,6 +326,17 @@ pub const KILL_ID: u64 = 80;
 /// recorded]`), so they are not a gap in the offsets.
 pub const LOG_READ: u64 = 81;
 
+/// `()` -> the packed task identity (as [`TASK_IDENTITY`] gives it) of the
+/// task the caller's last [`SPAWN`] started, or [`GET_ID_ERR`] if that
+/// `SPAWN` failed or the caller has made none. Recorded by the kernel inside
+/// the `SPAWN`, so it names the child even if the child has already ended
+/// and its slot been given to another task. Reading `TASK_IDENTITY(slot)`
+/// after the `SPAWN` could do neither: a child that faulted at once was
+/// freed between the two calls, and another spawn could refill the slot,
+/// so `sshd` and `netd`'s `cpu` followed, and on a client's exit killed, a
+/// stranger's task (`docs/roadmap/roadmap-ssh.md`, S3, 2026-12-19).
+pub const SPAWNED_ID: u64 = 82;
+
 /// The most [`LOG_READ`] copies a call: one `SAFECOPY` piece, what `fsd`
 /// hands its client at a time.
 pub const LOG_READ_MAX: u64 = SAFECOPY_MAX;
