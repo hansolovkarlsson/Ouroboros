@@ -340,9 +340,10 @@ them before the arc's last merge.
 
 ## What it leaves for later
 
-- **The board:** step 8 of `roadmap-ssh.md`.
-- **The records:** step 9, which takes the gap analysis's "no pty layer"
-  row.
+- **The board:** step 8 of `roadmap-ssh.md`, run on board A on
+  2026-12-21.
+- **The records:** step 9, written 2026-12-21, which made the gap
+  analysis's "no pty layer" row a partial one.
 - **Signals other than Ctrl-C and Ctrl-\\:** there are none on the
   console either.
 - **`sftp`:** a subsystem on the same channel, after this.

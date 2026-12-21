@@ -11,6 +11,38 @@ here actually works today, see [`architecture.md`](architecture.md) and
 
 **Not yet released.** Changes since v0.26.0, drafted as they land.
 
+**SSH on the Pi, from the Mac (2026-12-21, SSH's step 8).** Board A,
+from the Mac's own `ssh`: `sshkeygen` made the host key on the board's
+console, and a user whose key was in `~/.ssh/authorized_keys` ran
+commands, then a shell with `ssh -t`: a line, `more`, Ctrl-C, a resized
+window, `edit` saving a file, and `logout`. A session left idle ten
+minutes still answered. With the cable pulled the session ended, and a
+new one was served once it was back. OpenSSH warns that the key exchange
+is not post-quantum: `curve25519-sha256`, as chosen. The record is
+`testing-pi4.md`'s of that day. Two findings are on the roadmap: a
+session that `netd` closed ends with no line saying why, and `netd`
+gives a connection up after about 10 s of retransmits, so a cable out
+that long with data in flight ends it before the keepalives would.
+
+**A shell over SSH, on a terminal of the session's own (2026-12-20,
+SSH's step 7).** `ssh -t` now gets a shell. The kernel has terminals
+beside the console: two, one for each SSH session, each with its own
+keyboard queue, its own size, its own output and its own Ctrl-C. `sshd`
+opens one when the client asks for a terminal, runs `sh -l` on it,
+logged in already as the user, and carries the client's keys in and the
+terminal's output out. A program needs no change to run there: the
+keyboard, the console and Ctrl-C it reaches are its terminal's, and so
+is the size that `more` and `edit` read, which follows the client's
+window. `fg` refuses a task on another terminal. When a session ends,
+whatever still runs on its terminal is ended too, and the console says
+so (`terminal N hung up: task M killed`). The console, terminal 0, is
+unchanged. Eight new syscalls: `TERMINAL` and `TERM_WRITE`, which every
+program reaches through `ulib`, and `TERM_OPEN` to `TERM_STAGE`, which
+are `sshd`'s alone. `sshproto` takes
+`pty-req`, `shell` and `window-change`. `make test-ssh-shell` runs the
+Mac's `ssh -tt` under a pty against QEMU, 16 checks, two sessions at
+once among them.
+
 **`sshd` serves two sessions, and gives up on a client that is gone
 (2026-12-19).** It served one connection at a time, so a second `ssh`
 waited behind the first and was dropped by `netd` after 12 s. Now two

@@ -2,7 +2,8 @@ NAME
     sh - the Ouroboros shell
 
 SYNOPSIS
-    sh    (the boot shell; started automatically, not run by hand)
+    sh       (the boot shell; started automatically, not run by hand)
+    sh -l    (a shell started logged in, by sshd for ssh -t)
 
 DESCRIPTION
     The default interactive shell - a real userland program (EL0), loaded from
@@ -15,6 +16,13 @@ DESCRIPTION
     prompts for a username and password and checks them against /etc/passwd (see
     login), then runs the session as that user. `logout` (or `exit`) ends the
     session and returns to the login prompt.
+
+    With -l the shell starts already logged in, as the identity and in the
+    directory it was started with, and asks for no password: sshd starts
+    it so, as the user and in their home, on an SSH session's terminal,
+    once the user has logged in by key. HOME is that directory. There logout (or exit) prints "logout" and ends the shell,
+    which ends the session. The boot shell, task 0, ignores -l and always
+    asks.
 
     A command is looked up in this order: first the shell's own BUILTINS
     (below), then a program on $PATH (default /bin) by bare name - so typing

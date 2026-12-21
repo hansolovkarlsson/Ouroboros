@@ -19,8 +19,10 @@ Its step 6b, the slow call (S4), was deferred on 2026-12-20, its case not
 reachable on the tree. Step 7, terminals in the kernel, was planned and
 built on QEMU on 2026-12-20 ([`roadmap-terminals.md`](roadmap-terminals.md),
 7a to 7f): `ssh -t` gets a shell on a terminal of the session's own.
-Step 8, the board, was run on board A on 2026-12-21. Step 9, the
-records, is next.**
+Step 8, the board, was run on board A on 2026-12-21, and step 9, the
+records, was written the same day. The arc is finished; what it leaves
+is under "What it leaves for later", and its two findings from the
+board are in `ROADMAP.md`'s follow-ups.**
 
 ## Decisions for Hans
 
@@ -939,6 +941,18 @@ follow-ups. The cable back in, a new connection was served.
 **9. The records.** `CHANGELOG.md`, the manual's SSH section, a
 `shell-commands.md` or `manual.md` entry for `sshkeygen`, and
 `gap-analysis.md`'s pty and remote-login rows.
+
+*Written 2026-12-21:* `CHANGELOG.md`'s entries for steps 7 and 8 (the
+earlier steps had theirs as they landed); the manual's new section,
+"Logging in over SSH", with `sshkeygen`, an account's
+`authorized_keys` and `ssh -t`, and a pointer to it beside the account
+tools; the man pages `sshd` (two sessions and the shell, where it still
+said one connection and no shell) and `sh` (`-l`); and the gap
+analysis's rows for the controlling terminal, ptys, cryptography and a
+new one for remote login. The site's abridged manual took the section
+too (`docs/site/manual.html`, re-stamped), and `docs/README.md`'s index
+names it. `shell-commands.md` lists builtins alone, so `sshkeygen` is
+not there.
 
 ## What it leaves for later
 
