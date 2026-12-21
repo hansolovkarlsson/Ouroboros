@@ -22,12 +22,18 @@ Checks:
 7. `ctermios nl 0` prints `nl-a` to `nl-e`, each ending in one CR LF and
    none doubled: two of them are written by PUTC (R4, T1), and a bare LF
    becomes CR LF (T4).
-8. Two sessions at once: a line typed in each prints only in that one.
-9. None of a session's output reaches the board's console.
-10. `logout` in a session ends it: the client exits (T6).
-11. A client killed outright ends its session's shell, which the console
-    says (`task N killed`, T3).
-12. No fault lines in QEMU's trace.
+8. `fg 0` in a session is refused as protected, and the session's next
+   line still runs: `FG` stays inside a terminal (T7). Without the rule it
+   answers nothing, the console's keyboard being task 0's already.
+9. Two sessions at once: a line typed in each prints only in that one.
+10. None of a session's output reaches the board's console.
+11. `logout` in a session ends it: the client exits (T6).
+12. A client killed outright, with `exec /bin/readkey spin 6000` left in
+    the background on its terminal: the kernel hangs the terminal up and
+    says so for that task (`terminal N hung up: task M killed`, T3). sshd's
+    own kill of the shell prints `task N killed` too, so that line alone
+    would not show the hangup.
+13. No fault lines in QEMU's trace.
 
 Before step 7 sshd refuses the `pty-req` and the `shell` request, so the
 first check fails and the rest are not reached. The transcript is
@@ -271,7 +277,16 @@ def main() -> int:
               f"`ctermios nl`: nl-a to nl-e each end in one CR LF, none doubled ({got[:160]!r})")
         a.wait_for(re.escape(PROMPT.encode()), since=m)
 
-        # 8: two sessions apart.
+        # 8: FG stays inside a terminal.
+        m = a.mark()
+        a.line("fg 0")
+        refused = a.wait_for(rb"fg: that task is protected[^\r\n]*\r\n" + re.escape(PROMPT.encode()), since=m)
+        m2 = a.mark()
+        a.line("echo still-here")
+        still = a.wait_for(rb"\r\nstill-here\r\n", since=m2)
+        check(refused and still, f"`fg 0` is refused as protected and the next line runs ({a.out[m:][-120:]!r})")
+
+        # 9: two sessions apart.
         b = Session(client, "b")
         sessions.append(b)
         b_up = b.wait_for(re.escape(PROMPT.encode()), timeout=30)
@@ -287,20 +302,26 @@ def main() -> int:
               and b"only-in-b\r\n" in gb and b"only-in-a" not in gb,
               "two sessions at once: each line prints only in its own")
 
-        # 9: the console shows none of it.
+        # 10: the console shows none of it.
         console = guest.transcript()[console_mark:]
         leaked = [w for w in ("only-in-a", "only-in-b", "nl-a", "--More--", "cwinsz: fd") if w in console]
         check(not leaked, f"none of a session's output reached the console ({leaked or 'none'})")
 
-        # 10: logout ends a session.
+        # 11: logout ends a session.
         b.line("logout")
         check(b.wait_exit(15), "`logout` ends the session: the client exits")
 
-        # 11: a client killed outright ends its shell.
+        # 12: a client killed outright: its terminal hung up.
+        m = a.mark()
+        a.line("exec /bin/readkey spin 6000")
+        a.wait_for(rb"readkey: spinning", since=m)
         gm = len(guest.transcript())
         a.kill()
-        gone = guest.wait_for(r"task \d+ killed", timeout=30) and re.search(r"task \d+ killed", guest.transcript()[gm:])
-        check(gone, "a client killed outright: its session's shell is killed")
+        hung = r"terminal \d+ hung up: task \d+ killed"
+        guest.wait_for(hung, timeout=30)
+        gone = re.search(hung, guest.transcript()[gm:])
+        check(gone, f"a client killed outright: its terminal hung up, its background task killed "
+                    f"({gone.group(0) if gone else 'no hangup line'})")
 
         faults = guest.aborts()
         check(faults == 0, f"no fault lines ({faults})")

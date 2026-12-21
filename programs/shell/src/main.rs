@@ -653,6 +653,11 @@ fn main() -> ! {
 
     let mut buf = [0u8; BUFFER_SIZE];
     let mut cwd = [0u8; CWD_SIZE];
+    // `sh -l`: started already logged in, by a server that authenticated the
+    // user and spawned this shell as them (sshd, SSH step 7f, decision T6 of
+    // docs/roadmap/roadmap-terminals.md). Never the boot shell, task 0, which
+    // always runs the login gate: it is the console's.
+    let logged_in = syscall(syscall_abi::SELF, 0) != 0 && has_arg(b"-l");
 
     // The outer session loop: authenticate, run one interactive session as that
     // user, and on logout restore root and loop back to the login prompt. The
@@ -662,7 +667,7 @@ fn main() -> ! {
     loop {
         // Gate the session on login: prompts until a valid user (or auto-roots
         // if there's no /etc/passwd) and SET_IDs this task down to that user.
-        let session = login::login(&mut cwd);
+        let session = if logged_in { spawned_session(&mut cwd) } else { login::login(&mut cwd) };
         let mut cwd_len = session.cwd_len;
         let mut env = Env::new();
         // Export HOME = the login home dir, so `~` expands and children see it.
@@ -681,6 +686,12 @@ fn main() -> ! {
             on_byte(byte, &mut buf, &mut len, &mut cwd, &mut cwd_len, &mut env);
         }
 
+        // A shell started logged in has no login to return to: its session
+        // ends with it, and so does the terminal it is the root of.
+        if logged_in {
+            print_line("logout");
+            syscall(syscall_abi::EXIT, 0);
+        }
         // Logout: restore root (the kernel allows a non-root task to SET_ID back
         // to its saved identity), so the next login prompt runs privileged.
         // The 0/0 group arguments also CLEAR the old session's memberships - an
@@ -695,6 +706,28 @@ fn main() -> ! {
         login::drop_my_keys();
         print_line("logout");
     }
+}
+
+/// Whether this shell was spawned with `arg` among its arguments.
+fn has_arg(arg: &[u8]) -> bool {
+    let argc = syscall(syscall_abi::GET_ARGC, 0);
+    let mut word = [0u8; 16];
+    (1..argc).any(|i| {
+        let n = syscall4(syscall_abi::GET_ARG, i, word.as_mut_ptr() as u64, word.len() as u64, 0);
+        n as usize == arg.len() && word[..arg.len()] == *arg
+    })
+}
+
+/// The session of a shell started logged in (`sh -l`): this task already
+/// runs as the user, and its home is the working directory it was spawned
+/// in, which the spawner set to it.
+fn spawned_session(cwd: &mut [u8; CWD_SIZE]) -> login::Session {
+    let n = syscall4(syscall_abi::GET_CWD, cwd.as_mut_ptr() as u64, cwd.len() as u64, 0, 0) as usize;
+    if n == 0 || n > cwd.len() {
+        cwd[0] = b'/';
+        return login::Session { cwd_len: 1 };
+    }
+    login::Session { cwd_len: n }
 }
 
 fn print_prompt() {

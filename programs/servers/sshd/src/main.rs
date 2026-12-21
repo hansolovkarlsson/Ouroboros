@@ -282,6 +282,11 @@ const NONE: u64 = u64::MAX;
 /// for it, and the command would run on (the second review of #540: an
 /// exit, before `sshd` was supervised, freed them).
 fn give_up(msg: &[u8]) -> ! {
+    // Every terminal this task opened, closed: its tasks killed. Only the
+    // opener's TERM_CLOSE is honoured, so the others answer TERM_ERR.
+    for term in 1..=abi::TERM_SESSIONS {
+        syscall(abi::TERM_CLOSE, term);
+    }
     for held in &HELD_CHILD {
         let child = held.swap(NONE, Ordering::Relaxed);
         if child != NONE {
@@ -543,7 +548,9 @@ fn abandon_staging() {
 /// Spawn `cmd` as `user`. `scratch` holds the account files for the
 /// length of the lookup, `read` a program file's pieces; `held` is the
 /// session's entry for [`give_up`].
-fn run(cmd: &[u8], user: &[u8], scratch: &mut [u8], read: &mut [u8], held: &AtomicU64) -> Result<Child, NoRun> {
+/// With `term` not 0, the command starts on that terminal, as its root
+/// (`TERM_STAGE`), its output going there rather than to this task.
+fn run(cmd: &[u8], user: &[u8], scratch: &mut [u8], read: &mut [u8], held: &AtomicU64, term: u64) -> Result<Child, NoRun> {
     let other = NoRun { status: 126, why: b"cannot be run" };
     let Some(who) = lookup(user, scratch) else {
         return Err(other);
@@ -593,11 +600,16 @@ fn run(cmd: &[u8], user: &[u8], scratch: &mut [u8], read: &mut [u8], held: &Atom
             Ok(total) => {
                 if syscall4(abi::ARGS_STAGE, blob.as_ptr() as u64, w as u64, 0, 0) != 0
                     || syscall4(abi::CWD_STAGE, who.home.b.as_ptr() as u64, who.home.n as u64, 0, 0) != 0
+                    || (term != 0 && syscall(abi::TERM_STAGE, term) != 0)
                 {
                     abandon_staging();
                     return Err(other);
                 }
-                let slot = syscall4(abi::SPAWN, total, ulib::self_task(), w as u64, who.home.n as u64);
+                // On a terminal its output goes there (CON_TASK is "the
+                // console", which for a task on a session's terminal is
+                // that terminal); otherwise to this task, for the client.
+                let target = if term != 0 { abi::CON_TASK } else { ulib::self_task() };
+                let slot = syscall4(abi::SPAWN, total, target, w as u64, who.home.n as u64);
                 if ulib::is_fs_error(slot) {
                     return Err(other);
                 }
@@ -741,7 +753,29 @@ struct Session<'a> {
     finished_at: Option<u64>,
     /// The client closed the channel.
     closed: bool,
+    /// The session's terminal (SSH step 7f, docs/roadmap/roadmap-terminals.md),
+    /// opened at the client's `pty-req`, `0` for none.
+    term: u64,
+    /// The client asked for its shell.
+    shell: bool,
+    /// The client's bytes the terminal's key queue had no room for yet,
+    /// offered again each pass (`TERM_INPUT` takes what fits).
+    inq: [u8; INQ],
+    inq_len: usize,
+    /// The last byte of the terminal's output was a CR, for ONLCR across
+    /// reads (decision T4: a bare LF goes to the client as CR LF).
+    after_cr: bool,
+    /// The terminal's output was found empty on the last read.
+    term_empty: bool,
 }
+
+/// How many of the client's typed bytes a session holds while its
+/// terminal's key queue is full: a paste's worth. Past it they are dropped,
+/// as a keyboard's are past the kernel's queue.
+const INQ: usize = 2048;
+
+/// What a session's shell runs: the shell, started logged in (decision T6).
+const SHELL: &[u8] = b"/bin/sh -l";
 
 /// The reply to a root's [`abi::SSHOP_HOSTKEY`] that comes while a session
 /// is open.
@@ -778,6 +812,12 @@ impl<'a> Session<'a> {
             err_sent: 0,
             finished_at: None,
             closed: false,
+            term: 0,
+            shell: false,
+            inq: [0; INQ],
+            inq_len: 0,
+            after_cr: false,
+            term_empty: true,
         }
     }
 
@@ -812,6 +852,11 @@ impl<'a> Session<'a> {
         self.err_sent = 0;
         self.finished_at = None;
         self.closed = false;
+        self.term = 0;
+        self.shell = false;
+        self.inq_len = 0;
+        self.after_cr = false;
+        self.term_empty = true;
     }
 
     /// The connection closed and the place freed. A command still running
@@ -823,6 +868,11 @@ impl<'a> Session<'a> {
             syscall(abi::KILL_ID, c.id);
         }
         self.held_child.store(NONE, Ordering::Relaxed);
+        // Its terminal closed: everything still on it is killed (a hangup).
+        if self.term != 0 {
+            syscall(abi::TERM_CLOSE, self.term);
+            self.term = 0;
+        }
         let _ = ulib::fs_write_inline(Path::conn(self.conn, b"ctl").str(), b"close");
         self.held_conn.store(NONE, Ordering::Relaxed);
         self.conn = NONE;
@@ -883,11 +933,36 @@ impl<'a> Session<'a> {
                         cmd[..k].copy_from_slice(&line[..k]);
                         cmd_len = Some(if line.len() > cmd.len() { usize::MAX } else { k });
                     }
-                    // No input in D6(a): the engine counts it and opens
-                    // the window again by itself.
-                    Ok(Some(Event::Data(_))) | Ok(Some(Event::Eof)) => {}
-                    // A terminal and a shell: SSH step 7f.
-                    Ok(Some(Event::Pty { .. })) | Ok(Some(Event::Shell)) | Ok(Some(Event::WindowChange { .. })) => {}
+                    // Input goes to the session's terminal; a command with
+                    // none has no input (D6(a)). The engine counts what it
+                    // hands out and opens the window again by itself.
+                    Ok(Some(Event::Data(d))) => {
+                        if self.term != 0 {
+                            let k = d.len().min(INQ - self.inq_len);
+                            self.inq[self.inq_len..self.inq_len + k].copy_from_slice(&d[..k]);
+                            self.inq_len += k;
+                        }
+                    }
+                    Ok(Some(Event::Eof)) => {}
+                    // A terminal for the session (SSH step 7f): a refusal
+                    // (every one open) leaves it with none, and a shell
+                    // then says so.
+                    Ok(Some(Event::Pty { cols, rows })) => {
+                        let t = syscall4(abi::TERM_OPEN, rows as u64, cols as u64, 0, 0);
+                        if !ulib::is_fs_error(t) {
+                            self.term = t;
+                        }
+                    }
+                    Ok(Some(Event::WindowChange { cols, rows })) => {
+                        if self.term != 0 {
+                            syscall4(abi::TERM_RESIZE, self.term, rows as u64, cols as u64, 0);
+                        }
+                    }
+                    Ok(Some(Event::Shell)) => {
+                        self.shell = true;
+                        cmd[..SHELL.len()].copy_from_slice(SHELL);
+                        cmd_len = Some(SHELL.len());
+                    }
                     Ok(Some(Event::Closed)) => self.closed = true,
                     Err(e) => {
                         // A DISCONNECT is the usual end, and a broken rule the other.
@@ -910,8 +985,13 @@ impl<'a> Session<'a> {
             return (busy, true);
         }
         if let Some(len) = cmd_len {
-            self.start_command(&cmd, len, host, read);
+            if self.shell && self.term == 0 {
+                self.refuse_shell();
+            } else {
+                self.start_command(&cmd, len, host, read);
+            }
         }
+        busy |= self.terminal_io();
 
         busy |= self.feed();
         let now = now_us();
@@ -950,6 +1030,64 @@ impl<'a> Session<'a> {
         (busy, false)
     }
 
+    /// A shell with no terminal: `ssh -T`, or every terminal open. Its
+    /// input and output would be the board's console's, so it is not run.
+    fn refuse_shell(&mut self) {
+        const WHY: &[u8] = b"sshd: a shell needs a terminal (ssh -t), and none was given\n";
+        self.err[..WHY.len()].copy_from_slice(WHY);
+        self.err_len = WHY.len();
+        self.exit = Some(1);
+        self.since_end = Some(abi::MSG_QUEUE_DEPTH);
+    }
+
+    /// The session's terminal: the client's held bytes offered to it, and
+    /// its output into the ring with a bare LF made CR LF, as far as the
+    /// ring has room (a client that stops reading stops the programs, whose
+    /// writes wait for room in the terminal, as on a pty). Whether anything
+    /// moved.
+    fn terminal_io(&mut self) -> bool {
+        if self.term == 0 {
+            return false;
+        }
+        let mut moved = false;
+        if self.inq_len > 0 {
+            let took = syscall4(abi::TERM_INPUT, self.term, self.inq.as_ptr() as u64, self.inq_len as u64, 0);
+            if !ulib::is_fs_error(took) && took > 0 {
+                let took = (took as usize).min(self.inq_len);
+                self.inq.copy_within(took..self.inq_len, 0);
+                self.inq_len -= took;
+                moved = true;
+            }
+        }
+        let cap = self.ring.len();
+        let mut buf = [0u8; IO];
+        // Each byte can become two: read no more than half the room.
+        while (cap - self.ring_len) / 2 >= 1 {
+            let want = ((cap - self.ring_len) / 2).min(buf.len());
+            let n = syscall4(abi::TERM_READ, self.term, buf.as_mut_ptr() as u64, want as u64, 0);
+            if ulib::is_fs_error(n) || n == 0 {
+                self.term_empty = true;
+                break;
+            }
+            self.term_empty = false;
+            moved = true;
+            for &b in &buf[..n as usize] {
+                if b == b'\n' && !self.after_cr {
+                    self.ring_put(b'\r');
+                }
+                self.ring_put(b);
+                self.after_cr = b == b'\r';
+            }
+        }
+        moved
+    }
+
+    fn ring_put(&mut self, b: u8) {
+        let cap = self.ring.len();
+        self.ring[(self.ring_head + self.ring_len) % cap] = b;
+        self.ring_len += 1;
+    }
+
     /// The command the client asked for, spawned, or the line and status
     /// that say why not.
     fn start_command(&mut self, cmd: &[u8; CMD_MAX], len: usize, host: &mut SshHost, read: &mut [u8]) {
@@ -962,7 +1100,7 @@ impl<'a> Session<'a> {
         let started = if len == usize::MAX {
             Err(NoRun { status: 126, why: b"is too long" })
         } else {
-            run(&cmd[..len], &user[..ulen], host.scratch, read, self.held_child)
+            run(&cmd[..len], &user[..ulen], host.scratch, read, self.held_child, self.term)
         };
         // The client's bytes, never raw: the console parses escapes.
         con_write(b"sshd: ");
@@ -1102,6 +1240,9 @@ impl<'a> Session<'a> {
                 self.child = None;
                 self.exit = Some(status);
                 self.since_end = Some(0);
+                // Its last writes to the terminal may not be read yet: the
+                // terminal must read empty again from here on.
+                self.term_empty = false;
                 // What it sent before it ended is still to be taken.
                 return true;
             }
@@ -1109,7 +1250,11 @@ impl<'a> Session<'a> {
         }
         // Its output all in, the status goes after it.
         let all_taken = drained || self.since_end.is_some_and(|n| n >= abi::MSG_QUEUE_DEPTH);
-        if all_taken && !held && self.ring_len == 0 && self.err_sent == self.err_len && self.finished_at.is_none() {
+        // A terminal session's output is all in once its terminal reads
+        // empty after the shell's end: its programs write there, not here.
+        let all_taken = all_taken || (self.term != 0 && self.term_empty && self.since_end.is_some());
+        let term_drained = self.term == 0 || self.term_empty;
+        if all_taken && term_drained && !held && self.ring_len == 0 && self.err_sent == self.err_len && self.finished_at.is_none() {
             if let Some(status) = self.exit {
                 if self.server.finish(status) {
                     self.finished_at = Some(now_us());
