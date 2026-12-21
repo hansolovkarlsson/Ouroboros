@@ -886,6 +886,8 @@ impl<'a> Session<'a> {
                     // No input in D6(a): the engine counts it and opens
                     // the window again by itself.
                     Ok(Some(Event::Data(_))) | Ok(Some(Event::Eof)) => {}
+                    // A terminal and a shell: SSH step 7f.
+                    Ok(Some(Event::Pty { .. })) | Ok(Some(Event::Shell)) | Ok(Some(Event::WindowChange { .. })) => {}
                     Ok(Some(Event::Closed)) => self.closed = true,
                     Err(e) => {
                         // A DISCONNECT is the usual end, and a broken rule the other.

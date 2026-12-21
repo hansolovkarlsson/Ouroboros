@@ -284,6 +284,66 @@ class Rig:
         return Relay(self.port, mode)
 
 
+def shell_with_terminal(rig):
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+    kh = rig.known_hosts(rig.port, rig.hostkey)
+    log = os.path.join(rig.tmp, "ssh-tt.log")
+    argv = ssh_argv(log, kh, os.path.join(rig.tmp, "id"), rig.port, "test", "", ("-tt",))[:-1]
+    start = os.path.getsize(rig.log)
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(argv[0], argv)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    out = b""
+
+    def wait_for(pat, timeout=10):
+        nonlocal out
+        end = time.time() + timeout
+        while not re.search(pat, out) and time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if r:
+                try:
+                    out += os.read(fd, 4096)
+                except OSError:
+                    break
+        return re.search(pat, out)
+
+    prompt = wait_for(rb"harness\$ ")
+    os.write(fd, b"hello\r")
+    echoed = wait_for(rb"hello\r\nhello\r\nharness\$ ")
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 33, 101, 0, 0))
+    time.sleep(1)
+    os.write(fd, b"size\r")
+    resized = wait_for(rb"size\r\n101x33\r\n")
+    os.write(fd, b"exit\r")
+    status = None
+    end = time.time() + 10
+    while status is None and time.time() < end:
+        wait_for(rb"$^", timeout=0.3)
+        done, st = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = os.waitstatus_to_exitcode(st)
+    if status is None:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+    os.close(fd)
+    rig.logf.flush()
+    with open(rig.log, "rb") as f:
+        f.seek(start)
+        hlog = f.read().decode(errors="replace")
+    pty_line = re.search(r"harness: pty 80x24", hlog)
+    resize_line = re.search(r"harness: window-change 101x33", hlog)
+    rig.check("a shell with a terminal: prompt, a line echoed and run, a resize, exit 0",
+              prompt and echoed and resized and pty_line and resize_line and status == 0,
+              f"prompt {bool(prompt)}, echoed {bool(echoed)}, resized {bool(resized)}, "
+              f"pty line {bool(pty_line)}, resize line {bool(resize_line)}, exit {status}\n"
+              f"--- terminal\n{out[-300:]!r}\n--- harness\n{hlog}")
+
+
 def main():
     missing = [p for p in ("ssh", "ssh-keygen") if shutil.which(p) is None]
     if missing:
@@ -330,6 +390,10 @@ def run(rig):
     rig.expect("a refused connection: OpenSSH reports too many connections",
                rig.ssh("echo no", port=rig.refuse_port), 255, out=b"",
                slog=[r"Received disconnect from 127\.0\.0\.1 port \d+:12: too many connections"])
+    # SSH step 7e: a shell with a terminal, the Mac's ssh -tt under a pty of
+    # the rig's, as a person runs it: the prompt, a line echoed and run, a
+    # resize seen, and exit.
+    shell_with_terminal(rig)
     rl = rig.relay("none")
     rig.expect("echo through the relay", rig.ssh("echo relayed", port=rl.port), 0, out=b"relayed\n")
 
