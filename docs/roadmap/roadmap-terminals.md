@@ -292,6 +292,34 @@ to 5, every one passing: `make test` and `check-picolibc`; `test-kbd-queue`,
 `test-ssh-capacity` (329 s), `test-sshd-restart` (124 s); and
 `test-ssh-shell` (108 s).
 
+**The review of 7d to 7f (`/code-review high`, 2026-12-20)** found three,
+each confirmed in the code and fixed in one commit:
+- `term_input` stopped at the first byte the key queue had no room for,
+  so past 64 bytes of type-ahead a Ctrl-C or Ctrl+\\ sat in sshd's held
+  bytes, never judged, while the console's tick judges every byte. With
+  the queue full it now judges an interrupt key further on, dropping the
+  bytes before it, as the console drops a byte past a full queue.
+- A session's background job that had exited, uncollected, held its slot
+  for the rest of the boot: `end_task` reset a zombie's terminal, so the
+  hangup could not find it, and its user cannot `kill` it. A zombie now
+  keeps its terminal until its slot is reused, as it keeps its parent,
+  and `hang_up` collects it (`terminal N hung up: task M had exited,
+  collected`).
+- `term_input` held the queue's `&mut` across `interrupt_key_check`,
+  whose detach takes a second one to trim the queue. It now takes the
+  queue afresh at each use. Not observable in a rig.
+
+`test-ssh-shell` gained a check for each of the first two (16 checks),
+and passed 16 of 16. Controls: with the look past a full queue removed,
+the type-ahead check failed (and the session's later checks with it, the
+spinner never stopped); with a zombie's terminal reset again, the
+collection check failed.
+
+The guard rigs ran again on the fixed tree, every one passing at a load
+of 1 to 7; `test-smp` took 903 s against 307 s, the same 149 checks and no
+retry, the kernel rebuilt under it by an edit made during its run.
+`make test` passed on the final tree.
+
 ## The rigs that must pass unchanged
 
 From `docs/testing/make-targets.md`, the rigs that guard the keyboard
