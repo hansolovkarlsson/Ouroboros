@@ -888,6 +888,12 @@ fn hang_up(term: usize, except: usize) {
         if slot == except || terminal_of(slot) != term {
             continue;
         }
+        // An exited job no one collected: collected here, since whoever
+        // would have is on this terminal and ending with it.
+        if try_reap(slot).is_some() {
+            crate::console::println!("Ouroboros kernel: terminal {term} hung up: task {slot} had exited, collected");
+            continue;
+        }
         let Some(t) = live_index(slot) else {
             continue;
         };
@@ -2815,8 +2821,16 @@ fn end_task(i: TaskIndex, final_state: TaskState) {
     clear_cwd(i);
     clear_env(i);
     set_kbd_raw(i, false);
-    // After revert_input_owner_if above, which reads it.
-    TERMINAL_OF[i].store(0, Ordering::Relaxed);
+    // After revert_input_owner_if above, which reads it. A zombie keeps its
+    // terminal until its slot is reused, as it keeps its parent (PARENTS):
+    // a hangup must find a session's exited, uncollected jobs, since the
+    // task that would have collected them is the one gone (the review of
+    // step 7f: each held a slot for the rest of the boot). An Unused slot's
+    // terminal, however it was collected, is read by nothing: spawn and
+    // install_task set it again.
+    if !matches!(final_state, TaskState::Zombie(_)) {
+        TERMINAL_OF[i].store(0, Ordering::Relaxed);
+    }
     clear_namespace(i);
     reset_stdout_target(i);
     reset_id(i);
@@ -3116,6 +3130,7 @@ pub(crate) fn install_task(slot: usize, context: Context, region: (u64, u64)) {
     clear_delegations_of(slot);
     clear_parent(slot);
     clear_previous_owner(slot);
+    TERMINAL_OF[slot].store(0, Ordering::Relaxed);
     issue_generation(slot);
     unsafe { *STATES[slot].get() = TaskState::Runnable };
     flush_new_code(region.0, region.1);

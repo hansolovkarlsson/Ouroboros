@@ -440,26 +440,42 @@ fn term_input(term: usize, bytes: &[u8]) -> usize {
     let Some(root) = crate::terminal::root(term) else {
         return bytes.len();
     };
-    let q = queue(term);
     let now = crate::exceptions::ticks();
-    let mut taken = 0;
-    for &byte in bytes {
+    // `queue(term)` afresh at each use, never held across
+    // `interrupt_key_check`, whose detach trims the same queue (the review
+    // of step 7f: two live `&mut`).
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
         match tasks::interrupt_key_check(term, byte) {
-            tasks::KeyVerdict::Consumed => q.flush(Some(byte)),
+            tasks::KeyVerdict::Consumed => queue(term).flush(Some(byte)),
             tasks::KeyVerdict::BootInterrupt if tasks::in_interruptible_wait(root) => {
-                q.flush(Some(byte));
+                queue(term).flush(Some(byte));
                 crate::terminal::set_root_interrupt(term);
             }
             tasks::KeyVerdict::Byte | tasks::KeyVerdict::BootInterrupt => {
-                if q.room() == 0 {
-                    break;
+                if queue(term).room() == 0 {
+                    // Full: an interrupt key further on is still judged,
+                    // as the console's tick judges every byte the devices
+                    // give it. What lies before it is dropped, as the
+                    // console drops a byte past a full queue; an interrupt
+                    // empties the queue anyway. With none, the rest waits
+                    // for room, held by the caller (the review of step 7f:
+                    // past 64 bytes of type-ahead Ctrl-C did nothing).
+                    match bytes[i..].iter().position(|&b| b == tasks::KEY_INTERRUPT || b == tasks::KEY_QUIT) {
+                        Some(p) if p > 0 => {
+                            i += p;
+                            continue;
+                        }
+                        _ => break,
+                    }
                 }
-                q.push(byte, keyseq::Source::Serial, now);
+                queue(term).push(byte, keyseq::Source::Serial, now);
             }
         }
-        taken += 1;
+        i += 1;
     }
-    taken
+    i
 }
 
 /// A session terminal closed: its queue emptied, for the next to open it.

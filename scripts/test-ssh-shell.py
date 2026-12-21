@@ -15,6 +15,9 @@ Checks:
 4. `readkey spin 3000` (a minute) and then Ctrl-C give the prompt back
    within 10 s, and the console says `Ctrl+C - foreground task N
    terminated`.
+4b. The same after 100 typed bytes ahead of the Ctrl-C: `readkey spin`
+   reads none, so the terminal's 64-byte queue fills and sshd holds the
+   rest, the Ctrl-C among them, which the kernel must still judge.
 5. After the pty is resized to 33 rows by 101 columns, `cwinsz` prints
    `fd 0 rows=33 cols=101`: a window-change is what CON_INFO answers.
 6. `mkdir /bin` prints its error over SSH: `mkdir` writes by `con_write`
@@ -28,6 +31,8 @@ Checks:
 9. Two sessions at once: a line typed in each prints only in that one.
 10. None of a session's output reaches the board's console.
 11. `logout` in a session ends it: the client exits (T6).
+    A job it left behind, exited and never collected (`exec /bin/echo`),
+    is collected at the hangup, not left holding a task slot.
 12. A client killed outright, with `exec /bin/readkey spin 6000` left in
     the background on its terminal: the kernel hangs the terminal up and
     says so for that task (`terminal N hung up: task M killed`, T3). sshd's
@@ -251,6 +256,20 @@ def main() -> int:
               f"Ctrl-C ends `readkey spin`: the prompt back in {time.time() - t:.1f} s, "
               f"{'a kill line' if killed else 'no kill line'} on the console")
 
+        # 4b: Ctrl-C past a full key queue. `readkey spin` reads no keys, so
+        # 100 typed bytes fill the terminal's 64-byte queue and sshd holds
+        # the rest, the Ctrl-C among them; the kernel must still judge it.
+        m = a.mark()
+        gm = len(guest.transcript())
+        a.line("readkey spin 6000")
+        spinning = a.wait_for(rb"readkey: spinning", since=m)
+        a.send(b"x" * 100 + b"\x03")
+        back = a.wait_for(re.escape(PROMPT.encode()), since=a.mark(), timeout=15)
+        killed = re.search(r"Ctrl\+C - foreground task \d+ terminated", guest.transcript()[gm:])
+        check(spinning and back and killed,
+              f"Ctrl-C after 100 bytes of type-ahead still ends `readkey spin` "
+              f"({'prompt back' if back else 'no prompt'}, {'a kill line' if killed else 'no kill line'})")
+
         # 5: a window-change is what CON_INFO answers.
         a.resize(33, 101)
         time.sleep(1)
@@ -307,9 +326,20 @@ def main() -> int:
         leaked = [w for w in ("only-in-a", "only-in-b", "nl-a", "--More--", "cwinsz: fd") if w in console]
         check(not leaked, f"none of a session's output reached the console ({leaked or 'none'})")
 
-        # 11: logout ends a session.
+        # 11: logout ends a session, and collects its exited background
+        # job: no task is left holding a slot (the review of step 7f).
+        m = b.mark()
+        b.line("exec /bin/echo left-behind")
+        b.wait_for(rb"left-behind", since=m)
+        time.sleep(1)
+        gm = len(guest.transcript())
         b.line("logout")
         check(b.wait_exit(15), "`logout` ends the session: the client exits")
+        collected = r"terminal \d+ hung up: task \d+ had exited, collected"
+        guest.wait_for(collected, timeout=15)
+        got = re.search(collected, guest.transcript()[gm:])
+        check(got, f"the session's exited background job is collected at logout "
+                   f"({got.group(0) if got else 'no line'})")
 
         # 12: a client killed outright: its terminal hung up.
         m = a.mark()
