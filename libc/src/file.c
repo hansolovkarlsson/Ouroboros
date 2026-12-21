@@ -830,7 +830,34 @@ static long stdout_target(void) {
     return cached;
 }
 
+/* A task on a session's terminal (SSH step 7d, docs/roadmap/roadmap-terminals.md)
+ * writes its console output there, by TERM_WRITE: what fits is taken, and with
+ * no room the call waits and answers 0, to be made again. The terminal is fixed
+ * for the task's life, so it is asked once. */
+static long terminal(void) {
+    static long cached = -1;
+    if (cached < 0) {
+        cached = __os_syscall1(SYS_TERMINAL, 0);
+    }
+    return cached;
+}
+
+static void term_write(const unsigned char *buf, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        unsigned long r = (unsigned long)__os_syscall4(SYS_TERM_WRITE, (long)(buf + off), (long)(n - off), 0, 0);
+        if (r >= FS_ERR_MIN) {
+            return;
+        }
+        off += r;
+    }
+}
+
 static void console_write(const unsigned char *buf, size_t n) {
+    if (terminal() != 0) {
+        term_write(buf, n);
+        return;
+    }
     size_t off = 0;
     while (off < n) {
         size_t chunk = n - off;

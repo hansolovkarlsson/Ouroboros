@@ -39,6 +39,7 @@ mod supervisor;
 mod syscall;
 mod synccell;
 mod tasks;
+mod terminal;
 mod timer;
 mod uart;
 mod usb_msd;

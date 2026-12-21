@@ -3587,6 +3587,10 @@ test:
 	@# compiler, test or review of that file sees. Step 0 of the arc.
 	@echo "== kernel statics vs the multi-core inventory"
 	@python3 scripts/check-statics.py || exit 1
+	@# A console write that goes to the console server alone puts a session's
+	@# output on the board's console (SSH step 7d, roadmap-terminals.md T1).
+	@echo "== every userland console write routes by terminal"
+	@python3 scripts/check-console-writes.py || exit 1
 	@# DevTools's ld holds programs/linker.ld's layout and the C link flags
 	@# in its own code, so they are a copy, and a comment asking for a notice
 	@# is read only by whoever happens to open the file.

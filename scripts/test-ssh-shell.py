@@ -15,6 +15,9 @@ Checks:
 4. `readkey spin 3000` (a minute) and then Ctrl-C give the prompt back
    within 10 s, and the console says `Ctrl+C - foreground task N
    terminated`.
+4b. The same after 100 typed bytes ahead of the Ctrl-C: `readkey spin`
+   reads none, so the terminal's 64-byte queue fills and sshd holds the
+   rest, the Ctrl-C among them, which the kernel must still judge.
 5. After the pty is resized to 33 rows by 101 columns, `cwinsz` prints
    `fd 0 rows=33 cols=101`: a window-change is what CON_INFO answers.
 6. `mkdir /bin` prints its error over SSH: `mkdir` writes by `con_write`
@@ -22,12 +25,20 @@ Checks:
 7. `ctermios nl 0` prints `nl-a` to `nl-e`, each ending in one CR LF and
    none doubled: two of them are written by PUTC (R4, T1), and a bare LF
    becomes CR LF (T4).
-8. Two sessions at once: a line typed in each prints only in that one.
-9. None of a session's output reaches the board's console.
-10. `logout` in a session ends it: the client exits (T6).
-11. A client killed outright ends its session's shell, which the console
-    says (`task N killed`, T3).
-12. No fault lines in QEMU's trace.
+8. `fg 0` in a session is refused as protected, and the session's next
+   line still runs: `FG` stays inside a terminal (T7). Without the rule it
+   answers nothing, the console's keyboard being task 0's already.
+9. Two sessions at once: a line typed in each prints only in that one.
+10. None of a session's output reaches the board's console.
+11. `logout` in a session ends it: the client exits (T6).
+    A job it left behind, exited and never collected (`exec /bin/echo`),
+    is collected at the hangup, not left holding a task slot.
+12. A client killed outright, with `exec /bin/readkey spin 6000` left in
+    the background on its terminal: the kernel hangs the terminal up and
+    says so for that task (`terminal N hung up: task M killed`, T3). sshd's
+    own kill of the shell prints `task N killed` too, so that line alone
+    would not show the hangup.
+13. No fault lines in QEMU's trace.
 
 Before step 7 sshd refuses the `pty-req` and the `shell` request, so the
 first check fails and the rest are not reached. The transcript is
@@ -245,6 +256,20 @@ def main() -> int:
               f"Ctrl-C ends `readkey spin`: the prompt back in {time.time() - t:.1f} s, "
               f"{'a kill line' if killed else 'no kill line'} on the console")
 
+        # 4b: Ctrl-C past a full key queue. `readkey spin` reads no keys, so
+        # 100 typed bytes fill the terminal's 64-byte queue and sshd holds
+        # the rest, the Ctrl-C among them; the kernel must still judge it.
+        m = a.mark()
+        gm = len(guest.transcript())
+        a.line("readkey spin 6000")
+        spinning = a.wait_for(rb"readkey: spinning", since=m)
+        a.send(b"x" * 100 + b"\x03")
+        back = a.wait_for(re.escape(PROMPT.encode()), since=a.mark(), timeout=15)
+        killed = re.search(r"Ctrl\+C - foreground task \d+ terminated", guest.transcript()[gm:])
+        check(spinning and back and killed,
+              f"Ctrl-C after 100 bytes of type-ahead still ends `readkey spin` "
+              f"({'prompt back' if back else 'no prompt'}, {'a kill line' if killed else 'no kill line'})")
+
         # 5: a window-change is what CON_INFO answers.
         a.resize(33, 101)
         time.sleep(1)
@@ -271,7 +296,16 @@ def main() -> int:
               f"`ctermios nl`: nl-a to nl-e each end in one CR LF, none doubled ({got[:160]!r})")
         a.wait_for(re.escape(PROMPT.encode()), since=m)
 
-        # 8: two sessions apart.
+        # 8: FG stays inside a terminal.
+        m = a.mark()
+        a.line("fg 0")
+        refused = a.wait_for(rb"fg: that task is protected[^\r\n]*\r\n" + re.escape(PROMPT.encode()), since=m)
+        m2 = a.mark()
+        a.line("echo still-here")
+        still = a.wait_for(rb"\r\nstill-here\r\n", since=m2)
+        check(refused and still, f"`fg 0` is refused as protected and the next line runs ({a.out[m:][-120:]!r})")
+
+        # 9: two sessions apart.
         b = Session(client, "b")
         sessions.append(b)
         b_up = b.wait_for(re.escape(PROMPT.encode()), timeout=30)
@@ -287,20 +321,37 @@ def main() -> int:
               and b"only-in-b\r\n" in gb and b"only-in-a" not in gb,
               "two sessions at once: each line prints only in its own")
 
-        # 9: the console shows none of it.
+        # 10: the console shows none of it.
         console = guest.transcript()[console_mark:]
         leaked = [w for w in ("only-in-a", "only-in-b", "nl-a", "--More--", "cwinsz: fd") if w in console]
         check(not leaked, f"none of a session's output reached the console ({leaked or 'none'})")
 
-        # 10: logout ends a session.
+        # 11: logout ends a session, and collects its exited background
+        # job: no task is left holding a slot (the review of step 7f).
+        m = b.mark()
+        b.line("exec /bin/echo left-behind")
+        b.wait_for(rb"left-behind", since=m)
+        time.sleep(1)
+        gm = len(guest.transcript())
         b.line("logout")
         check(b.wait_exit(15), "`logout` ends the session: the client exits")
+        collected = r"terminal \d+ hung up: task \d+ had exited, collected"
+        guest.wait_for(collected, timeout=15)
+        got = re.search(collected, guest.transcript()[gm:])
+        check(got, f"the session's exited background job is collected at logout "
+                   f"({got.group(0) if got else 'no line'})")
 
-        # 11: a client killed outright ends its shell.
+        # 12: a client killed outright: its terminal hung up.
+        m = a.mark()
+        a.line("exec /bin/readkey spin 6000")
+        a.wait_for(rb"readkey: spinning", since=m)
         gm = len(guest.transcript())
         a.kill()
-        gone = guest.wait_for(r"task \d+ killed", timeout=30) and re.search(r"task \d+ killed", guest.transcript()[gm:])
-        check(gone, "a client killed outright: its session's shell is killed")
+        hung = r"terminal \d+ hung up: task \d+ killed"
+        guest.wait_for(hung, timeout=30)
+        gone = re.search(hung, guest.transcript()[gm:])
+        check(gone, f"a client killed outright: its terminal hung up, its background task killed "
+                    f"({gone.group(0) if gone else 'no hangup line'})")
 
         faults = guest.aborts()
         check(faults == 0, f"no fault lines ({faults})")

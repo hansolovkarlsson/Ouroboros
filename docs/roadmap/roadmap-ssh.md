@@ -16,9 +16,10 @@ the same day. Step 5, `sshd` supervised, was built on 2026-12-18. Step 6,
 capacity and keepalive, was built on 2026-12-19 after the mailbox plan
 ([`roadmap-mailbox.md`](roadmap-mailbox.md)) that Hans put first (#543).
 Its step 6b, the slow call (S4), was deferred on 2026-12-20, its case not
-reachable on the tree. Step 7, terminals in the kernel, is next: its
-sub-plan, [`roadmap-terminals.md`](roadmap-terminals.md), was written on
-2026-12-20.**
+reachable on the tree. Step 7, terminals in the kernel, was planned and
+built on QEMU on 2026-12-20 ([`roadmap-terminals.md`](roadmap-terminals.md),
+7a to 7f): `ssh -t` gets a shell on a terminal of the session's own.
+Step 8, the board, is next.**
 
 ## Decisions for Hans
 
@@ -914,6 +915,11 @@ Then over SSH:
 
 Before it is built, the plan names which existing rigs guard the
 keyboard path (from `make-targets.md`).
+
+*Built on QEMU, 2026-12-20* (7a to 7f, three PRs): each of the five
+lines above is a check of `make test-ssh-shell`, which passed 14 of 14
+with four mutation controls; the guard rigs are listed, with their
+results, in the sub-plan.
 
 **8. The board.** From the Mac: `ssh root@<board A>` runs a command, a
 shell, `edit` on a file, and a session left idle for ten minutes, then a

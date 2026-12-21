@@ -337,6 +337,77 @@ pub const LOG_READ: u64 = 81;
 /// stranger's task (`docs/roadmap/roadmap-ssh.md`, S3, 2026-12-19).
 pub const SPAWNED_ID: u64 = 82;
 
+// The terminals beside the console (SSH step 7, docs/roadmap/roadmap-terminals.md).
+// Terminal 0 is the console: the keyboard devices and the console server.
+// Terminals 1 to `TERM_SESSIONS` are opened by the SSH server, one a session.
+// A task's terminal is its spawner's, or the one `TERM_STAGE` named for the
+// `SPAWN` that started it, and it never changes. `READ_CHAR`,
+// `TRY_READ_CHAR`, `KEY_WAIT_UNTIL`, `KBD_MODE` and `CON_INFO` act on the
+// caller's terminal; output reaches a session's terminal by `TERM_WRITE`
+// and `PUTC`, the console's by the console server as before.
+
+/// How many terminals beside the console there can be at once: the SSH
+/// server's sessions.
+pub const TERM_SESSIONS: u64 = 2;
+
+/// `()` -> the caller's terminal: `0` for the console, `1` to
+/// [`TERM_SESSIONS`] for a session's. Fixed for the task's life, so a
+/// program may ask once.
+pub const TERMINAL: u64 = 83;
+
+/// `(rows, cols)` -> a new terminal's number, or [`TERM_ERR`] (the caller
+/// does not hold the terminal capability, the SSH server's alone) or
+/// [`TERM_ERR_NONE_FREE`]. The caller is its opener: the only task that may
+/// feed it, read it, resize it, close it, or stage a spawn onto it. Its
+/// opener's end closes it.
+pub const TERM_OPEN: u64 = 84;
+
+/// `(term, buf, len)` -> how many of the `len` bytes at `buf` the terminal
+/// took, as typed keys, or [`TERM_ERR`] when the caller is not its opener
+/// or `buf` is not in the caller's own memory. Each byte is judged as a
+/// console key is, as it is taken: Ctrl+C and Ctrl+\ end or detach the
+/// terminal's keyboard owner as they do on the console. Fewer than `len`
+/// means the terminal's key queue is full: the rest is the caller's to keep
+/// and offer again.
+pub const TERM_INPUT: u64 = 85;
+
+/// `(term, buf, len)` -> how many bytes of the terminal's output were
+/// copied to `buf` and taken (`0` for none waiting), or [`TERM_ERR`]. Never
+/// blocks. The bytes are as the programs wrote them: a bare `\n` is not
+/// turned into `\r\n` here.
+pub const TERM_READ: u64 = 86;
+
+/// `(term, rows, cols)` -> `0`, or [`TERM_ERR`]: the size `CON_INFO`
+/// answers on that terminal from now on.
+pub const TERM_RESIZE: u64 = 87;
+
+/// `(term)` -> `0`, or [`TERM_ERR`]. Closes the terminal and kills every
+/// task on it, as a hangup does on Unix.
+pub const TERM_CLOSE: u64 = 88;
+
+/// `(term)` -> `0`, a [`SPAWN_ERR_STAGING_BUSY`] or [`SPAWN_ERROR`] from
+/// the spawn staging, or [`TERM_ERR`] when the caller is not the terminal's
+/// opener or a task already runs on it. Part of the spawn staging, as
+/// [`CWD_STAGE`] is: the next `SPAWN` starts its program on that terminal,
+/// as the terminal's root, the task its keyboard falls back to, whose end
+/// hangs the terminal up.
+pub const TERM_STAGE: u64 = 89;
+
+/// `(buf, len)` -> how many of the `len` bytes at `buf` went into the
+/// caller's terminal's output, or [`TERM_ERR_CONSOLE`] on the console,
+/// whose output goes through the console server, or [`TERM_ERR`] when
+/// `buf` is not in the caller's own memory. With no room it blocks until
+/// there is some and answers `0`, to be called again: a reader that has
+/// stopped reading stops the writer, as a pty does.
+pub const TERM_WRITE: u64 = 90;
+
+/// The terminal calls' refusal: see each.
+pub const TERM_ERR: u64 = u64::MAX;
+/// [`TERM_WRITE`] on the console.
+pub const TERM_ERR_CONSOLE: u64 = u64::MAX - 1;
+/// [`TERM_OPEN`] with every session's terminal open.
+pub const TERM_ERR_NONE_FREE: u64 = u64::MAX - 2;
+
 /// The most [`LOG_READ`] copies a call: one `SAFECOPY` piece, what `fsd`
 /// hands its client at a time.
 pub const LOG_READ_MAX: u64 = SAFECOPY_MAX;

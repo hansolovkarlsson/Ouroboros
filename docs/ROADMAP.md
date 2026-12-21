@@ -38,7 +38,9 @@ This document is the one to update first when direction changes.
 > the Pi the same day), since one flooding program could take the
 > filesystem from every other one. Step 6, capacity and keepalive, was
 > built the same day on QEMU (#543); its 6b, the slow call, was deferred on
-> 2026-12-20, its case not reachable on the tree. Step 7 is next. After SSH, the
+> 2026-12-20, its case not reachable on the tree. Step 7, terminals in the
+> kernel, was built on QEMU on 2026-12-20 ([`roadmap-terminals.md`](roadmap/roadmap-terminals.md),
+> 7a to 7f): `ssh -t` gets a shell. Step 8, the board, is next. After SSH, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 

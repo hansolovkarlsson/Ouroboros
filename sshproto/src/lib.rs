@@ -69,6 +69,16 @@ pub enum Event<'a> {
     /// The client closed the session's channel. Nothing more can be sent
     /// on it.
     Closed,
+    /// The client asked for a terminal (`pty-req`), `cols` by `rows`, before
+    /// its shell or command (SSH step 7e). The engine has granted it: the
+    /// caller gives the session a terminal of that size.
+    Pty { cols: u32, rows: u32 },
+    /// The session's shell (`shell`): an interactive session, with no
+    /// command. Comes once, like [`Event::Exec`], in its place.
+    Shell,
+    /// The client's terminal changed size (`window-change`), after a
+    /// [`Event::Pty`].
+    WindowChange { cols: u32, rows: u32 },
 }
 
 /// Why the engine ended the connection. The DISCONNECT it sent, where it
@@ -258,7 +268,10 @@ struct Channel {
     local_window: u32,
     /// Taken since the window was last opened again.
     consumed: u32,
+    /// The session has started: its command (`exec`) or its shell.
     exec: bool,
+    /// A terminal was granted (`pty-req`).
+    pty: bool,
     eof_received: bool,
     eof_sent: bool,
     close_sent: bool,
@@ -274,6 +287,7 @@ impl Channel {
         local_window: 0,
         consumed: 0,
         exec: false,
+        pty: false,
         eof_received: false,
         eof_sent: false,
         close_sent: false,
@@ -284,6 +298,9 @@ impl Channel {
 /// input buffer, so the borrow is taken only once the packet is done with.
 enum Got {
     Nothing,
+    Pty(u32, u32),
+    Shell,
+    Resize(u32, u32),
     Exec(usize, usize),
     Data(usize, usize),
     Eof,
@@ -455,6 +472,9 @@ impl Server {
             Some(Got::Data(s, l)) => Some(Event::Data(&self.inbuf[s..s + l])),
             Some(Got::Eof) => Some(Event::Eof),
             Some(Got::Closed) => Some(Event::Closed),
+            Some(Got::Pty(cols, rows)) => Some(Event::Pty { cols, rows }),
+            Some(Got::Shell) => Some(Event::Shell),
+            Some(Got::Resize(cols, rows)) => Some(Event::WindowChange { cols, rows }),
         })
     }
 
@@ -1040,6 +1060,7 @@ impl Server {
             local_window: WINDOW,
             consumed: 0,
             exec: false,
+            pty: false,
             eof_received: false,
             eof_sent: false,
             close_sent: false,
@@ -1127,8 +1148,43 @@ impl Server {
                     }
                     return Ok(Got::Exec(at, n));
                 }
-                // pty-req, shell, env, subsystem and the rest: not in this
-                // step (D6).
+                // A terminal, before the session starts, once (SSH step
+                // 7e): RFC 4254 section 6.2, its TERM, its size in
+                // characters and pixels, and its modes, which the board's
+                // one terminal discipline does not read.
+                if kind == b"pty-req" && !self.channel.exec && !self.channel.pty && !self.channel.close_sent {
+                    let (Some(_term), Some(cols), Some(rows), Some(_w), Some(_h), Some(_modes)) =
+                        (r.string(), r.u32(), r.u32(), r.u32(), r.u32(), r.string())
+                    else {
+                        return Err(self.malformed());
+                    };
+                    self.channel.pty = true;
+                    if want_reply {
+                        self.send(|w| {
+                            w.byte(MSG_CHANNEL_SUCCESS).u32(id);
+                        })?;
+                    }
+                    return Ok(Got::Pty(cols, rows));
+                }
+                // The session's shell, in place of a command (section 6.5).
+                if kind == b"shell" && !self.channel.exec && !self.channel.close_sent {
+                    self.channel.exec = true;
+                    if want_reply {
+                        self.send(|w| {
+                            w.byte(MSG_CHANNEL_SUCCESS).u32(id);
+                        })?;
+                    }
+                    return Ok(Got::Shell);
+                }
+                // A new size for the terminal (section 6.7), which wants no
+                // reply.
+                if kind == b"window-change" && self.channel.pty && !self.channel.close_sent {
+                    let (Some(cols), Some(rows), Some(_w), Some(_h)) = (r.u32(), r.u32(), r.u32(), r.u32()) else {
+                        return Err(self.malformed());
+                    };
+                    return Ok(Got::Resize(cols, rows));
+                }
+                // env, subsystem, x11-req and the rest: not served.
                 if want_reply && !self.channel.close_sent {
                     self.send(|w| {
                         w.byte(MSG_CHANNEL_FAILURE).u32(id);
@@ -1555,6 +1611,103 @@ mod tests {
         assert!(st.ends_with(&[0, 0, 0, 3]));
         c.expect(MSG_CHANNEL_CLOSE);
         assert_eq!(c.error, None);
+    }
+
+    /// A logged-in client with one session channel open, as id 0 to it.
+    fn with_channel() -> Client {
+        let mut c = Client::logged_in();
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_OPEN).string(b"session").u32(7).u32(1 << 20).u32(32768);
+        }));
+        c.expect(MSG_CHANNEL_OPEN_CONFIRMATION);
+        c
+    }
+
+    fn pty_req(c: &mut Client, cols: u32, rows: u32) {
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"pty-req").boolean(true);
+            w.string(b"xterm-256color").u32(cols).u32(rows).u32(0).u32(0).string(&[0]);
+        }));
+    }
+
+    fn window_change(c: &mut Client, cols: u32, rows: u32) {
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"window-change").boolean(false);
+            w.u32(cols).u32(rows).u32(0).u32(0);
+        }));
+    }
+
+    #[test]
+    fn a_session_with_a_terminal_runs_a_shell_and_follows_its_size() {
+        let mut c = with_channel();
+        pty_req(&mut c, 80, 24);
+        c.expect(MSG_CHANNEL_SUCCESS);
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"shell").boolean(true);
+        }));
+        c.expect(MSG_CHANNEL_SUCCESS);
+        window_change(&mut c, 101, 33);
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_DATA).u32(0).string(b"ls\r");
+        }));
+        assert_eq!(
+            c.events,
+            ["Pty { cols: 80, rows: 24 }", "Shell", "WindowChange { cols: 101, rows: 33 }", "Data([108, 115, 13])"]
+        );
+        // The shell's output goes out as a command's does.
+        assert_eq!(c.server.send_data(b"$ "), 2);
+        c.feed(&[]);
+        let data = c.expect(MSG_CHANNEL_DATA);
+        assert_eq!(&data[9..], b"$ ");
+        assert_eq!(c.error, None);
+    }
+
+    #[test]
+    fn a_terminal_is_granted_once_and_only_before_the_session_starts() {
+        // A second pty-req is refused.
+        let mut c = with_channel();
+        pty_req(&mut c, 80, 24);
+        c.expect(MSG_CHANNEL_SUCCESS);
+        pty_req(&mut c, 90, 30);
+        c.expect(MSG_CHANNEL_FAILURE);
+        assert_eq!(c.events, ["Pty { cols: 80, rows: 24 }"]);
+        // And one after the shell has started.
+        let mut c = with_channel();
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"shell").boolean(true);
+        }));
+        c.expect(MSG_CHANNEL_SUCCESS);
+        pty_req(&mut c, 80, 24);
+        c.expect(MSG_CHANNEL_FAILURE);
+        // A shell after a command is refused too: one session, one start.
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"exec").boolean(true).string(b"id");
+        }));
+        c.expect(MSG_CHANNEL_FAILURE);
+        assert_eq!(c.events, ["Shell"]);
+        assert_eq!(c.error, None);
+    }
+
+    #[test]
+    fn a_window_change_with_no_terminal_is_ignored() {
+        let mut c = with_channel();
+        window_change(&mut c, 101, 33);
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"shell").boolean(true);
+        }));
+        c.expect(MSG_CHANNEL_SUCCESS);
+        assert_eq!(c.events, ["Shell"]);
+        assert_eq!(c.error, None);
+    }
+
+    #[test]
+    fn a_pty_req_cut_short_is_malformed() {
+        let mut c = with_channel();
+        c.send_packet(&payload(|w| {
+            w.byte(MSG_CHANNEL_REQUEST).u32(0).string(b"pty-req").boolean(true);
+            w.string(b"xterm").u32(80);
+        }));
+        assert!(c.error.is_some(), "a pty-req with no rows was taken");
     }
 
     #[test]

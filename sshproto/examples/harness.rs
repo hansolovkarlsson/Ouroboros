@@ -21,6 +21,13 @@
 //! - `keepalive`: sends the engine's `keepalive@openssh.com` request, and
 //!   prints `keepalive answered` once the client has answered it (D8);
 //! - anything else: `harness: CMD: not found` on stderr, status 127.
+//!
+//! **A shell, with a terminal** (SSH step 7e): after a `pty-req` and a
+//! `shell` it prints `harness$ `, echoes each byte typed, and at a CR runs
+//! the line: `size` prints the terminal's size as the client last gave it,
+//! `COLSxROWS`, `exit` ends the session with status 0, and any other line is
+//! printed back. Each answer starts on a new line (CR LF), as a terminal's
+//! would.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -92,6 +99,10 @@ fn session(stream: &mut TcpStream, host: &mut HarnessHost, secret: &[u8; 32]) {
     let mut cmd: Option<Command> = None;
     // A keepalive asked and not yet answered.
     let mut asked = false;
+    // The terminal's size from `pty-req` and `window-change`, and the shell
+    // session: its line so far and what it has still to send.
+    let mut size = (0u32, 0u32);
+    let mut shell: Option<(Vec<u8>, Vec<u8>)> = None;
     let (mut out_sent, mut err_sent, mut finished) = (0, 0, false);
     let mut buf = vec![0u8; 65536];
     loop {
@@ -130,6 +141,37 @@ fn session(stream: &mut TcpStream, host: &mut HarnessHost, secret: &[u8; 32]) {
                         if let Some(Command { counting: Some(k), .. }) = cmd.as_mut() {
                             *k += d.len();
                         }
+                        if let Some((line, out)) = shell.as_mut() {
+                            for &b in d {
+                                if b != b'\r' {
+                                    line.push(b);
+                                    out.push(b);
+                                    continue;
+                                }
+                                let typed = std::mem::take(line);
+                                if typed == b"exit" {
+                                    out.extend_from_slice(b"\r\n");
+                                    cmd = Some(Command { out: std::mem::take(out), err: Vec::new(), status: 0, counting: None, waiting: false });
+                                    break;
+                                }
+                                let answer = if typed == b"size" { format!("{}x{}", size.0, size.1).into_bytes() } else { typed };
+                                out.extend_from_slice(b"\r\n");
+                                out.extend_from_slice(&answer);
+                                out.extend_from_slice(b"\r\nharness$ ");
+                            }
+                        }
+                    }
+                    Ok(Some(Event::Pty { cols, rows })) => {
+                        size = (cols, rows);
+                        eprintln!("harness: pty {cols}x{rows}");
+                    }
+                    Ok(Some(Event::Shell)) => {
+                        eprintln!("harness: shell as {:?}", String::from_utf8_lossy(server.user().unwrap_or(b"?")));
+                        shell = Some((Vec::new(), b"harness$ ".to_vec()));
+                    }
+                    Ok(Some(Event::WindowChange { cols, rows })) => {
+                        size = (cols, rows);
+                        eprintln!("harness: window-change {cols}x{rows}");
                     }
                     Ok(Some(Event::Eof)) => {
                         if let Some(c) = cmd.as_mut() {
@@ -153,6 +195,13 @@ fn session(stream: &mut TcpStream, host: &mut HarnessHost, secret: &[u8; 32]) {
             if let Some(c) = cmd.as_mut() {
                 c.waiting = false;
                 c.out = b"keepalive answered\n".to_vec();
+            }
+        }
+        // The shell's output, until `exit` turns the rest into a command's.
+        if cmd.is_none() {
+            if let Some((_, out)) = shell.as_mut() {
+                let n = server.send_data(out);
+                out.drain(..n);
             }
         }
         if let Some(c) = cmd.as_mut() {
