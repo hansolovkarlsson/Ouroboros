@@ -1964,6 +1964,50 @@ and two more). No `EXCEPTION`, no server restarted or called wedged.
 *Not run:* the SSH command under a flood, since this card's `/etc` holds
 no host key (`sshd: no host key in /etc/ssh/host_ed25519`).
 
+**2026-12-21: SSH on the board, a command and a shell (SSH step 8,
+`docs/roadmap/roadmap-ssh.md`).** The card re-staged by Hans with `make
+bootstick BOOTSTICK=/dev/disk13 PI=1 EJECT=1` from `main` at `57fc58e2`
+(#548, terminals in the kernel), the card's `/etc` and `/Users` carried.
+The serial Debug Probe and the USB Ethernet adapter now sit behind a USB
+hub on the Mac: the serial port is `/dev/cu.usbmodem1202` (it was
+`/dev/cu.usbmodem102`), the adapter still `en9` at `192.168.77.1`. The
+capture was a detached `screen -dmS pi -L /dev/cu.usbmodem1202 115200`,
+typed into with `screen -X stuff` a character at a time. Boot 64, build
+`57fc58e28892`, 4 cores, the card's ext2 root, `192.168.77.2` from
+`/etc/net`, and `sshd: no host key`; no fault, wedge or restart in the
+whole boot.
+- As root on the console: `sshkeygen` printed the host key and `sshd:
+  listening on 22`; `/Users/user/.ssh/authorized_keys` written with the
+  Mac's ed25519 key, owned by `user`, 600, the directory 700, as
+  `test-ssh` does.
+- From the Mac, a known_hosts of the board's key alone and
+  `StrictHostKeyChecking=yes`: `id` (`uid=1000(user) gid=1000(user)`),
+  `ls /` and `echo over ssh`, each exit 0. OpenSSH warns that the key
+  exchange is not post-quantum: curve25519-sha256, as D1 chose.
+- `ssh -t` by Hans in his own terminal: the `$ ` prompt, `echo hi`, `more`
+  paging, `readkey spin 3000` ended by Ctrl-C, and again after a key held
+  down ahead of the Ctrl-C (the review's fix: the console printed two
+  `Ctrl+C - foreground task 8 terminated`), a window resized and `cwinsz`
+  following it, `edit` saving a file, and `logout` ending the session.
+- A session left idle ten minutes: `echo after` ran.
+- The cable pulled at the board with a session open: `genet: link down`,
+  and the session ended with no line from sshd, only `task 7 killed`
+  (sshd ending the shell). The capture has no times; by the code it is at
+  most 60 s to the first keepalive and about 10 s of retransmits after. Not D8's
+  keepalives: the first keepalive after the pull went unacknowledged, and
+  netd gives up on a segment after `RTO_MAX_RETRIES` (5) retransmits, the
+  wait capped at 2 s, with a RST and a close, which sshd sees as its
+  connection gone. On QEMU the keepalives' own give-up is reached because
+  QEMU's user networking acknowledges netd's segments itself; on the board
+  it is not reached with the cable out.
+- The cable back in: `genet: link up ... 1000 Mb/s, full duplex`, the MAC
+  set again, and a new `ssh user@192.168.77.2 id` answered.
+
+Two findings, for `docs/ROADMAP.md`: sshd ends a session that netd closed
+with no line, the one ending it does not explain; and netd's give-up after
+about 10 s of retransmits means a cable out that long with data in flight
+ends every connection, where other stacks retry for minutes.
+
 ---
 
 ## 7. Risks, ranked
