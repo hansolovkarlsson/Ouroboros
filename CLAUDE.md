@@ -449,6 +449,8 @@ kernel/              every file annotated in full in `docs/source-map.md`; each 
   src/tasks.rs       task slots, round-robin scheduler, mailboxes, grants, capability send-mask, per-task identity.
                      THE AUTHORITY on slot numbers and counts - restating that map elsewhere has drifted before,
                      see docs/postmortems/asking-the-right-question-postmortem.md
+  src/terminal.rs    the session terminals beside the console (SSH step 7): opener, root, size and an output ring each;
+                     a task's terminal is tasks.rs's TERMINAL_OF, the keyboard's owner and Ctrl-C one a terminal
   src/virtio_mmio.rs virtio-mmio transport: probes only the transports the firmware's DSDT declares (amlscan), modern register layout
   src/block.rs       BlockDevice enum (Virtio | UsbMsd | Sdhci) - what fsd's disk layer sits on
   src/sdhci.rs       an SD card on a standard SDHCI, brought up from scratch by the SD spec and read by PIO, one sector a
@@ -509,9 +511,10 @@ programs/            ALL userland programs, grouped by role. Annotated in full i
   servers/accountd/  THE ACCOUNT SERVER, protected slot 5. Exists because a setuid binary CANNOT work here:
                      the shell reads the binary, so "this is setuid" would be a claim by a task the capability
                      model distrusts. One op (ACCTOP_PASSWD); it authorizes on SENDER_ID, never GET_ID(sender)
-  servers/sshd/      THE SSH SERVER, protected slot 6 (SSH steps 4 to 6): sshproto's engine on a /net/tcp listener on
+  servers/sshd/      THE SSH SERVER, protected slot 6 (SSH steps 4 to 7): sshproto's engine on a /net/tcp listener on
                      port 22, two sessions at once (a third turned away), one command each, spawned as the user who
-                     logged in by key; a silent client given up on after three keepalives.
+                     logged in by key, or `sh -l` on a kernel terminal of the session's own (ssh -t);
+                     a silent client given up on after three keepalives.
                      Never exits: it parks, or waits for a host key (sshkeygen tells it, SSHOP_HOSTKEY), holding no
                      netd slot until it has one; every message it takes is answered
   fileutils/         ls cat mkdir rmdir touch rm cp mv writeat chmod chown tree write more (cp/mv REFUSE an

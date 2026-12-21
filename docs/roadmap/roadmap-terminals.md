@@ -85,11 +85,14 @@ says it is already logged in.** *Settled, new from the reading (R5).* The shell 
 loops back to the login prompt. `sshd` has already authenticated the user
 by key and spawns the shell as them, which cannot `SET_ID` to anyone
 else. So:
-- `sh -l` (the flag's spelling to be settled in 7f) skips the login,
-  takes HOME from the environment `sshd` passes, and on `logout` or
-  `exit` ends the shell, which ends the session.
-- Only a task not running as root, or not task 0, may take that path;
-  the boot shell always logs in.
+- `sh -l` skips the login, takes its home from the working directory
+  `sshd` spawns it in (the user's home, staged by `CWD_STAGE` as for a
+  command), sets HOME from it as a login does, and on `logout` or `exit`
+  ends the shell, which ends the session. *As built in 7f:* the plan said
+  HOME from the environment; `sshd` stages none, and the working
+  directory is the one value a login sets HOME from too.
+- Only a task that is not task 0 may take that path; the boot shell
+  always logs in.
 
 *The alternative:* a second login over SSH, by password, which D5 put
 out of the arc.
@@ -244,6 +247,50 @@ shell spawned with `sh -l` (T6), the channel's data fed to `TERM_INPUT`,
 `TERM_READ` to the channel with ONLCR (T4), `window-change` to
 `TERM_RESIZE`, `TERM_CLOSE` at the channel's close. 7b's rig passes, and
 each fix gets a mutation control.
+
+**7d to 7f Built (2026-12-20)**, as three commits on one branch, since
+7d's runtime cannot be seen before 7f opens a terminal:
+- **7d** (`ea60692f`): `kernel/src/terminal.rs` (the openers, roots,
+  sizes, root interrupts and one 4 KiB output ring a terminal), the
+  `TERM_*` syscalls 83 to 90 under `CAP_TERM`, one key queue a terminal
+  (`KBD_QUEUES`, `keyseq`'s `room()` so `TERM_INPUT` takes only what
+  fits), hangup, and `TERMINAL` in ulib, the shell, hello, args, pong and
+  libc. `scripts/check-console-writes.py`, in `make test`, fails a file
+  that calls `CON_TASK` with no mention of `TERMINAL`; controlled by
+  hello's `TERMINAL` changed to `SELF`.
+- **7e** (`39345076`): sshproto's `Event::Pty`, `Shell` and
+  `WindowChange`, four host tests, and the harness's echoing shell, which
+  `test-sshproto` now drives with the Mac's `ssh -tt` under a pty:
+  prompt, a line, a resize, exit 0. Controlled: `window-change` dropped
+  by the engine failed that check alone (`80x24` after the resize).
+- **7f**: `sshd` opens a terminal at `pty-req` and spawns `/bin/sh -l`
+  on it at `shell` (`TERM_STAGE`, output to `CON_TASK`, which on a
+  session's terminal is that terminal); the client's bytes go in by
+  `TERM_INPUT`, up to 2 KiB held while the queue is full; the output
+  comes out by `TERM_READ` with ONLCR, read at half the ring's room so a
+  client that stops reading stops the programs' writes; a session's end
+  and `give_up` close its terminal; a shell with no terminal (`ssh -T`)
+  is refused with a line and status 1. The shell's `-l` is T6.
+
+**The rig:** `test-ssh-shell` passed 14 of 14 at its first full run. Two
+checks were tightened first, since each could pass without the rule it
+names: a `fg 0` check for T7 (refused as protected, the next line still
+run), and the hangup check now leaves `readkey spin` in the background
+and needs the kernel's `terminal N hung up: task M killed`, which sshd's
+own kill of the shell does not print. Controls, each failing the check
+meant for it and no other: FG's terminal rule removed (the `fg 0` check);
+`hang_up` killing nothing (the hangup check); sshd's ONLCR removed (the
+`ctermios nl` check: `nl-b\n`, the two PUTC lines, since the shell and
+`con_write` send CR LF themselves); a CR added before every LF (five
+checks, `\r\r\n`).
+
+**The guard rigs on 7f's tree (2026-12-20)**, in one run at a load of 2
+to 5, every one passing: `make test` and `check-picolibc`; `test-kbd-queue`,
+`test-kbd-mode`, `test-kbd-cut`, `test-nav-keys`, `test-usb-hub`;
+`test-ctermios`, `test-cpoll`, `test-cwinsz`; `test-keyboard-chain`,
+`test-call-interrupt`; `test-edit`; `test-smp`; `test-ssh` (197 s),
+`test-ssh-capacity` (329 s), `test-sshd-restart` (124 s); and
+`test-ssh-shell` (108 s).
 
 ## The rigs that must pass unchanged
 
