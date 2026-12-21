@@ -40,7 +40,8 @@ This document is the one to update first when direction changes.
 > built the same day on QEMU (#543); its 6b, the slow call, was deferred on
 > 2026-12-20, its case not reachable on the tree. Step 7, terminals in the
 > kernel, was built on QEMU on 2026-12-20 ([`roadmap-terminals.md`](roadmap/roadmap-terminals.md),
-> 7a to 7f): `ssh -t` gets a shell. Step 8, the board, is next. After SSH, the
+> 7a to 7f): `ssh -t` gets a shell. Step 8, the board, was run on board A on
+> 2026-12-21, with two findings in the follow-ups below. Step 9, the records, is next. After SSH, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
@@ -1184,6 +1185,22 @@ record is in [`CHANGELOG.md`](CHANGELOG.md):
 ## Remaining follow-ups from completed arcs (small, unsequenced)
 
 The small open tails those arcs deliberately left:
+
+- **sshd ends a session netd closed with no line (found 2026-12-21, SSH
+  step 8 on board A).** With the cable pulled, netd gave up on a
+  keepalive's retransmits and closed the connection; sshd's session saw
+  its connection's status go and ended with `task 7 killed` alone, where
+  every other ending says why (`testing-pi4.md`, 2026-12-21). Wanted: a
+  line naming netd's close, and a rig check that reads it. Small.
+- **netd gives a connection up after about 10 s of retransmits (found
+  2026-12-21, the same run).** `RTO_MAX_RETRIES` is 5 and `RTO_MAX_TICKS`
+  2 s (`netd/src/main.rs:354`), kept under the supervisor's wedge
+  threshold, so a cable out for longer than that with data in flight ends
+  every connection; RFC 1122 asks a stack to keep trying for at least 100
+  s, and ordinary ones try for minutes. It also means sshd's keepalive
+  give-up (D8) is not reached on hardware with the cable out. A decision
+  for Hans before any change: the cap is netd's, and a longer one must not
+  hold netd in a wait the supervisor takes for a wedge.
 
 - **`fetch` takes a host name only (found 2026-12-08, Pi net step 11).**
   `fetch` resolves its argument through DNS, asks for `/` on port 80, and

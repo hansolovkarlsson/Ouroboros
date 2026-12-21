@@ -19,7 +19,8 @@ Its step 6b, the slow call (S4), was deferred on 2026-12-20, its case not
 reachable on the tree. Step 7, terminals in the kernel, was planned and
 built on QEMU on 2026-12-20 ([`roadmap-terminals.md`](roadmap-terminals.md),
 7a to 7f): `ssh -t` gets a shell on a terminal of the session's own.
-Step 8, the board, is next.**
+Step 8, the board, was run on board A on 2026-12-21. Step 9, the
+records, is next.**
 
 ## Decisions for Hans
 
@@ -925,6 +926,15 @@ results, in the sub-plan.
 shell, `edit` on a file, and a session left idle for ten minutes, then a
 cable pull that keepalive gives up on. The record goes to
 `testing-pi4.md`.
+
+*Run on board A, 2026-12-21* (`testing-pi4.md`, its record of that day):
+a command, a shell over `ssh -t` (a line, `more`, Ctrl-C, a resize,
+`edit`, `logout`) and ten minutes idle all as planned, as `user`, whose
+key it was; root has no `authorized_keys` on the card. The cable pull
+ended the session, but not by the keepalives: netd gave up on the first
+unanswered keepalive's retransmits and closed the connection, and sshd
+ended the session with no line. Both findings are in `ROADMAP.md`'s
+follow-ups. The cable back in, a new connection was served.
 
 **9. The records.** `CHANGELOG.md`, the manual's SSH section, a
 `shell-commands.md` or `manual.md` entry for `sshkeygen`, and
