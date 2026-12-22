@@ -1,8 +1,8 @@
 # Ouroboros manual
 
 The one-stop reference for using Ouroboros: building it, running it,
-using the shell and the `/bin` commands, **sharing resources across a
-cluster of machines**, and the syscall ABI. Each section links to the
+using the shell and the `/bin` commands, logging in over SSH, **sharing
+resources across a cluster of machines**, and the syscall ABI. Each section links to the
 deeper reference where one exists: [`testing-qemu.md`](testing/testing-qemu.md)
 for the full QEMU run/test guide (single machine *and* the two-node
 cluster), [`architecture.md`](architecture.md) for how the kernel works,
@@ -173,7 +173,9 @@ $ set PATH=/bin ; env           # a real environment; $VAR expansion
   **any user may change their own password**, and must supply the current one;
   only root may set someone else's, and need not. That works because the check
   lives in a *server* (`accountd`) which asks the kernel who sent the request,
-  rather than in a setuid bit on a file. See `man passwd`. `id` shows your
+  rather than in a setuid bit on a file. See `man passwd`. `sshkeygen`
+  makes the machine's SSH host key, root only: see
+  [Logging in over SSH](#logging-in-over-ssh). `id` shows your
   uid/gid and groups **with names**. On ext2, file permissions are enforced
   (owner→group→other, matching a **primary or any supplementary** group; root
   bypasses; every ancestor directory's search bit is checked), so a normal user
@@ -266,6 +268,61 @@ Preparing a blank disk from inside the guest: `erase disk`, then
 `partition fat32` (or `exfat`/`ext2`), then `format fat32`, then
 `mount -a`. `mount -r`, and remote `/proc`/`/net`/`/dev/cons`, are the
 [cluster](#cluster-sharing-resources-across-machines) section.
+
+## Logging in over SSH
+
+`sshd`, the SSH server, serves port 22 from every boot, so a machine with
+a network can be reached from the Mac's own `ssh` with no serial cable:
+a command, or a shell with `ssh -t`. It needs two things, both made on
+the machine as root, and a root filesystem with owners and modes (ext2),
+since a key on FAT32 or exFAT is readable and writable by anyone:
+
+First the host key, once a machine, then the user's key, the line from
+the Mac's `~/.ssh/id_ed25519.pub` (the shell has no comments, so type
+each line as it stands):
+
+```
+# sshkeygen
+sshkeygen: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA...
+sshkeygen: sshd: listening on 22
+# mkdir /Users/user/.ssh
+# write /Users/user/.ssh/authorized_keys ssh-ed25519 AAAA... me@mac
+# chown user:user /Users/user/.ssh ; chmod 700 /Users/user/.ssh
+# chown user:user /Users/user/.ssh/authorized_keys
+# chmod 600 /Users/user/.ssh/authorized_keys
+```
+
+`sshkeygen` writes `/etc/ssh/host_ed25519`, root's alone, and prints its
+public line after `sshkeygen: `, which is not part of it: on the Mac, put
+the line from `ssh-ed25519` on in `~/.ssh/known_hosts` after the
+machine's address (`192.168.77.2 ssh-ed25519 AAAA...`). The same line is
+in `/etc/ssh/host_ed25519.pub`, and `sshkeygen show` prints it again. It refuses where the boot has no random generator
+(Parallels), where `/etc` has no modes, and over an existing key unless
+given `-f`, since a new key makes every client that knows the machine
+refuse it. A user's `authorized_keys` takes OpenSSH's lines as they are,
+`ssh-ed25519` keys only, and is honoured only if it, `.ssh` and the home
+are each the user's or root's and writable by no one else; `sshd` says
+on the console why it refused one. Then, from the Mac:
+
+```
+$ ssh user@192.168.77.2 ls /             # one command, its output and exit status
+$ ssh -t user@192.168.77.2               # a shell, already logged in
+```
+
+With `-t` the session gets a terminal of its own in the kernel, beside the
+console, and `sh -l` on it: a line, a pipeline, `more`, `edit` and Ctrl-C
+work as at the console, and the window's size follows the Mac's (`cwinsz`
+shows it). `logout` ends the shell and the session; a session that ends
+with programs still running on its terminal ends them, and the console
+says so. Two sessions run at once, and a third is told "too many
+connections". A client quiet for 60 s is sent a keepalive, and one that
+answers none of three is closed. OpenSSH warns that the key exchange is
+not post-quantum: it is `curve25519-sha256`, with `ssh-ed25519` host and
+user keys and `chacha20-poly1305@openssh.com`, one of each. Not there:
+passwords, `scp`, `sftp` and port forwarding. `man sshd` and
+`man sshkeygen` have the detail, [`testing-pi4.md`](testing/testing-pi4.md)
+the board's run, and on QEMU `make test-ssh` and `make test-ssh-shell`
+run the Mac's `ssh` against a guest with its port forwarded.
 
 ## Cluster: sharing resources across machines
 

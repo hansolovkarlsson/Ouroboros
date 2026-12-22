@@ -41,7 +41,8 @@ This document is the one to update first when direction changes.
 > 2026-12-20, its case not reachable on the tree. Step 7, terminals in the
 > kernel, was built on QEMU on 2026-12-20 ([`roadmap-terminals.md`](roadmap/roadmap-terminals.md),
 > 7a to 7f): `ssh -t` gets a shell. Step 8, the board, was run on board A on
-> 2026-12-21, with two findings in the follow-ups below. Step 9, the records, is next. After SSH, the
+> 2026-12-21, with two findings in the follow-ups below, and step 9, the
+> records, was written the same day: the SSH arc is finished. After SSH, the
 > list Hans asked for the same day: "Networking, after the Pi net arc",
 > DHCP (N1) first and WiFi (N7) after the second NICs.
 
@@ -909,7 +910,7 @@ not yet checked on this tree are marked (predicted).
       the plan is [`roadmap-smp.md`](roadmap/roadmap-smp.md). Its open tails
       are under "Remaining follow-ups" (splitting the kernel lock, a
       pipeline's lifetime, the ping timeout for a server mid-call).
-- [ ] **5. SSH, to reach a Pi remotely.** **Unblocked 2026-12-12**: it
+- [x] **5. SSH, to reach a Pi remotely. DONE 2026-12-21.** **Unblocked 2026-12-12**: it
       needed networking on the Pi first, and item 7 gave the board its
       on-board GENET. What is left is an SSH server in userland beside
       `netd`. Pieces that exist: Ed25519 for the
@@ -951,8 +952,14 @@ not yet checked on this tree are marked (predicted).
       review of #540 (a call of `sshd`'s blocked past about 1.4 s gets it
       restarted), was deferred on 2026-12-20: read before its rig, no
       supervised server can make such a call to a live one today but in a
-      narrow window of `fsd` (`roadmap-ssh.md` step 6b). Step 7, terminals
-      in the kernel, is next, its sub-plan first.
+      narrow window of `fsd` (`roadmap-ssh.md` step 6b). **Step 7 done
+      2026-12-20 on QEMU:** terminals in the kernel, `ssh -t` a shell
+      ([`roadmap-terminals.md`](roadmap/roadmap-terminals.md), #546 to
+      #548, `make test-ssh-shell`). **Step 8 done 2026-12-21:** board A from
+      the Mac, a command and a shell (`testing-pi4.md`, #549), with two
+      findings under "Remaining follow-ups". **Step 9 done 2026-12-21:**
+      the records. **The arc is finished**; what it leaves is in
+      `roadmap-ssh.md`'s last section.
 - [ ] **6. More hardware: the Pi 400 again, and whether a Pi 3 can run it.**
       **The Pi 400** is the same BCM2711 as the Pi 4: its faults of
       2026-10-01 were the stack overflow fixed in #191, so it should now
@@ -1192,15 +1199,23 @@ The small open tails those arcs deliberately left:
   its connection's status go and ended with `task 7 killed` alone, where
   every other ending says why (`testing-pi4.md`, 2026-12-21). Wanted: a
   line naming netd's close, and a rig check that reads it. Small.
-- **netd gives a connection up after about 10 s of retransmits (found
-  2026-12-21, the same run).** `RTO_MAX_RETRIES` is 5 and `RTO_MAX_TICKS`
-  2 s (`netd/src/main.rs:354`), kept under the supervisor's wedge
-  threshold, so a cable out for longer than that with data in flight ends
-  every connection; RFC 1122 asks a stack to keep trying for at least 100
+- **netd gives a `/net/tcp` connection up after about 2 s of
+  retransmits (found 2026-12-21, the same run; the engine corrected by
+  the review of step 9 the same day).** sshd's sessions are `/net/tcp`
+  dial-in slots, whose engine resends every `DIAL_RETX_WAIT` (12 ticks,
+  240 ms, no backoff) and gives up after `DIAL_DATA_TRIES` (8) with a RST
+  (`netd/src/main.rs:6836`, the give-up at about line 7253). The first
+  record named `RTO_MAX_RETRIES` (5, the wait capped at 2 s, about 10 s),
+  which is `service_rto`'s, for netd's own connections on 80 and 564, not
+  these. So a cable out for more than about 2 s with data in flight ends
+  the connection; RFC 1122 asks a stack to keep trying for at least 100
   s, and ordinary ones try for minutes. It also means sshd's keepalive
   give-up (D8) is not reached on hardware with the cable out. A decision
-  for Hans before any change: the cap is netd's, and a longer one must not
-  hold netd in a wait the supervisor takes for a wedge.
+  for Hans before any change: the same budget serves the remote-mount
+  slots and the held sessions, and a parked request's deadline
+  (`REMOTE_DEADLINE_TICKS`, 5 s) is set above it and below the idle reap, so a
+  longer one moves those too, and the rigs that time a give-up
+  (`test-dial-download`'s silent server, `test-dial-persist`).
 
 - **`fetch` takes a host name only (found 2026-12-08, Pi net step 11).**
   `fetch` resolves its argument through DNS, asks for `/` on port 80, and

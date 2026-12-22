@@ -2008,6 +2008,14 @@ with no line, the one ending it does not explain; and netd's give-up after
 about 10 s of retransmits means a cable out that long with data in flight
 ends every connection, where other stacks retry for minutes.
 
+*Corrected the same day, by the review of SSH step 9:* the retransmits
+above are the wrong engine's. `RTO_MAX_RETRIES` is `service_rto`'s, for
+netd's own connections on 80 and 564. sshd's sessions are `/net/tcp`
+dial-in slots, which resend every `DIAL_RETX_WAIT` (240 ms) and give up
+after `DIAL_DATA_TRIES` (8), with a RST: about 2 s after the first
+unacknowledged segment, not 10 s. The finding stands with that figure;
+`ROADMAP.md`'s follow-up has it.
+
 ---
 
 ## 7. Risks, ranked

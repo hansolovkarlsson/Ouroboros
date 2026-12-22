@@ -179,6 +179,15 @@ $ unmount                    # drop the mounted filesystem</code></pre></div>
 
 <p>Every mount and <code class="inline">bind</code> changes <strong>only this shell's</strong> namespace, and the commands it spawns inherit it, a per-task view, never a global one. Preparing a blank disk from inside the guest: <code class="inline">erase disk</code>, then <code class="inline">partition fat32</code> (or <code class="inline">exfat</code>/<code class="inline">ext2</code>), then <code class="inline">format fat32</code>, then <code class="inline">mount -a</code>.</p>
 
+<h2 id="ssh">Logging in over SSH</h2>
+
+<p><code class="inline">sshd</code>, the SSH server, serves port 22 from every boot, so a machine with a network can be reached from the Mac's own <code class="inline">ssh</code> with no serial cable: a command, or a shell with <code class="inline">ssh -t</code>. It needs a host key, made once by root with <code class="inline">sshkeygen</code>, which prints the public line, after <code class="inline">sshkeygen: </code>, for the Mac's <code class="inline">known_hosts</code> (the line from <code class="inline">ssh-ed25519</code> on, after the machine's address), and the user's key in <code class="inline">~/.ssh/authorized_keys</code>, on a root filesystem with owners and modes (ext2): the file, <code class="inline">.ssh</code> and the home must each be the user's or root's and writable by no one else.</p>
+
+<div class="panel"><pre><code>$ ssh user@192.168.77.2 ls /             # one command, its output and exit status
+$ ssh -t user@192.168.77.2               # a shell, already logged in</code></pre></div>
+
+<p>With <code class="inline">-t</code> the session gets a terminal of its own in the kernel, beside the console, and a shell on it: a line, <code class="inline">more</code>, <code class="inline">edit</code> and Ctrl-C work as at the console, and the window's size follows the Mac's. Two sessions run at once, and a quiet client is asked with keepalives whether it is still there. One algorithm of each kind: <code class="inline">curve25519-sha256</code> (OpenSSH warns it is not post-quantum), <code class="inline">ssh-ed25519</code> keys and <code class="inline">chacha20-poly1305@openssh.com</code>. No passwords, <code class="inline">scp</code>, <code class="inline">sftp</code> or port forwarding.</p>
+
 <h2 id="cluster">Cluster: sharing resources across machines</h2>
 
 <p>This is what Ouroboros is ultimately about: <strong>several machines sharing their resources as one system</strong>: one machine reads another's disk, inspects its processes, writes its screen, or <em>runs a program on it</em>, over a from-scratch 9P-style protocol carried on the network. It is the Plan 9 model: <em>"remote" is just the same file protocol over TCP instead of local IPC</em>, so the commands you already know work across machines with no new syntax. Only <em>where a path points</em> changes.</p>

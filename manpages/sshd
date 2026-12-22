@@ -5,11 +5,21 @@ SYNOPSIS
     (a server: started at boot from SSHD.BIN, never by hand)
 
 DESCRIPTION
-    Serves SSH on port 22, one connection at a time. A connection logs in
-    by key and runs one command as that user; its output and exit status
-    go back to the client. From the Mac:
+    Serves SSH on port 22, two sessions at once. A session logs in by key
+    and runs one command as that user, its output and exit status going
+    back to the client, or, asked for a terminal, a shell. From the Mac:
 
         ssh -l user board ls /
+        ssh -t -l user board
+
+    With -t the session gets a terminal of its own in the kernel, beside
+    the console, and runs sh -l on it, logged in as the user already. A
+    line, more, edit and Ctrl-C work as at the console, and a resized
+    window is what the terminal's programs read as its size (cwinsz).
+    logout (or exit) ends the shell and the session. A session that ends
+    with programs still running on its terminal ends them, and the
+    console says so (terminal N hung up: task M killed). A shell asked
+    for with no terminal (ssh -T with no command) is refused.
 
     It starts at every boot, and the kernel restarts it if it faults or
     hangs. It listens once there is a host key: on a machine with none it
@@ -32,15 +42,23 @@ DESCRIPTION
     cannot be found exits 127, one that cannot be run 126.
 
 LIMITS
-    No interactive shell yet: a command only, with no input.
-    Output a program writes straight to the console (its error lines,
-    mostly) appears on this machine's console, not at the client.
-    One connection at a time; a connection with no command 60 seconds
-    after it opened is closed.
-    Output is buffered (512 KiB) while the client reads slowly. A client
-    that reads nothing for about 2 seconds while more waits has the
-    command ended, with status 255 and a line saying so, rather than
-    output lost.
+    Two sessions at once. A third connection is told "too many
+    connections" and closed.
+    A command takes no input; only a shell (ssh -t) reads the client's
+    keys.
+    Output a command writes straight to the console (its error lines,
+    mostly) appears on this machine's console, not at the client. A
+    shell's programs write to its terminal, and that comes back.
+    A connection with no command 60 seconds after it opened is closed.
+    A client quiet for 60 seconds is sent a keepalive; one that answers
+    none of three is closed and its command ended. A cable pulled with
+    data in flight usually ends it sooner: netd gives a connection up
+    after about 2 seconds of unanswered retransmits.
+    A command's output is buffered (480 KiB) while the client reads
+    slowly. A client that reads nothing for about 2 seconds while more
+    waits has the command ended, with status 255 and a line saying so,
+    rather than output lost.
+    No port forwarding, scp or sftp, and no passwords.
 
 SEE ALSO
-    sshkeygen
+    sshkeygen, sh
