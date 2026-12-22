@@ -15,6 +15,12 @@ as a session not yet logged in (60 s of grace). Checks:
    4253's reason 12, which was 4 until the review of #543).
 3. With the holders closed, `ssh id` is served again: their slots came
    back.
+3b. A holder that reads all sshd sends and then closes with a RST
+   (SO_LINGER 0) is said on the console within 10 s: `sshd: connection
+   ended: cut off at netd ...`, from netd's `status`, `Reset` (the
+   follow-up from the board's cable pull, 2026-12-21: such an ending was
+   silent). Its control: one that reads all and closes with a FIN, the
+   client's own leaving, adds no such line in 10 s.
 4. Two clients run `recv`, which waits quietly for ever: one direct, and
    one through a relay that, once both commands run, stops passing bytes
    either way and keeps both sockets open, a client that is gone without
@@ -39,6 +45,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -67,6 +74,7 @@ IMAGE = os.path.join(ROOT, "build", "test-ssh-capacity.img")
 TRANSCRIPT = os.path.join(ROOT, "build", "test-ssh-capacity.txt")
 KEEPALIVE_S = 60
 GONE_LINE = r"sshd: [^\r\n]*answered none of three keepalives[^\r\n]*"
+CUT_LINE = r"sshd: connection ended: cut off at netd"
 
 checks = []
 
@@ -82,6 +90,33 @@ def holder(port):
     s = socket.create_connection(("127.0.0.1", port), timeout=10)
     s.sendall(b"SSH-2.0-holder\r\n")
     return s
+
+
+def said_after(guest, mark, pattern, timeout):
+    """Whether `pattern` appears in the transcript past `mark` within
+    `timeout` s. Not `wait_for`, whose own mark may lie before a line an
+    earlier check's closes printed."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if re.search(pattern, guest.transcript()[mark:]):
+            return True
+        time.sleep(0.25)
+    return bool(re.search(pattern, guest.transcript()[mark:]))
+
+
+def drain(s):
+    """Read what sshd sent until it has been quiet for a second, so a close
+    leaves nothing unread (a close with input unread is a RST, not a FIN)."""
+    s.settimeout(1)
+    got = 0
+    while True:
+        try:
+            data = s.recv(65536)
+        except socket.timeout:
+            return got
+        if not data:
+            return got
+        got += len(data)
 
 
 class SilentRelay:
@@ -192,6 +227,27 @@ def main() -> int:
         time.sleep(3)
         rc, out, slog, took = timed_ssh(client, "id")
         check(rc == 0 and b"uid=1000" in out, f"with the two closed, `ssh id` is served again: exit {rc}")
+
+        # 3b: a connection netd cut is said; the client's own FIN is not.
+        mark = len(guest.transcript())
+        h3 = holder(port)
+        time.sleep(1)
+        drain(h3)
+        h3.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        h3.close()
+        cut = said_after(guest, mark, CUT_LINE, 10)
+        check(cut, "a connection closed with a RST is said: connection ended: cut off at netd")
+        time.sleep(2)
+        mark = len(guest.transcript())
+        h4 = holder(port)
+        time.sleep(1)
+        drain(h4)
+        h4.shutdown(socket.SHUT_WR)
+        drain(h4)
+        h4.close()
+        time.sleep(10)
+        said = re.findall(r"sshd: connection ended", guest.transcript()[mark:])
+        check(not said, f"one closed with a FIN, all read, adds no line in 10 s ({len(said)})")
 
         # 4: keepalive.
         mark = len(guest.transcript())

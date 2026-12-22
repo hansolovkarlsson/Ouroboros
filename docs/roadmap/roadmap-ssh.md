@@ -936,7 +936,8 @@ key it was; root has no `authorized_keys` on the card. The cable pull
 ended the session, but not by the keepalives: netd gave up on the first
 unanswered keepalive's retransmits and closed the connection, and sshd
 ended the session with no line. Both findings are in `ROADMAP.md`'s
-follow-ups. The cable back in, a new connection was served.
+follow-ups; the first, the missing line, was fixed the same day
+(`sshd: connection ended: cut off at netd`, `test-ssh-capacity`'s 3b). The cable back in, a new connection was served.
 
 **9. The records.** `CHANGELOG.md`, the manual's SSH section, a
 `shell-commands.md` or `manual.md` entry for `sshkeygen`, and

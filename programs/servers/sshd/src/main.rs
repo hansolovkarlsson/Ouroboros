@@ -859,6 +859,23 @@ impl<'a> Session<'a> {
         self.term_empty = true;
     }
 
+    /// Why a connection went from under the session, said on the console
+    /// when it was not the client's own close: every other ending says why
+    /// (the board's cable pull of 2026-12-21 ended a session with no line,
+    /// `ROADMAP.md`'s follow-up). netd's `status` reads `Reset` for one it
+    /// cut (the client's RST, its own give-up after retransmits, its idle
+    /// reap) and fails for a slot it no longer has; a peer's FIN reads
+    /// `Closed`, the client leaving, and is not said.
+    fn say_gone(&self) {
+        let mut b = [0u8; 32];
+        let r = ulib::fs_read_file(self.state.str(), &mut b);
+        if ulib::is_fs_error(r) {
+            say(b"connection ended: netd no longer has it (did netd restart?)");
+        } else if b[..(r as usize).min(b.len())].starts_with(b"Reset") {
+            say(b"connection ended: cut off at netd (a reset from the client, or no answer to netd's retransmits)");
+        }
+    }
+
     /// The connection closed and the place freed. A command still running
     /// is ended: its client is gone, or broke the protocol. Messages it
     /// sent that are still queued are a plain send from a task no session
@@ -885,6 +902,7 @@ impl<'a> Session<'a> {
     fn step(&mut self, host: &mut SshHost, read: &mut [u8]) -> (bool, bool) {
         // A flush that fails is a connection gone.
         let Ok(moved) = flush(self.server, self.data.str()) else {
+            self.say_gone();
             return (false, true);
         };
         let mut busy = moved;
@@ -902,10 +920,12 @@ impl<'a> Session<'a> {
         let mut buf = [0u8; IO];
         let r = ulib::fs_read_file(self.data.str(), &mut buf);
         if ulib::is_fs_error(r) {
+            self.say_gone();
             return (busy, true);
         }
         let n = (r as usize).min(buf.len());
         if n == 0 && !open(self.state.str()) {
+            self.say_gone();
             return (busy, true);
         }
         if n > 0 {

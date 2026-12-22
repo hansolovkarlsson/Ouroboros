@@ -2694,7 +2694,8 @@ test-ssh: image-ext2
 
 # sshd's capacity and keepalive (scripts/test-ssh-capacity.py, SSH step 6):
 # one ext2 boot; a session not logged in beside `ssh id`, a third turned
-# away (too many connections), their places back, and a client that goes
+# away (too many connections), their places back, a connection cut by a
+# RST said on the console and a FIN not, and a client that goes
 # silent ended after three unanswered keepalives while one that answers
 # stays. About six minutes. Run it whenever sshd's sessions or keepalive,
 # sshproto's keepalive or refusal, netd's MAX_DIAL or the dial-in path
