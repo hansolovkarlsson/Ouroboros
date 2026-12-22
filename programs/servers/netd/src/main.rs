@@ -176,9 +176,15 @@ fn load_netconf() -> bool {
         b" (WARNING: /etc/net could not be read: the defaults)"
     } else {
         match netconf::parse(&buf[..len]) {
-            Ok(c) => {
+            Ok(netconf::File::Static(c)) => {
                 config = c;
                 b" (from /etc/net)"
+            }
+            // Until the client is wired in (`docs/roadmap/roadmap-dhcp.md`
+            // step 4), a file asking for DHCP is said and the defaults kept.
+            Ok(netconf::File::Dhcp) => {
+                log(b"netd: WARNING /etc/net asks for DHCP, which this netd does not do yet\r\n");
+                b" (the defaults)"
             }
             Err(e) => {
                 log(b"netd: WARNING /etc/net is refused: ");
@@ -194,6 +200,7 @@ fn load_netconf() -> bool {
                     netconf::Error::BadAddress => (b"its address is none a machine on that subnet can have", None),
                     netconf::Error::BadGateway => (b"its gateway is not another machine on the address's subnet", None),
                     netconf::Error::BadDns => (b"its dns is not another machine's address", None),
+                    netconf::Error::DhcpNotAlone { line } => (b"a line beside address dhcp", Some(line)),
                 };
                 log(why);
                 if let Some(line) = line {

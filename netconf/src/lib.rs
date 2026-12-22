@@ -24,6 +24,13 @@
 //! file that is half understood would give a machine an address its
 //! operator did not write.
 //!
+//! **`address dhcp`**, as the file's one line, asks for the address, mask,
+//! gateway and DNS server from a DHCP server instead ([`File::Dhcp`];
+//! `docs/roadmap/roadmap-dhcp.md`, D1). Any other key beside it refuses
+//! the file. A lease's values are held to the same rules as a file's
+//! ([`Config::checked`]), so a server cannot give a machine a
+//! configuration no file could.
+//!
 //! **No file** is [`Config::slirp`]: QEMU user networking's addresses,
 //! which is what `netd` held as constants before this crate, so every
 //! QEMU rig runs as it did.
@@ -54,6 +61,14 @@ pub struct Config {
     pub dns: Option<Ip>,
 }
 
+/// What a file asks for: an address written in it, or one from DHCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum File {
+    Static(Config),
+    /// `address dhcp`, alone: the configuration comes from a lease.
+    Dhcp,
+}
+
 /// Why a file was refused. `line` counts from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -82,6 +97,8 @@ pub enum Error {
     /// A DNS server that is no one machine's address, or is our own
     /// subnet's own or broadcast address.
     BadDns,
+    /// A key beside `address dhcp`: the first such line.
+    DhcpNotAlone { line: u32 },
 }
 
 const fn to_u32(ip: Ip) -> u32 {
@@ -120,11 +137,14 @@ fn word(line: &[u8], mut at: usize) -> Option<(&[u8], usize)> {
 /// Reads a whole `/etc/net`. Every line must be understood, every value
 /// must make sense with the others, or the file is refused and nothing of
 /// it is used.
-pub fn parse(file: &[u8]) -> Result<Config, Error> {
+pub fn parse(file: &[u8]) -> Result<File, Error> {
     if file.len() > MAX_FILE {
         return Err(Error::TooLong);
     }
     let (mut address, mut mask, mut gateway, mut dns) = (None, None, None, None);
+    // `address dhcp`: whether it was given, and the first other key's line.
+    let mut dhcp = false;
+    let mut other: Option<u32> = None;
     for (index, line) in file.split(|&b| b == b'\n').enumerate() {
         let line_err = index as u32 + 1;
         let Some((key, at)) = word(line, 0) else {
@@ -146,39 +166,59 @@ pub fn parse(file: &[u8]) -> Result<Config, Error> {
             b"dns" => &mut dns,
             _ => return Err(Error::UnknownKey { line: line_err }),
         };
-        if slot.is_some() {
+        if slot.is_some() || (dhcp && key == b"address") {
             return Err(Error::Repeated { line: line_err });
         }
+        if key == b"address" && value == b"dhcp" {
+            dhcp = true;
+            continue;
+        }
+        other.get_or_insert(line_err);
         *slot = Some(parse_ip(value).ok_or(Error::NotAnAddress { line: line_err })?);
+    }
+    if dhcp {
+        return match other {
+            Some(line) => Err(Error::DhcpNotAlone { line }),
+            None => Ok(File::Dhcp),
+        };
     }
     let address = address.ok_or(Error::NoAddress)?;
     let mask = mask.ok_or(Error::NoMask)?;
-    let m = to_u32(mask);
-    // Ones then zeros: the inverse plus one is a power of two (or zero,
-    // for all ones).
-    if m == 0 || (!m).wrapping_add(1) & !m != 0 {
-        return Err(Error::BadMask);
-    }
-    let config = Config { address, mask, gateway, dns };
-    if !unicast(address) || !config.host_on_subnet(address) {
-        return Err(Error::BadAddress);
-    }
-    if let Some(g) = gateway {
-        if g == address || !unicast(g) || !config.on_subnet(g) || !config.host_on_subnet(g) {
-            return Err(Error::BadGateway);
-        }
-    }
-    if let Some(d) = dns {
-        // On our own subnet it must be a machine there too; elsewhere its
-        // subnet is not ours to know.
-        if !unicast(d) || d == address || (config.on_subnet(d) && !config.host_on_subnet(d)) {
-            return Err(Error::BadDns);
-        }
-    }
-    Ok(config)
+    Config::checked(address, mask, gateway, dns).map(File::Static)
 }
 
 impl Config {
+    /// The configuration of these four values, if a file could give it:
+    /// the mask ones then zeros, the address one machine's on its subnet,
+    /// the gateway another machine there, the DNS server some other
+    /// machine's. [`parse`] holds a file to it, and the DHCP client a
+    /// lease, so the two cannot disagree on what is usable.
+    pub fn checked(address: Ip, mask: Ip, gateway: Option<Ip>, dns: Option<Ip>) -> Result<Config, Error> {
+        let m = to_u32(mask);
+        // Ones then zeros: the inverse plus one is a power of two (or zero,
+        // for all ones).
+        if m == 0 || (!m).wrapping_add(1) & !m != 0 {
+            return Err(Error::BadMask);
+        }
+        let config = Config { address, mask, gateway, dns };
+        if !unicast(address) || !config.host_on_subnet(address) {
+            return Err(Error::BadAddress);
+        }
+        if let Some(g) = gateway {
+            if g == address || !unicast(g) || !config.on_subnet(g) || !config.host_on_subnet(g) {
+                return Err(Error::BadGateway);
+            }
+        }
+        if let Some(d) = dns {
+            // On our own subnet it must be a machine there too; elsewhere its
+            // subnet is not ours to know.
+            if !unicast(d) || d == address || (config.on_subnet(d) && !config.host_on_subnet(d)) {
+                return Err(Error::BadDns);
+            }
+        }
+        Ok(config)
+    }
+
     /// QEMU user networking (SLIRP): this machine at `10.0.2.<last>` on a
     /// /24, the gateway `10.0.2.2`, the DNS proxy `10.0.2.3`. What `netd`
     /// uses when there is no `/etc/net`; `last` is its to choose (it takes
