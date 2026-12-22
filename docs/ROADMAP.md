@@ -70,6 +70,14 @@ This document is the one to update first when direction changes.
 > without virtio-PCI, untried; and which mechanism finds Parallels' serial
 > console, not yet read.
 
+> **Released 2026-12-22: v0.27.0, SSH to the board** (#508 to #551,
+> recorded in [`CHANGELOG.md`](CHANGELOG.md)). Open from the arc: the two
+> follow-ups of step 8, one done (`sshd` says why a connection `netd` cut
+> ended, #551, not yet seen on the board) and one Hans's to decide (the
+> `/net/tcp` retransmit budget, about 2 s); and step 6b, the slow call,
+> deferred. Open next: "Networking, after the Pi net arc", DHCP (N1)
+> first, its choice of (a) or (b) Hans's.
+
 > **Released 2026-11-30: v0.26.0, the Pi 4 on the network** (#432 to
 > #506, recorded in [`CHANGELOG.md`](CHANGELOG.md)). Open from the arc:
 > nothing: step 10, two boards on one switch, was done on the boards on

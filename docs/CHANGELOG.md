@@ -7,9 +7,26 @@ what broke, how it was diagnosed), see the debugging postmortems under `docs/pos
 here actually works today, see [`architecture.md`](architecture.md) and
 [`processes.md`](processes.md).
 
-## Unreleased
+## v0.27.0: SSH to the board (2026-12-22)
 
-**Not yet released.** Changes since v0.26.0, drafted as they land.
+Forty-four pull requests over three weeks, 2026-12-03 to 2026-12-22, #508
+to #551. Mostly the SSH arc
+([`roadmap/roadmap-ssh.md`](roadmap/roadmap-ssh.md)), steps 0 to 9:
+ChaCha20-Poly1305, the kernel's random generator, the protocol engine
+checked against the Mac's own `ssh`, `sshd` as a supervised server, two
+sessions with keepalives, and a shell on a terminal in the kernel
+([`roadmap/roadmap-terminals.md`](roadmap/roadmap-terminals.md)), run on
+board A from the Mac. Before it, in order: the Pi net arc finished (two
+boards on one switch, a file fetched whole), the boot log
+([`roadmap/roadmap-boot-log.md`](roadmap/roadmap-boot-log.md)) read off
+the board and kept on its card, the `/net/tcp` sender's persist timer
+([`roadmap/roadmap-persist-timer.md`](roadmap/roadmap-persist-timer.md)),
+a slot its owner's, a program's memory given back in any order, and a
+mailbox no one task can fill
+([`roadmap/roadmap-mailbox.md`](roadmap/roadmap-mailbox.md)). **No wire
+flag day**: the cluster's request format is unchanged, and a v0.26.0 node
+and a v0.27.0 node mount each other's disks as before. The days' records
+are in `docs/work-journal/`, one file a day.
 
 **SSH on the Pi, from the Mac (2026-12-21, SSH's step 8).** Board A,
 from the Mac's own `ssh`: `sshkeygen` made the host key on the board's
