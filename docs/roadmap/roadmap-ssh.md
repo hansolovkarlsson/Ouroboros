@@ -954,6 +954,19 @@ too (`docs/site/manual.html`, re-stamped), and `docs/README.md`'s index
 names it. `shell-commands.md` lists builtins alone, so `sshkeygen` is
 not there.
 
+The review of step 9 (`/code-review high`, the same day) found four, each
+confirmed and fixed: `architecture.md`'s syscall table had no rows for
+the eight terminal syscalls (83 to 90), now added; the gap analysis gave
+the keyboard mode to a terminal, where it is each task's; the manual's
+example used `#` as a comment, which the shell does not have, so
+`sshkeygen #` printed its usage, and did not say that `sshkeygen: ` is
+no part of the `known_hosts` line; and the give-up after a cable pull
+was put at about 10 s, from `RTO_MAX_RETRIES`, which is netd's own
+connections' engine: sshd's are `/net/tcp` slots, about 2 s
+(`DIAL_DATA_TRIES` at `DIAL_RETX_WAIT`). The last was in step 8's record
+too, which keeps a correction beneath it, and in `ROADMAP.md`'s
+follow-up, now rewritten.
+
 ## What it leaves for later
 
 - **Port forwarding, `scp` and `sftp`:** `sftp` is a subsystem on the

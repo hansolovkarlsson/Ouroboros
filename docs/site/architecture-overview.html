@@ -394,7 +394,7 @@
             <tr>
               <td class="slot">6</td>
               <td class="tname">SSH server</td>
-              <td><span class="d">Serves SSH on port 22, two sessions at a time, each running one command as the user who logged in by key; a third connection is turned away, and a client that answers no keepalive for three minutes is let go. It listens only once there is a host key, and holds none of the network server's connections until then. Boot-loaded, protected and supervised like the others.</span></td>
+              <td><span class="d">Serves SSH on port 22, two sessions at a time, each running one command as the user who logged in by key, or with <code class="inline">ssh -t</code> a shell on a terminal of the session's own, which the kernel keeps beside the console with its own keyboard, size and output; a third connection is turned away, and a client that answers no keepalive for three minutes is let go. It listens only once there is a host key, and holds none of the network server's connections until then. Boot-loaded, protected and supervised like the others.</span></td>
               <td><span class="tbadge pro">protected</span></td>
             </tr>
             <tr>

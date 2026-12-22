@@ -53,7 +53,7 @@ LIMITS
     A client quiet for 60 seconds is sent a keepalive; one that answers
     none of three is closed and its command ended. A cable pulled with
     data in flight usually ends it sooner: netd gives a connection up
-    after about 10 seconds of unanswered retransmits.
+    after about 2 seconds of unanswered retransmits.
     A command's output is buffered (480 KiB) while the client reads
     slowly. A client that reads nothing for about 2 seconds while more
     waits has the command ended, with status 255 and a line saying so,

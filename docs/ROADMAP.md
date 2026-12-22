@@ -1199,15 +1199,23 @@ The small open tails those arcs deliberately left:
   its connection's status go and ended with `task 7 killed` alone, where
   every other ending says why (`testing-pi4.md`, 2026-12-21). Wanted: a
   line naming netd's close, and a rig check that reads it. Small.
-- **netd gives a connection up after about 10 s of retransmits (found
-  2026-12-21, the same run).** `RTO_MAX_RETRIES` is 5 and `RTO_MAX_TICKS`
-  2 s (`netd/src/main.rs:354`), kept under the supervisor's wedge
-  threshold, so a cable out for longer than that with data in flight ends
-  every connection; RFC 1122 asks a stack to keep trying for at least 100
+- **netd gives a `/net/tcp` connection up after about 2 s of
+  retransmits (found 2026-12-21, the same run; the engine corrected by
+  the review of step 9 the same day).** sshd's sessions are `/net/tcp`
+  dial-in slots, whose engine resends every `DIAL_RETX_WAIT` (12 ticks,
+  240 ms, no backoff) and gives up after `DIAL_DATA_TRIES` (8) with a RST
+  (`netd/src/main.rs:6836`, the give-up at about line 7253). The first
+  record named `RTO_MAX_RETRIES` (5, the wait capped at 2 s, about 10 s),
+  which is `service_rto`'s, for netd's own connections on 80 and 564, not
+  these. So a cable out for more than about 2 s with data in flight ends
+  the connection; RFC 1122 asks a stack to keep trying for at least 100
   s, and ordinary ones try for minutes. It also means sshd's keepalive
   give-up (D8) is not reached on hardware with the cable out. A decision
-  for Hans before any change: the cap is netd's, and a longer one must not
-  hold netd in a wait the supervisor takes for a wedge.
+  for Hans before any change: the same budget serves the remote-mount
+  slots and the held sessions, and a parked request's deadline
+  (`REMOTE_DEADLINE_TICKS`, 5 s) is set above it and below the idle reap, so a
+  longer one moves those too, and the rigs that time a give-up
+  (`test-dial-download`'s silent server, `test-dial-persist`).
 
 - **`fetch` takes a host name only (found 2026-12-08, Pi net step 11).**
   `fetch` resolves its argument through DNS, asks for `/` on port 80, and

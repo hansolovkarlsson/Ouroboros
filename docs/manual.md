@@ -277,11 +277,15 @@ a command, or a shell with `ssh -t`. It needs two things, both made on
 the machine as root, and a root filesystem with owners and modes (ext2),
 since a key on FAT32 or exFAT is readable and writable by anyone:
 
+First the host key, once a machine, then the user's key, the line from
+the Mac's `~/.ssh/id_ed25519.pub` (the shell has no comments, so type
+each line as it stands):
+
 ```
-# sshkeygen                              # the host key, once a machine
+# sshkeygen
 sshkeygen: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA...
 sshkeygen: sshd: listening on 22
-# mkdir /Users/user/.ssh                 # then the user's key, from the Mac's
+# mkdir /Users/user/.ssh
 # write /Users/user/.ssh/authorized_keys ssh-ed25519 AAAA... me@mac
 # chown user:user /Users/user/.ssh ; chmod 700 /Users/user/.ssh
 # chown user:user /Users/user/.ssh/authorized_keys
@@ -289,8 +293,10 @@ sshkeygen: sshd: listening on 22
 ```
 
 `sshkeygen` writes `/etc/ssh/host_ed25519`, root's alone, and prints its
-public line: on the Mac, put it in `~/.ssh/known_hosts` after the
-machine's address. It refuses where the boot has no random generator
+public line after `sshkeygen: `, which is not part of it: on the Mac, put
+the line from `ssh-ed25519` on in `~/.ssh/known_hosts` after the
+machine's address (`192.168.77.2 ssh-ed25519 AAAA...`). The same line is
+in `/etc/ssh/host_ed25519.pub`, and `sshkeygen show` prints it again. It refuses where the boot has no random generator
 (Parallels), where `/etc` has no modes, and over an existing key unless
 given `-f`, since a new key makes every client that knows the machine
 refuse it. A user's `authorized_keys` takes OpenSSH's lines as they are,

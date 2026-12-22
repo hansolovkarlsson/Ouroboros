@@ -21,8 +21,9 @@ new one was served once it was back. OpenSSH warns that the key exchange
 is not post-quantum: `curve25519-sha256`, as chosen. The record is
 `testing-pi4.md`'s of that day. Two findings are on the roadmap: a
 session that `netd` closed ends with no line saying why, and `netd`
-gives a connection up after about 10 s of retransmits, so a cable out
-that long with data in flight ends it before the keepalives would.
+gives a `/net/tcp` connection up after about 2 s of retransmits, so a
+cable out that long with data in flight ends it before the keepalives
+would.
 
 **A shell over SSH, on a terminal of the session's own (2026-12-20,
 SSH's step 7).** `ssh -t` now gets a shell. The kernel has terminals
