@@ -20,6 +20,70 @@ a **DONE** marker or ~~strikethrough~~ is finished.
 
 ---
 
+## SSH, to reach a Pi remotely ✅ DONE (2026-12-21)
+
+`ROADMAP.md`'s Pi item 5, unblocked by the Pi net arc on 2026-12-12 and
+planned on 2026-12-16 in [`roadmap/roadmap-ssh.md`](roadmap/roadmap-ssh.md),
+which holds every step's results and reviews; step 7, terminals in the
+kernel, has its own plan in
+[`roadmap/roadmap-terminals.md`](roadmap/roadmap-terminals.md). From the
+Mac's own `ssh`, board A ran commands as a user who logged in by key, and
+a shell with `ssh -t`: `more`, Ctrl-C, a resized window, `edit` and
+`logout` (2026-12-21, boot 64, in
+[`testing/testing-pi4.md`](testing/testing-pi4.md)). Released in v0.27.0
+on 2026-12-22. The item as it stood in the roadmap, moved verbatim:
+
+- [x] **5. SSH, to reach a Pi remotely. DONE 2026-12-21.** **Unblocked 2026-12-12**: it
+      needed networking on the Pi first, and item 7 gave the board its
+      on-board GENET. What is left is an SSH server in userland beside
+      `netd`. Pieces that exist: Ed25519 for the
+      host key, X25519 for `curve25519-sha256` key exchange and HMAC (the
+      `ed25519` crate, from session auth), SHA-256 (`accounts`), users and
+      passwords (`/etc/passwd`, `login`). Missing: a cipher
+      (`chacha20-poly1305@openssh.com` needs ChaCha20 and Poly1305), the SSH
+      transport, user-auth and connection protocols, and a channel that
+      carries a shell session the way `cond` carries the console. The nearer
+      step is already there: the cluster's own remote execution (`cpu`,
+      over 9P with signed requests) from the Mac with the host peer
+      `scripts/np9p_client.py`, which ran `ls /` on both boards on
+      2026-12-08 (`testing-pi4.md`).
+      **Planned 2026-12-16:**
+      [`roadmap-ssh.md`](roadmap/roadmap-ssh.md), which opens with eight
+      decisions, settled by Hans as recommended the same day (an `sshd` of its own in a supervised slot, a
+      kernel generator seeded from the boot entropy, OpenSSH's preferred
+      algorithms with strict key exchange, keys only, a command first and
+      then a shell through terminals in the kernel). Its reading found
+      more crypto than this item lists (SHA-512 and HMAC are there too),
+      and two things it did not: the boot entropy is `netd`'s alone, and
+      there is no pty, so `READ_CHAR` reads the one keyboard.
+      **Steps 1 and 2 done 2026-12-16:** the `chachapoly` crate (#535), and
+      `RANDOM` answered by a ChaCha20 generator in the kernel, seeded from a
+      firmware RNG draw of its own (`make test-random`). The Pi's firmware
+      has an RNG, so `RANDOM` (and `clusterkey new`) should now answer on the
+      Pi; that is to be seen on the board.
+      **Step 3 done 2026-12-17:** `sshproto`, the protocol engine, on the
+      host, with the Mac's `ssh` run against it (`make test-sshproto`, in
+      `make test`). **Step 4 done 2026-12-17:** `sshd` and `sshkeygen` on
+      QEMU, a command over SSH from the Mac's `ssh` (`make test-ssh`).
+      **Step 5 done 2026-12-18:** `sshd` is the supervised server in slot
+      6, listening once `sshkeygen` has made a host key and restarted after
+      a fault or a wedge (`make test-sshd-restart`). **Step 6 done
+      2026-12-19 on QEMU:** two sessions at once, a third turned away with
+      "too many connections", a silent client given up on after three
+      keepalives, `MAX_DIAL` 8, and `SPAWNED_ID` for the spawn race (`make
+      test-ssh-capacity`, #543). Step 6b, the known limit from the second
+      review of #540 (a call of `sshd`'s blocked past about 1.4 s gets it
+      restarted), was deferred on 2026-12-20: read before its rig, no
+      supervised server can make such a call to a live one today but in a
+      narrow window of `fsd` (`roadmap-ssh.md` step 6b). **Step 7 done
+      2026-12-20 on QEMU:** terminals in the kernel, `ssh -t` a shell
+      ([`roadmap-terminals.md`](roadmap/roadmap-terminals.md), #546 to
+      #548, `make test-ssh-shell`). **Step 8 done 2026-12-21:** board A from
+      the Mac, a command and a shell (`testing-pi4.md`, #549), with two
+      findings under "Remaining follow-ups". **Step 9 done 2026-12-21:**
+      the records. **The arc is finished**; what it leaves is in
+      `roadmap-ssh.md`'s last section.
+
 ## Networking on the Pi 4 ✅ DONE (2026-12-12)
 
 `ROADMAP.md`'s Pi item 7, set by Hans on 2026-11-10 and planned on

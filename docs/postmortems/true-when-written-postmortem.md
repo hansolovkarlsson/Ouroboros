@@ -1,7 +1,7 @@
 # True when written
 
 *A process retrospective, the twenty-ninth, covering 2026-09-03 and extended
-through 2026-12-16. Five PRs, no new subsystem, and four defects that were all
+through 2026-12-21. Five PRs, no new subsystem, and four defects that were all
 the same defect: a statement that was correct on the day someone typed it, and
 stopped being correct without anyone touching the file it lived in. The later
 sections, each dated, add the variants found since: claims false on arrival, a
@@ -1534,6 +1534,43 @@ of its own.
 line is written: read the code it describes, not the comment. And a
 module doc that promises a property of memory is written after the code
 that keeps it, with the list of the copies it covers.**
+
+## A board's figure from the wrong engine (2026-12-21)
+
+SSH's step 8 pulled the cable at board A with a session open, and the
+session ended. The serial capture has no times, so how long it took was
+never measured. The record I wrote the same afternoon gave a figure
+anyway, from the code: netd gives a segment up after `RTO_MAX_RETRIES`
+(5) retransmits, the wait capped at 2 s, so about 10 s. From the record
+the figure went into `CHANGELOG.md`, `man sshd` and `ROADMAP.md`'s
+follow-up, where it was the reason for a proposal: other stacks retry for
+minutes, so lengthen netd's.
+
+netd has two TCP engines. `RTO_MAX_RETRIES` is `service_rto`'s, for
+netd's own connections on ports 80 and 564. `sshd`'s sessions are
+`/net/tcp` dial-in slots, which resend every `DIAL_RETX_WAIT` (240 ms)
+with no backoff and give up after `DIAL_DATA_TRIES` (8): about 2 s. Both
+engines end with a RST and a close, so the reading matched the symptom,
+and nothing in the board's capture could tell the two apart. The review
+of step 9 found it by asking which slot `sshd`'s connection is.
+
+Two more from the same review were never true either, and both were in
+records written that day. The manual's SSH setup example had `#`
+comments, which the shell does not have: typed as shown, `sshkeygen #`
+prints its usage. And the gap analysis said the keyboard mode was a
+terminal's, when `KBD_MODE` is each task's. Nobody ran the example and
+nobody opened the code for the mode; each was a sentence about how it
+would be, written beside work that had been checked.
+
+The correction is under step 8's record in `testing-pi4.md`, dated, with
+the original kept, and the follow-up was rewritten to name what lengthening
+the budget would move (the remote-mount slots, the held sessions,
+`REMOTE_DEADLINE_TICKS`, two rigs), so it went to Hans as a decision and
+not as a fix. **A constant cited for an observed object is read off that
+object's path: when a component has two engines for one job, name the one
+the object is on before citing its numbers. And a figure inferred from
+code, where the run did not measure it, says so in the sentence that gives
+it.**
 
 ## What actually worked
 
