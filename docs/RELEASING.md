@@ -65,6 +65,7 @@ is `0.5.0`.
 | `0.24.0` | 2026-11-07 | one disk for the ESP and the root (`make bootstick`, a stick that boots the Pi 4 and Parallels); the Pi 4 on its SD card alone (an SDHCI driver, EMMC2 from ACPI); three weeks of storage-server hardening; virtio-mmio probed only where ACPI declares it (the Parallels 27.1 fault) |
 | `0.25.0` | 2026-11-09 | per-user keys for the cluster (`AUTHNP05`, a credential by a password-derived key `netd` holds from login to logout; an export requires it for a user it registers, not a flag day); `clusterkey user`; a mount seen from its parent |
 | `0.26.0` | 2026-11-30 | the Pi 4 on the network (its on-board GENET, one board; `/etc/net`); `cpu` runs that end with their connection, caller and user; every task's stack measured by the kernel; `fsd` restartable again |
+| `0.27.0` | 2026-12-22 | SSH to the board (a shell from the Mac's `ssh -t`, on a terminal in the kernel); the boot log read off the board and kept on its card; two Pi boards on one switch; the `/net/tcp` persist timer; a mailbox no one task can fill; spawn memory from free RAM |
 
 ## Four things that have bitten, and how to avoid them
 
