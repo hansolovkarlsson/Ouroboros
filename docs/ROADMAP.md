@@ -1194,11 +1194,16 @@ record is in [`CHANGELOG.md`](CHANGELOG.md):
 The small open tails those arcs deliberately left:
 
 - **sshd ends a session netd closed with no line (found 2026-12-21, SSH
-  step 8 on board A).** With the cable pulled, netd gave up on a
-  keepalive's retransmits and closed the connection; sshd's session saw
-  its connection's status go and ended with `task 7 killed` alone, where
-  every other ending says why (`testing-pi4.md`, 2026-12-21). Wanted: a
-  line naming netd's close, and a rig check that reads it. Small.
+  step 8 on board A). DONE 2026-12-21.** With the cable pulled, netd gave
+  up on a keepalive's retransmits and closed the connection; sshd's
+  session saw its connection's status go and ended with `task 7 killed`
+  alone, where every other ending says why (`testing-pi4.md`,
+  2026-12-21). sshd now says `connection ended: cut off at netd (...)`
+  when the connection's `status` reads `Reset`, and `netd no longer has
+  it` when the slot is gone; a client's own FIN is not said.
+  `test-ssh-capacity`'s check 3b closes a connection with a RST and
+  reads the line, and one with a FIN that must add none. Not yet seen on
+  the board, where the cable pull is the case.
 - **netd gives a `/net/tcp` connection up after about 2 s of
   retransmits (found 2026-12-21, the same run; the engine corrected by
   the review of step 9 the same day).** sshd's sessions are `/net/tcp`

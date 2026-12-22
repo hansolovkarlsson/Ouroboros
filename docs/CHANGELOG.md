@@ -19,8 +19,10 @@ window, `edit` saving a file, and `logout`. A session left idle ten
 minutes still answered. With the cable pulled the session ended, and a
 new one was served once it was back. OpenSSH warns that the key exchange
 is not post-quantum: `curve25519-sha256`, as chosen. The record is
-`testing-pi4.md`'s of that day. Two findings are on the roadmap: a
-session that `netd` closed ends with no line saying why, and `netd`
+`testing-pi4.md`'s of that day. Two findings: a session that `netd`
+closed ended with no line saying why, now fixed (`sshd: connection
+ended: cut off at netd`, when a connection's status reads `Reset`), and
+`netd`
 gives a `/net/tcp` connection up after about 2 s of retransmits, so a
 cable out that long with data in flight ends it before the keepalives
 would.
