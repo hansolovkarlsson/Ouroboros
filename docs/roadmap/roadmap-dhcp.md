@@ -7,8 +7,9 @@ taken, then the decisions Hans has to make, each with a recommendation.
 The steps after them assume the recommendations.*
 
 **Status: planned 2026-12-22. Option (a) settled by Hans the same day.
-Step 0, the reading, was done the same day (below). D1 to D6 wait on
-Hans; no code is written before they are settled.**
+Step 0, the reading, was done the same day (below). Hans settled D1 to
+D5 as recommended and D6 as the home router, the same day ("All as
+recommended", "Home router").**
 
 ## Settled: cluster nodes keep fixed addresses
 
@@ -26,7 +27,7 @@ item: nothing here makes it harder.
 
 ## Decisions for Hans
 
-**D1. The line: `address dhcp`, alone.** *Recommended.* `/etc/net` with
+**D1. The line: `address dhcp`, alone.** *Settled 2026-12-22, as recommended.* `/etc/net` with
 the one line `address dhcp` asks for a lease, and the mask, gateway and
 DNS server come from it (options 1, 3 and 6). Any other line beside it
 refuses the file whole, as `netconf` refuses a file today, with the line
@@ -35,7 +36,7 @@ it is wanted. The alternative, allowing the static keys beside `dhcp` as
 overrides now, is more rules to write, test and explain for no case
 anyone has asked for.
 
-**D2. Before a lease: no address at all.** *Recommended.* Until a lease
+**D2. Before a lease: no address at all.** *Settled 2026-12-22, as recommended.* Until a lease
 is bound, `our_ip()` has nothing to return. netd answers no ARP and no
 echo, accepts no connection, opens no export, and a `ping`, `fetch`,
 `dial` or `mount -r` is refused at once with "no address yet" rather than
@@ -45,7 +46,7 @@ sent from 0.0.0.0. DISCOVER is sent at once, then again after 4, 8, 16,
 defaults are never the fallback**: an address nobody gave the machine is
 worse than none, since another machine may hold it.
 
-**D3. A lease kept and a lease lost.** *Recommended.* At T1 (option 58,
+**D3. A lease kept and a lease lost.** *Settled 2026-12-22, as recommended.* At T1 (option 58,
 or half the lease) a REQUEST goes to the server that gave the lease; at
 T2 (option 59, or seven eighths) one is broadcast to any server. At the
 lease's end with no ACK the address goes: every connection is reset (a
@@ -55,7 +56,7 @@ is one console line: the lease got, renewed (only when its values
 change), lost and why.
 
 **D4. A DHCP node that has a cluster identity: warn, don't refuse.**
-*Recommended.* With `address dhcp` and an `/etc/cluster/id`, netd says at
+*Settled 2026-12-22, as recommended.* With `address dhcp` and an `/etc/cluster/id`, netd says at
 boot that its peers know it by an address a new lease can change, and
 names the fix (a static `/etc/net`, or a reservation). It still opens the
 export: a reservation makes a DHCP node a fine peer, and netd cannot see
@@ -63,7 +64,7 @@ a reservation. Refusing would turn away the one configuration (a) itself
 recommends to a home network.
 
 **D5. Following the cable: a step of its own, after the client works.**
-*Recommended.* The reading (R6) found that the Pi's kernel already sees a
+*Settled 2026-12-22, as recommended.* The reading (R6) found that the Pi's kernel already sees a
 link drop and return, once a second, and netd is never told; and that
 virtio-net does not negotiate the link-status feature at all, so on QEMU
 nothing sees a link change. A link answer for netd is new ABI in both
@@ -72,7 +73,7 @@ lease there, without waiting out a lease that may last a day), but it is
 not needed for a board that stays plugged in, so it comes after the
 client and its rig are in, as step 5.
 
-**D6. The board's DHCP server.** *Hans's choice; no recommendation.* The
+**D6. The board's DHCP server.** *Settled 2026-12-22: the home router.* The
 boards' switch has no DHCP server: the Mac is `192.168.77.1` on `en9` by
 hand. Two ways to give board A one:
 - **the home router**: the case N1 is for, with the board on the home
