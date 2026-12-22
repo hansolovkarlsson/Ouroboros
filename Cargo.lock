@@ -148,6 +148,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dhcp"
+version = "0.1.0"
+dependencies = [
+ "netconf",
+]
+
+[[package]]
 name = "dial"
 version = "0.1.0"
 dependencies = [

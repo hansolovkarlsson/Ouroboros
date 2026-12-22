@@ -1,0 +1,18 @@
+[package]
+name = "dhcp"
+version = "0.1.0"
+edition = "2021"
+
+# Pure, no_std, no I/O, no syscalls, no heap: netd's DHCP client (RFC 2131),
+# the messages it sends and reads and the states it moves through, with the
+# time passed in. netd is the one caller; it sends what this says to send and
+# hands back what the wire answered. Here a test walks every state.
+#
+# Host-testable: cargo test -p dhcp --target aarch64-apple-darwin, or
+# `make test`.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# A lease is held to a file's rules (`netconf::Config::checked`).
+netconf = { path = "../netconf" }
