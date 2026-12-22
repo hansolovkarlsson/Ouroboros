@@ -1600,6 +1600,10 @@ pub const NET_PING_NO_ARP: u64 = 2;
 /// [`NETOP_PING`] reply: no NIC is installed this boot, so nothing can be
 /// sent at all.
 pub const NET_PING_NO_NIC: u64 = 3;
+/// [`NETOP_PING`] reply: this machine has no address yet: `/etc/net` asks
+/// for one by DHCP and no lease is held (`docs/roadmap/roadmap-dhcp.md`,
+/// D2). Nothing was sent.
+pub const NET_PING_NO_ADDRESS: u64 = 4;
 
 /// [`NETOP_RESOLVE`] request: `[op: u64][hostname bytes...]` (the hostname
 /// fills the rest of the message, no length prefix - `netd` takes it from
@@ -1620,6 +1624,8 @@ pub const NET_RESOLVE_TIMEOUT: u64 = 1;
 pub const NET_RESOLVE_NXDOMAIN: u64 = 2;
 /// [`NETOP_RESOLVE`] reply: no NIC this boot.
 pub const NET_RESOLVE_NO_NIC: u64 = 3;
+/// [`NETOP_RESOLVE`] reply: no address yet ([`NET_PING_NO_ADDRESS`]).
+pub const NET_RESOLVE_NO_ADDRESS: u64 = 4;
 
 /// [`NETOP_FETCH`] request: `[op: u64][hostname bytes...]` (same shape as
 /// [`NETOP_RESOLVE`]). `netd` resolves the hostname, opens a **client TCP
@@ -1642,6 +1648,8 @@ pub const NET_FETCH_REFUSED: u64 = 2;
 pub const NET_FETCH_NO_ROUTE: u64 = 3;
 /// [`NETOP_FETCH`] reply: no NIC this boot.
 pub const NET_FETCH_NO_NIC: u64 = 4;
+/// [`NETOP_FETCH`] reply: no address yet ([`NET_PING_NO_ADDRESS`]).
+pub const NET_FETCH_NO_ADDRESS: u64 = 5;
 
 /// [`NETOP_RMOUNT`] request (cluster Phase 1c - the remote-mount client):
 /// `[op: u64][ip:4][port:2 (LE)][pad:2][NP message...]`. The endpoint is at

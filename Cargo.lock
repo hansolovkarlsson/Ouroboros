@@ -393,6 +393,7 @@ version = "0.1.0"
 dependencies = [
  "accounts",
  "clusterkeys",
+ "dhcp",
  "dialslots",
  "ed25519",
  "heldkeys",
