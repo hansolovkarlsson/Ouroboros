@@ -393,7 +393,8 @@ docs/                every document is annotated in full in `docs/README.md` - r
                      roadmap-persist-timer.md (the /net/tcp sender's persist timer, the rig first: planned 2026-12-14)
                      roadmap-ssh.md (SSH to reach a board, Pi item 5: planned 2026-12-16, decisions first)
                      roadmap-mailbox.md (a mailbox no one task can fill, before SSH step 6: planned and built 2026-12-19)
-                     and roadmap-terminals.md (terminals in the kernel, SSH step 7: planned 2026-12-20)
+                     roadmap-terminals.md (terminals in the kernel, SSH step 7: planned 2026-12-20)
+                     and roadmap-dhcp.md (DHCP, networking item N1: planned 2026-12-22, cluster nodes on fixed addresses)
   work-journal/      chronological dev-log, one file per day plus an index README - a lighter companion to CHANGELOG.md
   testing/           testing-qemu.md (every `make run-*` target, the test images, the 9P host peers, the two-node
                      cluster rig), testing-parallels.md and testing-pi4.md (the real-hardware guides: Parallels has
