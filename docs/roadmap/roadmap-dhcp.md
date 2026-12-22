@@ -9,7 +9,10 @@ The steps after them assume the recommendations.*
 **Status: planned 2026-12-22. Option (a) settled by Hans the same day.
 Step 0, the reading, was done the same day (below). Hans settled D1 to
 D5 as recommended and D6 as the home router, the same day ("All as
-recommended", "Home router").**
+recommended", "Home router"). Steps 1 to 4 built the same day, on
+branch `dhcp/plan`: the rig first (`make test-net-dhcp`, 13 of its 18
+checks failing on the netd before it), the `dhcp` crate, `address dhcp`
+in netconf, and the client in netd, after which all 18 pass.**
 
 ## Settled: cluster nodes keep fixed addresses
 
@@ -181,6 +184,27 @@ or a DHCP one (D1), with host tests for each refusal.
 - The configuration's third state (R4), set by a lease, cleared by its
   loss (D3), and started again by a reload (R5).
 - D4's warning.
+
+*Built 2026-12-22, with one departure from D2's text.* `ping`,
+`resolve` and `fetch` say "no address yet", each from a new result code
+(`NET_PING_NO_ADDRESS`, `NET_RESOLVE_NO_ADDRESS`, `NET_FETCH_NO_ADDRESS`)
+that sits beside the ones already there. A `/net/tcp` connect with no
+address is refused as one with no route is, so `dial` still says
+"connect refused". Its own word would need a new file-error value, and
+those sit below `FS_ERR_MIN`, a floor shared with C's `sys.h` and with
+the export's wire, so moving it is an ABI step of its own and not one
+this item should take on the side. A renewal whose answer names a new
+address resets the connections as a lost lease does, before the new
+address is set: D3 does not name the case, and a connection left on an
+address the machine no longer has would wait out its peer's timers.
+
+The three controls, run 2026-12-22, each failed only its own checks: the
+client never sending failed seven (the lease line, HTTP, the ping and the
+four wire checks), option 3 ignored failed the lease line alone (the
+ping's target is on the subnet, so no route is needed), and the lease
+never stored failed HTTP and the ping. No rig reaches a renewal, a NAK, a
+lease's end or a renewal naming a new address: the crate's host tests
+walk the states, and netd's half of those events is read, not run.
 
 Then the rig passes, with three controls that each break only the check
 meant for them: the client never sends; option 3 ignored (the gateway

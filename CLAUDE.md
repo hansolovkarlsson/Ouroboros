@@ -241,6 +241,7 @@ make test-sshd-restart        # the same for sshd, on the ext2 image, which must
 make test-cred-client         # the client sends a user credential: served while the user is logged in, refused and its session closed after
 make test-no-identity         # an export with no /etc/cluster/id runs nothing, in either signed format
 make test-net-config          # netd's address from /etc/net: a good file, a refused one, none, and one on a root `mount -a` brings in later, each reached where it should be and not elsewhere
+make test-net-dhcp            # an address by DHCP: a lease from QEMU's server used and seen on the wire, no server and nothing sent from an address, a line beside `address dhcp` refused
 make test-mailbox-flood       # one task flooding fsd or accountd from other cores: files, spawns and passwd still work, no server restarted
 make test-net-flood           # netd lives through a 15 s flood of frames (no server called wedged, HTTP after), netd spun on NET_WAIT is a wedge, and NET_RECV never answers a length past the buffer
 make test-echo-reply          # netd answers an ICMP echo request whole, and none that is damaged, not its own, a fragment or from a source a reply cannot go to; ARP and echo answered inside every op's wait too
@@ -339,7 +340,7 @@ loopback TCP, for `scripts/test-sshproto.py`.
 
 The kernel and userland programs have no unit test suite; the **pure crates**
 (`accounts`, `regex`, `ed25519`, `clusterkeys`, `ninep-abi`, `keyseq`,
-`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `netaddr`, `logring`, `mailring`, `chachapoly`, `sshproto`) do, and `make test` runs them with the host-side checks. Such a
+`parttable`, `amlscan`, `heldkeys`, `dialslots`, `genet`, `netconf`, `dhcp`, `netaddr`, `logring`, `mailring`, `chachapoly`, `sshproto`) do, and `make test` runs them with the host-side checks. Such a
 crate is a workspace member but not a default-member, so until something
 depends on it `cargo build`, `make build` and `make esp` stay green while it
 is broken: run `make test` before pushing anything that touches one.
@@ -548,8 +549,11 @@ genet/               the Pi 4's Ethernet, Broadcom GENET v5: the logic that need
                      (roadmap-pi-net.md step 2) and the driver's logic (step 4: mac.rs, reset and rings and one frame each way;
                      phy.rs, the Pi's PHY set up as U-Boot does and its link, step 4b); the kernel's half is step 5. The model is ours: only the board is a foreign observer
 netconf/             netd's network configuration: the /etc/net file (address, mask, gateway, dns; a file with a line not
-                     understood is refused whole), the values with no file (QEMU user networking's, as netd always held), and
+                     understood is refused whole; `address dhcp` alone asks for a lease), the values with no file (QEMU user networking's, as netd always held), and
                      the next hop for a target. netd is the one caller; host-tested in make test
+dhcp/                the DHCP client's messages and states (docs/roadmap/roadmap-dhcp.md): DISCOVER and REQUEST built, OFFER, ACK
+                     and NAK parsed and judged as ours, and the client's six states with the time passed in, each answering what to
+                     send and what changed; netd is the one caller and does the sending; host-tested in make test
 netaddr/             an IPv4 address as text: THE ONE dotted-address parser (parse_ip) and formatter (format_ip). netconf,
                      clusterkeys and the clusterkey tool, netd, the shell and ping call it; no dependencies; host-tested in make test
 logring/             the boot log's ring (roadmap-boot-log.md step 0): the first HEAD bytes kept whole, the rest a ring of the latest,
@@ -586,7 +590,7 @@ scripts/             test-parallels.sh (real-hardware smoke test), drive-qemu.py
 ```
 
 Ninety-three-crate workspace (`cargo metadata`'s count, 2026-12-19). `kernel` and the shared libs (`ulib`,
-`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `netaddr`, `logring`, `mailring`, `chachapoly`, `sshproto`, `nsresolve`) sit at the repo root; **every userland
+`syscall-abi`, `ninep-abi`, `accounts`, `regex`, `ed25519`, `clusterkeys`, `heldkeys`, `dialslots`, `keyseq`, `parttable`, `amlscan`, `genet`, `netconf`, `dhcp`, `netaddr`, `logring`, `mailring`, `chachapoly`, `sshproto`, `nsresolve`) sit at the repo root; **every userland
 program lives under `programs/`, grouped by role** (`programs/shell`,
 `programs/servers/{fsd,cond,netd,accountd,sshd}`, `programs/demos/{hello,pong}`,
 `programs/fileutils/*`, `programs/textutils/*`, `programs/netutils/*`,

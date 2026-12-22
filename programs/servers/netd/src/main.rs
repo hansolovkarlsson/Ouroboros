@@ -306,6 +306,12 @@ fn dhcp_step(mac: &[u8; 6], client: &dhcp::Client, step: dhcp::Step, t: &mut Tab
             log_lease(&lease);
         }
         Some(dhcp::Event::Renewed { lease, changed: true }) => {
+            // A connection is made at an address: one the machine no longer
+            // has is reset from it now, as a lost lease's are, rather than
+            // left to wait out its peer's timers.
+            if our_ip() != Some(lease.config.address) {
+                reset_all(mac, t);
+            }
             set_netconf(&lease.config);
             log(b"netd: the lease changed: ");
             log_config(&lease.config);
