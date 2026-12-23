@@ -206,6 +206,20 @@ never stored failed HTTP and the ping. No rig reaches a renewal, a NAK, a
 lease's end or a renewal naming a new address: the crate's host tests
 walk the states, and netd's half of those events is read, not run.
 
+The review of step 4 (`/code-review high`, the same day) found four
+things, all fixed: a reload while the client ran unbound a held lease
+for good (the client was kept bound, and a renewal that changed nothing
+never set the address again), so a running client is now kept across a
+reload, and a reload that changes the address resets the connections
+made at the old one; a lease of 0 seconds was bound and lost in one pass,
+over and over, so a lease under a minute is refused; with no address a
+SYN still took a slot, so netd takes no TCP segment then; and any
+server's NAK ended a renewal under an id the whole lease shared, so a
+renewal takes only its server's NAK and each exchange has its own id.
+The crate's three each have a test that a mutation turned red; netd's
+two are not reached by any rig (a reload needs the root mounted late
+with a lease held, and the SYN a peer that still has the old address).
+
 Then the rig passes, with three controls that each break only the check
 meant for them: the client never sends; option 3 ignored (the gateway
 check fails); the lease's values never stored (the boot line). Then the
