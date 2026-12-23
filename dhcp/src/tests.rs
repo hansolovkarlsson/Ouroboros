@@ -292,6 +292,7 @@ fn a_renewal_ack_renews_and_says_whether_anything_changed() {
     assert_eq!((c.state(), c.due()), (State::Bound, 1010 * S), "T1 counted from the renewal");
     // At the next T1 the server gives another DNS server.
     c.poll(1010 * S);
+    let xid = c.xid();
     let mut opts = good_opts(1000);
     opts[3].1 = std::vec![10, 0, 5, 4];
     let step = c.on_reply(1011 * S, &reply(Kind::Ack, xid, OFFERED, &opts));
@@ -319,6 +320,53 @@ fn a_nak_while_renewing_loses_the_lease_at_once() {
     assert_eq!(step, Step { send: Some(Send::Discover), event: Some(Event::Lost(Lost::Nak)) });
     assert_eq!(c.lease(), None);
     assert_ne!(c.xid(), xid);
+}
+
+#[test]
+fn a_nak_while_renewing_is_taken_from_the_leases_server_alone() {
+    let mut c = bound(0, 1000);
+    c.poll(500 * S);
+    assert_eq!(c.state(), State::Renewing);
+    let xid = c.xid();
+    for opts in [std::vec![(54, std::vec![10, 0, 5, 9])], std::vec![]] {
+        assert_eq!(c.on_reply(501 * S, &reply(Kind::Nak, xid, [0; 4], &opts)), Step::default(), "{opts:?}");
+        assert_eq!(c.lease().map(|l| l.config), Some(good_config()));
+    }
+    let step = c.on_reply(502 * S, &reply(Kind::Nak, xid, [0; 4], &[(54, SERVER.to_vec())]));
+    assert_eq!(step.event, Some(Event::Lost(Lost::Nak)));
+}
+
+#[test]
+fn each_renewal_exchange_has_an_id_of_its_own() {
+    let mut c = bound(0, 1000);
+    let at_bind = c.xid();
+    c.poll(500 * S);
+    let renewing = c.xid();
+    assert_ne!(renewing, at_bind, "an id seen at boot does not name the renewal");
+    c.poll(688 * S);
+    assert_eq!(c.xid(), renewing, "a retry keeps its exchange's id");
+    c.poll(875 * S);
+    assert_eq!(c.state(), State::Rebinding);
+    assert_ne!(c.xid(), renewing);
+}
+
+#[test]
+fn a_lease_under_a_minute_is_refused() {
+    for (lease, refused) in [(0, true), (MIN_LEASE_S - 1, true), (MIN_LEASE_S, false)] {
+        let mut c = Client::new(MAC, XID);
+        c.poll(0);
+        let xid = c.xid();
+        c.on_reply(0, &reply(Kind::Offer, xid, OFFERED, &good_opts(lease)));
+        let step = c.on_reply(0, &reply(Kind::Ack, xid, OFFERED, &good_opts(lease)));
+        if refused {
+            assert_eq!(step.event, Some(Event::Refused(Refusal::TooShort)), "{lease}");
+            // Asked again after the refusal's wait, not at once.
+            assert_eq!((c.state(), c.due()), (State::Init, 10 * S), "{lease}");
+            assert_eq!(c.poll(S), Step::default());
+        } else {
+            assert!(matches!(step.event, Some(Event::Bound(_))), "{lease}");
+        }
+    }
 }
 
 #[test]

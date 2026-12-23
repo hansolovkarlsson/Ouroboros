@@ -69,6 +69,12 @@ pub const INFINITE: u32 = u32::MAX;
 const SEC: u64 = 1000;
 /// How long a refused ACK waits before the client starts again.
 const REFUSED_WAIT_MS: u64 = 10 * SEC;
+/// The shortest lease used, in seconds. A shorter one would be renewed
+/// sooner than [`RENEW_RETRY_MIN_MS`] lets a renewal be asked, and one of 0
+/// would be bound and lost in the same pass, again as fast as the server
+/// answers, every connection reset each time: refused, as an answer no
+/// file could give is.
+pub const MIN_LEASE_S: u32 = 60;
 /// How long a NAK of an offered address waits before the next DISCOVER.
 const NAK_WAIT_MS: u64 = 4 * SEC;
 /// The least wait between the REQUESTs of a renewal or a rebinding.
@@ -220,6 +226,8 @@ pub enum Lost {
 pub enum Refusal {
     NoMask,
     NoLeaseTime,
+    /// Its lease is shorter than [`MIN_LEASE_S`].
+    TooShort,
     /// Its values are none a file could give ([`netconf::Config::checked`]).
     Values(netconf::Error),
 }
@@ -318,8 +326,13 @@ impl Client {
         self.due = at;
         self.tries = 0;
         self.offer = None;
-        // A new exchange, a new id: a late reply to the old one is not
-        // taken for this one. Odd, so every id comes round once in 2^32.
+        self.next_xid();
+    }
+
+    /// A new exchange, a new id: a late reply to the old one is not taken
+    /// for this one, and an id seen on the wire at boot does not name a
+    /// renewal hours later. Odd, so every id comes round once in 2^32.
+    fn next_xid(&mut self) {
         self.xid = self.xid.wrapping_add(0x9e37_79b9);
     }
 
@@ -362,13 +375,13 @@ impl Client {
             step.event = Some(Event::Lost(Lost::Expired));
             return step;
         }
-        let (to, next) = if now >= h.t2 {
-            self.state = State::Rebinding;
-            (To::Broadcast, h.end)
-        } else {
-            self.state = State::Renewing;
-            (To::Server(h.lease.server), h.t2)
-        };
+        let (state, to, next) = if now >= h.t2 { (State::Rebinding, To::Broadcast, h.end) } else { (State::Renewing, To::Server(h.lease.server), h.t2) };
+        // Renewing and rebinding are an exchange each, with an id of its
+        // own (RFC 2131 section 4.4.5); a retry within one keeps it.
+        if state != self.state {
+            self.state = state;
+            self.next_xid();
+        }
         self.due = now.saturating_add(((next - now) / 2).max(RENEW_RETRY_MIN_MS)).min(next);
         let request = Request { requested: None, server_id: None, ciaddr: Some(h.lease.config.address), to };
         Step { send: Some(Send::Request(request)), event: None }
@@ -419,6 +432,13 @@ impl Client {
                 }
             }
             (State::Renewing | State::Rebinding, Kind::Nak) => {
+                // A renewal asks the lease's server alone, so only its NAK
+                // ends the lease; a rebinding asks any server, and any may
+                // answer.
+                let server = self.held.expect("a lease while renewing").lease.server;
+                if self.state == State::Renewing && r.server != Some(server) {
+                    return Step::default();
+                }
                 self.held = None;
                 self.restart(now);
                 let mut step = self.discover(now);
@@ -434,6 +454,9 @@ impl Client {
     fn take(&mut self, now: u64, r: &Reply, server: Ip) -> Result<Lease, Refusal> {
         let mask = r.mask.ok_or(Refusal::NoMask)?;
         let seconds = r.lease.ok_or(Refusal::NoLeaseTime)?;
+        if seconds < MIN_LEASE_S {
+            return Err(Refusal::TooShort);
+        }
         let config = Config::checked(r.address, mask, r.router, r.dns).map_err(Refusal::Values)?;
         let lease = Lease { config, server, seconds };
         let (t1, t2, end) = if seconds == INFINITE {

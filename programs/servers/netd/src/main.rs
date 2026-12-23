@@ -206,9 +206,15 @@ fn load_netconf() -> bool {
             // No address until a lease is bound (D2): the serve loop's
             // client asks, and `dhcp_pass` says the address when it has one.
             Ok(netconf::File::Dhcp) => {
-                set_unbound();
-                NET_DHCP.store(true, core::sync::atomic::Ordering::Relaxed);
-                log(b"netd: /etc/net asks for an address by DHCP\r\n");
+                // Read again by a reload while the client runs: the client,
+                // and any lease it holds, go on as they were. Unbinding here
+                // would leave a bound client whose renewal changes nothing
+                // to set the address again (the review of DHCP step 4).
+                if !NET_DHCP.load(core::sync::atomic::Ordering::Relaxed) {
+                    set_unbound();
+                    NET_DHCP.store(true, core::sync::atomic::Ordering::Relaxed);
+                    log(b"netd: /etc/net asks for an address by DHCP\r\n");
+                }
                 return transient_fs_failure(n);
             }
             Err(e) => {
@@ -331,6 +337,7 @@ fn dhcp_step(mac: &[u8; 6], client: &dhcp::Client, step: dhcp::Step, t: &mut Tab
             match why {
                 dhcp::Refusal::NoMask => log(b"it has no mask"),
                 dhcp::Refusal::NoLeaseTime => log(b"it has no lease time"),
+                dhcp::Refusal::TooShort => log(b"its lease is under a minute"),
                 dhcp::Refusal::Values(e) => log(netconf_why(e).0),
             }
             log(b"\r\n");
@@ -1308,12 +1315,26 @@ fn load_auth() -> Auth {
 /// and the one inside a connection's send loop, so a notice taken during a
 /// transfer is acted on at once and not at the next wake (the review of
 /// this change).
-fn reload_after_mount(auth: &mut Auth) {
-    if !auth.unanswered {
+fn reload_after_mount(mac: &[u8; 6], t: &mut Tables) {
+    if !t.auth.unanswered {
         return;
     }
     log(b"netd: the root mounted after netd loaded: reading /etc/cluster and /etc/net again\r\n");
-    *auth = load_auth();
+    let before = netconf_now();
+    t.auth = load_auth();
+    // A connection made at an address the machine no longer has is reset,
+    // as a lost lease's are (D3): the defaults' address given up for a
+    // file's, or for none while a lease is asked for. The RSTs go from the
+    // old address, so it is in force for them and the new one set after.
+    let now = netconf_now();
+    if let Some(old) = before.filter(|b| now.map(|c| c.address) != Some(b.address)) {
+        set_netconf(&old);
+        reset_all(mac, t);
+        match now {
+            Some(c) => set_netconf(&c),
+            None => set_unbound(),
+        }
+    }
 }
 
 /// The event loop: block in `NET_WAIT` until either a client message or an
@@ -1385,7 +1406,7 @@ fn serve(packed_mac: u64) -> ! {
         // (any reply acks it). Also where a cpu child's output is captured
         // (cluster Phase 4a) - routed to its connection by drain_client_messages.
         if drain_client_messages(packed_mac, &mut t.buf, &mut t.frame, &mut t.conns, &mut t.dials, &mut t.remotes, &mut t.sessions, &t.auth, &mut t.pending, &mut t.held, &mut t.backlog) {
-            reload_after_mount(&mut t.auth);
+            reload_after_mount(&mac, t);
         }
         replay_tables(&mac, t);
 
@@ -1465,7 +1486,7 @@ fn serve(packed_mac: u64) -> ! {
                     let before = c.snd_nxt;
                     pump_send(&mac, c); // `c` borrow ends here
                     if drain_client_messages(packed_mac, &mut t.buf, &mut t.frame, &mut t.conns, &mut t.dials, &mut t.remotes, &mut t.sessions, &t.auth, &mut t.pending, &mut t.held, &mut t.backlog) {
-                        reload_after_mount(&mut t.auth);
+                        reload_after_mount(&mac, t);
                     }
                     replay_tables(&mac, t);
                     match t.conns[i].as_ref() {
@@ -4833,8 +4854,10 @@ fn on_frame(mac: &[u8; 6], frame: &mut [u8], conns: &mut [Option<TcpConn>; MAX_C
         return;
     }
     // Anything not IPv4 is no one's here; every TCP path below rejects
-    // what is not TCP.
-    if frame[12..14] != [0x08, 0x00] {
+    // what is not TCP. With no address no segment is ours either (D2): a
+    // lost lease reset every connection, none can be made, and a SYN
+    // taken now would hold a slot for a handshake that cannot be answered.
+    if frame[12..14] != [0x08, 0x00] || our_ip().is_none() {
         return;
     }
     // A client connection's segment (a parked remote mount's, a held
