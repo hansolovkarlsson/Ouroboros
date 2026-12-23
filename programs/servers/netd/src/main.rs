@@ -62,13 +62,23 @@ fn default_netconf() -> netconf::Config {
 }
 
 /// This machine's network configuration, set at start ([`load_netconf`])
-/// and read from everywhere a frame is built or judged. Four words and a
-/// flag, atomics so that no `unsafe` and no parameter through sixty
-/// functions is needed for values that change at most once after the
-/// start: when the root mounts after a load that found nothing mounted
-/// ([`reload_after_mount`]). An address is stored big-endian; 0 in the gateway or the DNS
+/// and read from everywhere a frame is built or judged. Four words and two
+/// flags, atomics so that no `unsafe` and no parameter through sixty
+/// functions is needed. They change at a reload after `mount -a`
+/// ([`reload_after_mount`]), and on a machine whose `/etc/net` asks for
+/// DHCP, whenever a lease is bound, renewed with a change, or lost
+/// ([`dhcp_pass`]). An address is stored big-endian; 0 in the gateway or the DNS
 /// server is "none", which no file can name (`netconf::parse` refuses it).
+///
+/// **`NET_BOUND` false with `NET_SET` true is a machine with no address**:
+/// `/etc/net` asks for DHCP and no lease is held
+/// (`docs/roadmap/roadmap-dhcp.md`, D2). [`netconf_now`] and [`our_ip`]
+/// answer `None` then, and every caller says what it does with none, so no
+/// frame is built from an address the machine was not given.
 static NET_SET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static NET_BOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// `/etc/net` asks for DHCP: the serve loop runs a client ([`dhcp_pass`]).
+static NET_DHCP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static NET_ADDRESS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static NET_MASK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static NET_GATEWAY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -81,32 +91,45 @@ fn set_netconf(c: &netconf::Config) {
     NET_GATEWAY.store(c.gateway.map_or(0, u32::from_be_bytes), Relaxed);
     NET_DNS.store(c.dns.map_or(0, u32::from_be_bytes), Relaxed);
     NET_SET.store(true, Relaxed);
+    NET_BOUND.store(true, Relaxed);
 }
 
-/// The configuration in force. Before [`load_netconf`] has run it is the
-/// one for no file, so nothing reads zeros.
-fn netconf_now() -> netconf::Config {
+/// No address: a file asking for DHCP before its lease, or after one is
+/// lost.
+fn set_unbound() {
+    use core::sync::atomic::Ordering::Relaxed;
+    NET_SET.store(true, Relaxed);
+    NET_BOUND.store(false, Relaxed);
+}
+
+/// The configuration in force, `None` while the machine has no address.
+/// Before [`load_netconf`] has run it is the one for no file, so nothing
+/// reads zeros.
+fn netconf_now() -> Option<netconf::Config> {
     use core::sync::atomic::Ordering::Relaxed;
     if !NET_SET.load(Relaxed) {
-        return default_netconf();
+        return Some(default_netconf());
+    }
+    if !NET_BOUND.load(Relaxed) {
+        return None;
     }
     let some = |v: u32| if v == 0 { None } else { Some(v.to_be_bytes()) };
-    netconf::Config {
+    Some(netconf::Config {
         address: NET_ADDRESS.load(Relaxed).to_be_bytes(),
         mask: NET_MASK.load(Relaxed).to_be_bytes(),
         gateway: some(NET_GATEWAY.load(Relaxed)),
         dns: some(NET_DNS.load(Relaxed)),
-    }
+    })
 }
 
-/// Our IPv4 address.
-fn our_ip() -> [u8; 4] {
-    netconf_now().address
+/// Our IPv4 address, `None` while there is none.
+fn our_ip() -> Option<[u8; 4]> {
+    netconf_now().map(|c| c.address)
 }
 
 /// The DNS server names are asked of, if the configuration has one.
 fn dns_server() -> Option<[u8; 4]> {
-    netconf_now().dns
+    netconf_now().and_then(|c| c.dns)
 }
 
 /// Where this machine's network configuration is read from.
@@ -176,25 +199,27 @@ fn load_netconf() -> bool {
         b" (WARNING: /etc/net could not be read: the defaults)"
     } else {
         match netconf::parse(&buf[..len]) {
-            Ok(c) => {
+            Ok(netconf::File::Static(c)) => {
                 config = c;
                 b" (from /etc/net)"
             }
+            // No address until a lease is bound (D2): the serve loop's
+            // client asks, and `dhcp_pass` says the address when it has one.
+            Ok(netconf::File::Dhcp) => {
+                // Read again by a reload while the client runs: the client,
+                // and any lease it holds, go on as they were. Unbinding here
+                // would leave a bound client whose renewal changes nothing
+                // to set the address again (the review of DHCP step 4).
+                if !NET_DHCP.load(core::sync::atomic::Ordering::Relaxed) {
+                    set_unbound();
+                    NET_DHCP.store(true, core::sync::atomic::Ordering::Relaxed);
+                    log(b"netd: /etc/net asks for an address by DHCP\r\n");
+                }
+                return transient_fs_failure(n);
+            }
             Err(e) => {
                 log(b"netd: WARNING /etc/net is refused: ");
-                let (why, line): (&[u8], Option<u32>) = match e {
-                    netconf::Error::TooLong => (b"it is longer than 512 bytes", None),
-                    netconf::Error::NotKeyValue { line } => (b"not a key and one value", Some(line)),
-                    netconf::Error::UnknownKey { line } => (b"a key that is not address, mask, gateway or dns", Some(line)),
-                    netconf::Error::Repeated { line } => (b"a key given twice", Some(line)),
-                    netconf::Error::NotAnAddress { line } => (b"a value that is not an address", Some(line)),
-                    netconf::Error::NoAddress => (b"it has no address line", None),
-                    netconf::Error::NoMask => (b"it has no mask line", None),
-                    netconf::Error::BadMask => (b"its mask is not ones then zeros", None),
-                    netconf::Error::BadAddress => (b"its address is none a machine on that subnet can have", None),
-                    netconf::Error::BadGateway => (b"its gateway is not another machine on the address's subnet", None),
-                    netconf::Error::BadDns => (b"its dns is not another machine's address", None),
-                };
+                let (why, line) = netconf_why(e);
                 log(why);
                 if let Some(line) = line {
                     log(b", at line ");
@@ -206,6 +231,221 @@ fn load_netconf() -> bool {
         }
     };
     set_netconf(&config);
+    NET_DHCP.store(false, core::sync::atomic::Ordering::Relaxed);
+    log_config(&config);
+    log(source);
+    log(b"\r\n");
+    transient_fs_failure(n)
+}
+
+/// Why a configuration was refused, in words, and the file's line if one
+/// is to blame: for a refused `/etc/net` and a refused DHCP answer alike.
+fn netconf_why(e: netconf::Error) -> (&'static [u8], Option<u32>) {
+    match e {
+        netconf::Error::TooLong => (b"it is longer than 512 bytes", None),
+        netconf::Error::NotKeyValue { line } => (b"not a key and one value", Some(line)),
+        netconf::Error::UnknownKey { line } => (b"a key that is not address, mask, gateway or dns", Some(line)),
+        netconf::Error::Repeated { line } => (b"a key given twice", Some(line)),
+        netconf::Error::NotAnAddress { line } => (b"a value that is not an address", Some(line)),
+        netconf::Error::NoAddress => (b"it has no address line", None),
+        netconf::Error::NoMask => (b"it has no mask line", None),
+        netconf::Error::BadMask => (b"its mask is not ones then zeros", None),
+        netconf::Error::BadAddress => (b"its address is none a machine on that subnet can have", None),
+        netconf::Error::BadGateway => (b"its gateway is not another machine on the address's subnet", None),
+        netconf::Error::BadDns => (b"its dns is not another machine's address", None),
+        netconf::Error::DhcpNotAlone { line } => (b"a line beside address dhcp", Some(line)),
+    }
+}
+
+/// The DHCP client's turn, once a pass of the serve loop with a NIC
+/// (`docs/roadmap/roadmap-dhcp.md`): the replies [`Backlog::keep_dhcp`] set
+/// aside handed to it, then its clock asked. What it answers is done by
+/// [`dhcp_step`]. Its timers need no wake of their own: the shortest is
+/// 4 s, and the supervisor's health ping wakes this loop every 64 ticks.
+///
+/// The client is made by the first pass after a file asking for DHCP is
+/// read, and dropped by the first after a reload reads one that does not
+/// ask (the reload has set the address that file names).
+fn dhcp_pass(mac: &[u8; 6], t: &mut Tables) {
+    if !NET_DHCP.load(core::sync::atomic::Ordering::Relaxed) {
+        t.dhcp = None;
+        return;
+    }
+    // Out of the tables while it runs, so a step may use them.
+    let mut client = t.dhcp.take().unwrap_or_else(|| dhcp::Client::new(*mac, dhcp_xid(mac)));
+    let mut msg = [0u8; DHCP_MSG_MAX];
+    while let Some(n) = t.backlog.take_dhcp(&mut msg) {
+        if let Some(r) = dhcp::parse_reply(&msg[..n], client.xid(), mac) {
+            let step = client.on_reply(now_ms(), &r);
+            dhcp_step(mac, &client, step, t);
+        }
+    }
+    let step = client.poll(now_ms());
+    dhcp_step(mac, &client, step, t);
+    t.dhcp = Some(client);
+}
+
+/// The time in the client's unit, milliseconds, from the tick count.
+fn now_ms() -> u64 {
+    now().saturating_mul(syscall_abi::TICK_MS)
+}
+
+/// The first transaction id: from the kernel's generator, or where it has
+/// none (Parallels) from the MAC and the clock, which only has to differ
+/// from a neighbour's.
+fn dhcp_xid(mac: &[u8; 6]) -> u32 {
+    let mut b = [0u8; 4];
+    if syscall4(syscall_abi::RANDOM, b.as_mut_ptr() as u64, 4, 0, 0) == 4 {
+        return u32::from_be_bytes(b);
+    }
+    u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]) ^ (syscall(syscall_abi::MONOTONIC_US, 0) as u32)
+}
+
+/// Does what one client step says: the configuration changed first (so a
+/// lost lease's connections are reset from the address they were made at),
+/// then the message sent.
+fn dhcp_step(mac: &[u8; 6], client: &dhcp::Client, step: dhcp::Step, t: &mut Tables) {
+    match step.event {
+        Some(dhcp::Event::Bound(lease)) => {
+            set_netconf(&lease.config);
+            log_config(&lease.config);
+            log_lease(&lease);
+        }
+        Some(dhcp::Event::Renewed { lease, changed: true }) => {
+            // A connection is made at an address: one the machine no longer
+            // has is reset from it now, as a lost lease's are, rather than
+            // left to wait out its peer's timers.
+            if our_ip() != Some(lease.config.address) {
+                reset_all(mac, t);
+            }
+            set_netconf(&lease.config);
+            log(b"netd: the lease changed: ");
+            log_config(&lease.config);
+            log_lease(&lease);
+        }
+        Some(dhcp::Event::Renewed { changed: false, .. }) | None => {}
+        Some(dhcp::Event::Lost(why)) => {
+            reset_all(mac, t);
+            set_unbound();
+            log(match why {
+                dhcp::Lost::Nak => b"netd: the DHCP server took the lease back: no address, every connection reset; asking again\r\n",
+                dhcp::Lost::Expired => b"netd: the lease ended unrenewed: no address, every connection reset; asking again\r\n",
+            });
+        }
+        Some(dhcp::Event::Refused(why)) => {
+            log(b"netd: WARNING a DHCP answer is not used: ");
+            match why {
+                dhcp::Refusal::NoMask => log(b"it has no mask"),
+                dhcp::Refusal::NoLeaseTime => log(b"it has no lease time"),
+                dhcp::Refusal::TooShort => log(b"its lease is under a minute"),
+                dhcp::Refusal::Values(e) => log(netconf_why(e).0),
+            }
+            log(b"\r\n");
+        }
+    }
+    let Some(what) = step.send else {
+        return;
+    };
+    let mut msg = [0u8; dhcp::MESSAGE_LEN];
+    let (src, dst) = match what {
+        dhcp::Send::Discover => {
+            dhcp::build_discover(&mut msg, client.xid(), mac);
+            ([0u8; 4], None)
+        }
+        dhcp::Send::Request(req) => {
+            dhcp::build_request(&mut msg, client.xid(), mac, &req);
+            let dst = match req.to {
+                dhcp::To::Broadcast => None,
+                dhcp::To::Server(ip) => Some(ip),
+            };
+            (req.ciaddr.unwrap_or([0u8; 4]), dst)
+        }
+    };
+    // A renewal goes to the server by its own MAC; one that does not answer
+    // ARP is not reached, and the client's next deadline asks again.
+    let (dst_ip, dst_mac) = match dst {
+        None => ([255u8; 4], [0xffu8; 6]),
+        Some(ip) => match next_hop(&ip).and_then(|hop| arp_resolve(mac, &hop, &mut t.backlog)) {
+            Some(m) => (ip, m),
+            None => return,
+        },
+    };
+    let _ = send(&dhcp_frame(mac, &dst_mac, &src, &dst_ip, &msg));
+}
+
+/// ` (a lease from S for N s)` and the line's end.
+fn log_lease(lease: &dhcp::Lease) {
+    log(b" (a lease from ");
+    log_ip(&lease.server);
+    if lease.seconds == dhcp::INFINITE {
+        log(b" that does not end)\r\n");
+    } else {
+        log(b" for ");
+        log_dec(u64::from(lease.seconds));
+        log(b" s)\r\n");
+    }
+}
+
+/// A DHCP message in its frame: UDP from the client's port to the server's,
+/// the UDP checksum 0 (optional on IPv4, as the DNS frame sends it).
+fn dhcp_frame(mac: &[u8; 6], dst_mac: &[u8; 6], src: &[u8; 4], dst: &[u8; 4], msg: &[u8; dhcp::MESSAGE_LEN]) -> [u8; 14 + 20 + 8 + dhcp::MESSAGE_LEN] {
+    const IP_LEN: usize = 20;
+    const UDP_LEN: usize = 8;
+    let mut out = [0u8; 14 + IP_LEN + UDP_LEN + dhcp::MESSAGE_LEN];
+    out[0..6].copy_from_slice(dst_mac);
+    out[6..12].copy_from_slice(mac);
+    out[12..14].copy_from_slice(&[0x08, 0x00]);
+    let ip = 14;
+    out[ip] = 0x45;
+    out[ip + 2..ip + 4].copy_from_slice(&((IP_LEN + UDP_LEN + dhcp::MESSAGE_LEN) as u16).to_be_bytes());
+    out[ip + 8] = 64; // TTL
+    out[ip + 9] = 17; // UDP
+    out[ip + 12..ip + 16].copy_from_slice(src);
+    out[ip + 16..ip + 20].copy_from_slice(dst);
+    let ipc = ip_checksum(&out[ip..ip + IP_LEN]);
+    out[ip + 10..ip + 12].copy_from_slice(&ipc.to_be_bytes());
+    let udp = ip + IP_LEN;
+    out[udp..udp + 2].copy_from_slice(&dhcp::CLIENT_PORT.to_be_bytes());
+    out[udp + 2..udp + 4].copy_from_slice(&dhcp::SERVER_PORT.to_be_bytes());
+    out[udp + 4..udp + 6].copy_from_slice(&((UDP_LEN + dhcp::MESSAGE_LEN) as u16).to_be_bytes());
+    out[udp + 8..].copy_from_slice(msg);
+    out
+}
+
+/// A lost lease's connections (D3), reset while the address they were made
+/// at can still be written: the server's own connections and every
+/// `/net/tcp` connection get a RST, and the remote mounts and held
+/// sessions are closed as a give-up closes them, their callers answered as
+/// for a peer gone. A listener is kept: it takes connections again at the
+/// next lease's address.
+fn reset_all(mac: &[u8; 6], t: &mut Tables) {
+    for slot in t.conns.iter_mut() {
+        if let Some(c) = slot.as_ref() {
+            send_seg(mac, c, TCP_RST | TCP_ACK, false, &[]);
+            *slot = None;
+        }
+    }
+    let open = |s: DialState| matches!(s, DialState::Connecting | DialState::Accepting | DialState::Established | DialState::Closing);
+    for d in t.dials.iter_mut().flatten() {
+        if open(d.state) {
+            d.give_up(mac, &mut t.frame);
+        }
+    }
+    for r in t.remotes.iter_mut().flatten() {
+        if open(r.state) {
+            r.give_up(mac, &mut t.frame);
+        }
+    }
+    for r in t.sessions.iter_mut().flatten() {
+        if open(r.state) {
+            r.give_up(mac, &mut t.frame);
+        }
+    }
+}
+
+/// `netd: address A/P, gateway G, dns D`, the start of the line every
+/// configuration is said by; the caller ends it with where it came from.
+fn log_config(config: &netconf::Config) {
     log(b"netd: address ");
     log_ip(&config.address);
     log(b"/");
@@ -220,9 +460,6 @@ fn load_netconf() -> bool {
         Some(d) => log_ip(&d),
         None => log(b"none"),
     }
-    log(source);
-    log(b"\r\n");
-    transient_fs_failure(n)
 }
 /// A fixed ephemeral UDP source port for DNS queries (one query at a time).
 const DNS_SRC_PORT: u16 = 0x8000;
@@ -405,11 +642,84 @@ struct Backlog {
     /// Frames refused for want of room since boot: [`after_wait`] reads it
     /// before and after each wait, and logs a wait that lost any.
     lost: u64,
+    /// DHCP replies set aside for the serve loop's [`dhcp_pass`], their UDP
+    /// payloads, oldest first: [`on_frame`] and a synchronous op's wait both
+    /// keep one here ([`Backlog::keep_dhcp`]) rather than act on it, since
+    /// the client lives in the serve loop's tables. A reply that finds no
+    /// room is dropped; the server sends again.
+    dhcp: [[u8; DHCP_MSG_MAX]; DHCP_INBOX],
+    dhcp_lens: [u16; DHCP_INBOX],
+    dhcp_count: usize,
+}
+
+/// The longest DHCP reply kept: RFC 2131's least a client must take (576
+/// bytes of IP datagram) less the IP and UDP headers, with room to spare.
+const DHCP_MSG_MAX: usize = 1024;
+/// How many DHCP replies are kept between passes.
+const DHCP_INBOX: usize = 2;
+
+/// The UDP payload of `frame` if it is a DHCP reply, from the server's port
+/// to the client's: IPv4 with a sound header length, UDP, not a fragment,
+/// its UDP length within the frame. Whose it is (the transaction id and the
+/// hardware address) is `dhcp::parse_reply`'s to judge.
+fn dhcp_reply_payload(frame: &[u8]) -> Option<&[u8]> {
+    if frame.len() < 14 + 20 + 8 || frame[12..14] != [0x08, 0x00] || frame[14] >> 4 != 4 || frame[23] != 17 {
+        return None;
+    }
+    if u16::from_be_bytes([frame[20], frame[21]]) & 0x3fff != 0 {
+        return None; // a fragment
+    }
+    let ihl = (frame[14] & 0x0f) as usize * 4;
+    let udp = 14 + ihl;
+    if ihl < 20 || frame.len() < udp + 8 {
+        return None;
+    }
+    if u16::from_be_bytes([frame[udp], frame[udp + 1]]) != dhcp::SERVER_PORT || u16::from_be_bytes([frame[udp + 2], frame[udp + 3]]) != dhcp::CLIENT_PORT {
+        return None;
+    }
+    let len = u16::from_be_bytes([frame[udp + 4], frame[udp + 5]]) as usize;
+    if len < 8 || frame.len() < udp + len {
+        return None;
+    }
+    Some(&frame[udp + 8..udp + len])
 }
 
 impl Backlog {
     fn new() -> Self {
-        Backlog { frames: [[0u8; FRAME_BUF]; BACKLOG_FRAMES], lens: [0; BACKLOG_FRAMES], head: 0, count: 0, lost: 0 }
+        Backlog { frames: [[0u8; FRAME_BUF]; BACKLOG_FRAMES], lens: [0; BACKLOG_FRAMES], head: 0, count: 0, lost: 0, dhcp: [[0u8; DHCP_MSG_MAX]; DHCP_INBOX], dhcp_lens: [0; DHCP_INBOX], dhcp_count: 0 }
+    }
+
+    /// Sets a DHCP reply aside for [`dhcp_pass`]: `true` when `frame` was one,
+    /// kept or (no room, or longer than [`DHCP_MSG_MAX`]) dropped, so the
+    /// caller is done with it. Only while the client runs: on a machine
+    /// whose address is in a file a DHCP reply is no one's, as before.
+    fn keep_dhcp(&mut self, frame: &[u8]) -> bool {
+        if !NET_DHCP.load(core::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let Some(msg) = dhcp_reply_payload(frame) else {
+            return false;
+        };
+        if self.dhcp_count < DHCP_INBOX && msg.len() <= DHCP_MSG_MAX {
+            self.dhcp[self.dhcp_count][..msg.len()].copy_from_slice(msg);
+            self.dhcp_lens[self.dhcp_count] = msg.len() as u16;
+            self.dhcp_count += 1;
+        }
+        true
+    }
+
+    /// The oldest DHCP reply set aside, copied into `out` and given up; its
+    /// length.
+    fn take_dhcp(&mut self, out: &mut [u8; DHCP_MSG_MAX]) -> Option<usize> {
+        if self.dhcp_count == 0 {
+            return None;
+        }
+        let n = self.dhcp_lens[0] as usize;
+        out[..n].copy_from_slice(&self.dhcp[0][..n]);
+        self.dhcp.copy_within(1..self.dhcp_count, 0);
+        self.dhcp_lens.copy_within(1..self.dhcp_count, 0);
+        self.dhcp_count -= 1;
+        Some(n)
     }
 
     /// Keep `frame` behind the others, or count it lost when there is no
@@ -423,6 +733,9 @@ impl Backlog {
     /// dropped as it always was, and does not take a TCP segment's room or
     /// count as lost (the review of #503).
     fn keep(&mut self, frame: &[u8]) {
+        if self.keep_dhcp(frame) {
+            return;
+        }
         if frame.len() < 34 || frame[12..14] != [0x08, 0x00] || frame[23] != 6 {
             return;
         }
@@ -951,6 +1264,12 @@ fn load_auth() -> Auth {
     // skipped whenever a read before it went unanswered.
     let net_unanswered = load_netconf();
     auth.unanswered = net_unanswered || transient_fs_failure(m) || transient_fs_failure(idn) || transient_fs_failure(n);
+    // D4 of `docs/roadmap/roadmap-dhcp.md`: warned, not refused, since a
+    // reservation in the router makes a DHCP node a fine peer and netd
+    // cannot see one.
+    if NET_DHCP.load(core::sync::atomic::Ordering::Relaxed) && auth.signing.is_some() {
+        log(b"netd: WARNING this node has a cluster identity and takes its address by DHCP: its peers know it by an address, which a new lease can change (keep it fixed: an address in /etc/net, or a reservation in the router)\r\n");
+    }
     // REPORTED PER DIRECTION: they have different preconditions, and a machine
     // can be able to do one and not the other. Naming WHICH half is missing
     // matters more now that there is no fallback format to fall back to - the
@@ -996,12 +1315,26 @@ fn load_auth() -> Auth {
 /// and the one inside a connection's send loop, so a notice taken during a
 /// transfer is acted on at once and not at the next wake (the review of
 /// this change).
-fn reload_after_mount(auth: &mut Auth) {
-    if !auth.unanswered {
+fn reload_after_mount(mac: &[u8; 6], t: &mut Tables) {
+    if !t.auth.unanswered {
         return;
     }
     log(b"netd: the root mounted after netd loaded: reading /etc/cluster and /etc/net again\r\n");
-    *auth = load_auth();
+    let before = netconf_now();
+    t.auth = load_auth();
+    // A connection made at an address the machine no longer has is reset,
+    // as a lost lease's are (D3): the defaults' address given up for a
+    // file's, or for none while a lease is asked for. The RSTs go from the
+    // old address, so it is in force for them and the new one set after.
+    let now = netconf_now();
+    if let Some(old) = before.filter(|b| now.map(|c| c.address) != Some(b.address)) {
+        set_netconf(&old);
+        reset_all(mac, t);
+        match now {
+            Some(c) => set_netconf(&c),
+            None => set_unbound(),
+        }
+    }
 }
 
 /// The event loop: block in `NET_WAIT` until either a client message or an
@@ -1073,7 +1406,7 @@ fn serve(packed_mac: u64) -> ! {
         // (any reply acks it). Also where a cpu child's output is captured
         // (cluster Phase 4a) - routed to its connection by drain_client_messages.
         if drain_client_messages(packed_mac, &mut t.buf, &mut t.frame, &mut t.conns, &mut t.dials, &mut t.remotes, &mut t.sessions, &t.auth, &mut t.pending, &mut t.held, &mut t.backlog) {
-            reload_after_mount(&mut t.auth);
+            reload_after_mount(&mac, t);
         }
         replay_tables(&mac, t);
 
@@ -1120,6 +1453,9 @@ fn serve(packed_mac: u64) -> ! {
             // where a parked path verb or a dial idles for seconds.
             pump_dials(&mac, &mut t.sessions, CLIENT_SESSION_IDLE_TICKS, Reap::WhenClosed, &held::KernelTasks);
             pump_dials(&mac, &mut t.dials, DIAL_IDLE_TICKS, Reap::WhenReleased, &held::KernelTasks);
+            // The DHCP client, after the frames of this pass are heard, so a
+            // reply among them is answered now (`dhcp_pass`).
+            dhcp_pass(&mac, t);
             // 3. Per connection (by index, so the mailbox drain below can take
             // `&mut conns` without a borrow clash): service the retransmit timer,
             // then stream its response up to the window in bounded bursts,
@@ -1150,7 +1486,7 @@ fn serve(packed_mac: u64) -> ! {
                     let before = c.snd_nxt;
                     pump_send(&mac, c); // `c` borrow ends here
                     if drain_client_messages(packed_mac, &mut t.buf, &mut t.frame, &mut t.conns, &mut t.dials, &mut t.remotes, &mut t.sessions, &t.auth, &mut t.pending, &mut t.held, &mut t.backlog) {
-                        reload_after_mount(&mut t.auth);
+                        reload_after_mount(&mac, t);
                     }
                     replay_tables(&mac, t);
                     match t.conns[i].as_ref() {
@@ -1204,6 +1540,10 @@ struct Tables {
     /// Held user keys (step 4 of docs/roadmap/roadmap-user-keys.md): the
     /// seeds `login` hands over. See the `heldkeys` crate.
     held: held::Held,
+    /// The DHCP client, while `/etc/net` asks for DHCP ([`NET_DHCP`]): made
+    /// by the first [`dhcp_pass`] after the file is read, dropped by one
+    /// after a reload reads a file that does not ask.
+    dhcp: Option<dhcp::Client>,
 }
 
 /// The bytes a `cpu` spawn reads a request, and the size of its read buffer:
@@ -1254,6 +1594,7 @@ fn tables() -> &'static mut Tables {
             remotes: core::array::from_fn(|_| None),
             pending: PendingRun::new(),
             held: held::new(),
+            dhcp: None,
         });
         &mut *p
     }
@@ -1778,6 +2119,9 @@ fn handle_ping(packed_mac: u64, target_packed: u64, backlog: &mut Backlog) -> u6
         return syscall_abi::NET_PING_NO_NIC;
     }
     let mac = unpack_mac(packed_mac);
+    let Some(us) = our_ip() else {
+        return syscall_abi::NET_PING_NO_ADDRESS;
+    };
     let target = [
         target_packed as u8,
         (target_packed >> 8) as u8,
@@ -1821,7 +2165,7 @@ fn handle_ping(packed_mac: u64, target_packed: u64, backlog: &mut Backlog) -> u6
     let Some(target_mac) = next_hop(&target).and_then(|hop| arp_resolve(&mac, &hop, backlog)) else {
         return syscall_abi::NET_PING_NO_ARP;
     };
-    if icmp_echo(&mac, &target_mac, &target, backlog) {
+    if icmp_echo(&mac, &us, &target_mac, &target, backlog) {
         syscall_abi::NET_PING_OK
     } else {
         syscall_abi::NET_PING_TIMEOUT
@@ -1839,7 +2183,7 @@ fn cut_probe(mac: &[u8; 6]) -> u64 {
     let Some(hop) = next_hop(&[10, 0, 2, 2]) else {
         return syscall_abi::NET_PING_NO_ARP;
     };
-    if send(&arp_request(mac, &hop)).is_err() {
+    if arp_request(mac, &hop).is_none_or(|a| send(&a).is_err()) {
         return syscall_abi::NET_PING_NO_ARP;
     }
     let mut small = [0u8; 16];
@@ -1902,8 +2246,10 @@ fn put_dec(line: &mut [u8], at: usize, mut v: u64) -> usize {
     put(line, at, &digits[i..])
 }
 
-/// An ARP request for `target`, broadcast, from `mac` at our address.
-fn arp_request(mac: &[u8; 6], target: &[u8; 4]) -> [u8; 42] {
+/// An ARP request for `target`, broadcast, from `mac` at our address;
+/// `None` with no address, when nothing may be asked.
+fn arp_request(mac: &[u8; 6], target: &[u8; 4]) -> Option<[u8; 42]> {
+    let us = our_ip()?;
     let mut arp = [0u8; 42];
     arp[0..6].copy_from_slice(&[0xff; 6]); // eth dst: broadcast
     arp[6..12].copy_from_slice(mac); // eth src
@@ -1914,15 +2260,15 @@ fn arp_request(mac: &[u8; 6], target: &[u8; 4]) -> [u8; 42] {
     arp[19] = 4; // plen
     arp[20..22].copy_from_slice(&[0x00, 0x01]); // oper: request
     arp[22..28].copy_from_slice(mac); // sha
-    arp[28..32].copy_from_slice(&our_ip()); // spa
+    arp[28..32].copy_from_slice(&us); // spa
     arp[38..42].copy_from_slice(target); // tpa
-    arp
+    Some(arp)
 }
 
 /// Broadcast an ARP request for `target` and poll for the reply (~500ms),
 /// returning the target's MAC.
 fn arp_resolve(mac: &[u8; 6], target: &[u8; 4], backlog: &mut Backlog) -> Option<[u8; 6]> {
-    if send(&arp_request(mac, target)).is_err() {
+    if arp_request(mac, target).is_none_or(|a| send(&a).is_err()) {
         return None;
     }
 
@@ -1947,7 +2293,7 @@ fn arp_resolve(mac: &[u8; 6], target: &[u8; 4], backlog: &mut Backlog) -> Option
 /// Send an ICMP echo request to `target` (already ARP-resolved to
 /// `target_mac`) and poll for the matching echo reply (~1s). Returns whether
 /// a reply came back.
-fn icmp_echo(mac: &[u8; 6], target_mac: &[u8; 6], target: &[u8; 4], backlog: &mut Backlog) -> bool {
+fn icmp_echo(mac: &[u8; 6], us: &[u8; 4], target_mac: &[u8; 6], target: &[u8; 4], backlog: &mut Backlog) -> bool {
     const IP_LEN: usize = 20;
     const ICMP_LEN: usize = 8 + PAYLOAD;
     const FRAME_LEN: usize = 14 + IP_LEN + ICMP_LEN;
@@ -1969,7 +2315,7 @@ fn icmp_echo(mac: &[u8; 6], target_mac: &[u8; 6], target: &[u8; 4], backlog: &mu
     ip[8] = 64; // TTL
     ip[9] = 1; // protocol: ICMP
     // checksum (ip[10..12]) left 0 for the computation
-    ip[12..16].copy_from_slice(&our_ip());
+    ip[12..16].copy_from_slice(us);
     ip[16..20].copy_from_slice(target);
     let csum = ip_checksum(&f[14..14 + IP_LEN]);
     f[24..26].copy_from_slice(&csum.to_be_bytes()); // 14 + 10
@@ -2035,6 +2381,9 @@ fn handle_resolve(packed_mac: u64, host: &[u8], backlog: &mut Backlog) -> (u64, 
     if packed_mac == syscall_abi::NET_ERROR {
         return (syscall_abi::NET_RESOLVE_NO_NIC, 0);
     }
+    if our_ip().is_none() {
+        return (syscall_abi::NET_RESOLVE_NO_ADDRESS, 0);
+    }
     if host.is_empty() {
         return (syscall_abi::NET_RESOLVE_NXDOMAIN, 0);
     }
@@ -2088,7 +2437,7 @@ fn pack_ip(ip: &[u8; 4]) -> u64 {
 /// target is off the subnet and the configuration has no gateway: there is
 /// nowhere to send it.
 fn next_hop(target: &[u8; 4]) -> Option<[u8; 4]> {
-    netconf_now().next_hop(*target)
+    netconf_now()?.next_hop(*target)
 }
 
 /// A parsed TCP segment (the fields the minimal client needs).
@@ -2116,6 +2465,9 @@ fn handle_fetch(packed_mac: u64, host: &[u8], out: &mut [u8], backlog: &mut Back
     };
     if packed_mac == syscall_abi::NET_ERROR {
         return finish(out, syscall_abi::NET_FETCH_NO_NIC, &[]);
+    }
+    if our_ip().is_none() {
+        return finish(out, syscall_abi::NET_FETCH_NO_ADDRESS, &[]);
     }
     if host.is_empty() {
         return finish(out, syscall_abi::NET_FETCH_NO_ROUTE, &[]);
@@ -2440,7 +2792,9 @@ fn park_run(packed_mac: u64, call: u64, buf: &[u8], len: usize, out: &mut [u8], 
     let mut np = [0u8; ninep_abi::NP_NET_MAX];
     np[0..8].copy_from_slice(&ninep_abi::NP_RUN.to_le_bytes()); // verb
     np[16..24].copy_from_slice(&(clen as u64).to_le_bytes()); // a0 = cmdlen
-    let our = our_ip();
+    let Some(our) = our_ip() else {
+        return fail(out, b"cpu: this machine has no address yet (asked for by DHCP, no lease held)\r\n");
+    };
     let our_ip_packed = (our[0] as u64) | ((our[1] as u64) << 8) | ((our[2] as u64) << 16) | ((our[3] as u64) << 24);
     np[24..32].copy_from_slice(&our_ip_packed.to_le_bytes()); // a1 = our ip
     np[32..40].copy_from_slice(&(ninep_abi::NP_NET_PORT as u64).to_le_bytes()); // a2 = our port
@@ -4495,9 +4849,15 @@ fn on_frame(mac: &[u8; 6], frame: &mut [u8], conns: &mut [Option<TcpConn>; MAX_C
     if answer_unasked(mac, frame) {
         return;
     }
+    // A DHCP reply is the serve loop's DHCP pass's (`dhcp_pass`).
+    if backlog.keep_dhcp(frame) {
+        return;
+    }
     // Anything not IPv4 is no one's here; every TCP path below rejects
-    // what is not TCP.
-    if frame[12..14] != [0x08, 0x00] {
+    // what is not TCP. With no address no segment is ours either (D2): a
+    // lost lease reset every connection, none can be made, and a SYN
+    // taken now would hold a slot for a handshake that cannot be answered.
+    if frame[12..14] != [0x08, 0x00] || our_ip().is_none() {
         return;
     }
     // A client connection's segment (a parked remote mount's, a held
@@ -4559,7 +4919,11 @@ fn handle_arp(mac: &[u8; 6], frame: &[u8]) {
     if frame.len() < 42 {
         return;
     }
-    if frame[20] != 0x00 || frame[21] != 0x01 || frame[38..42] != our_ip() {
+    // With no address there is nothing to answer for.
+    let Some(us) = our_ip() else {
+        return;
+    };
+    if frame[20] != 0x00 || frame[21] != 0x01 || frame[38..42] != us {
         return; // not an ARP request, or not for us
     }
     let mut req_mac = [0u8; 6];
@@ -4576,7 +4940,7 @@ fn handle_arp(mac: &[u8; 6], frame: &[u8]) {
     arp[19] = 4; // plen
     arp[20..22].copy_from_slice(&[0x00, 0x02]); // oper: reply
     arp[22..28].copy_from_slice(mac); // sha: us
-    arp[28..32].copy_from_slice(&our_ip()); // spa: us
+    arp[28..32].copy_from_slice(&us); // spa: us
     arp[32..38].copy_from_slice(&req_mac); // tha: the requester
     arp[38..42].copy_from_slice(&req_ip); // tpa: the requester
     let _ = send(&arp);
@@ -4624,7 +4988,10 @@ fn answer_echo(mac: &[u8; 6], frame: &mut [u8]) {
     if u16::from_be_bytes([frame[ETH + 6], frame[ETH + 7]]) & 0x3fff != 0 {
         return; // a fragment: more to come, or not the first
     }
-    let config = netconf_now();
+    // With no address no echo request is ours.
+    let Some(config) = netconf_now() else {
+        return;
+    };
     let mut src = [0u8; 4];
     src.copy_from_slice(&frame[ETH + 12..ETH + 16]);
     // Our address, and sent to our MAC: a unicast IP under a link-layer
@@ -6392,7 +6759,10 @@ fn frame_signed_ed25519(
     // nonce is no longer what stops a forgery, only what ties a reply to its
     // request.
     let us = syscall(syscall_abi::MONOTONIC_US, 0);
-    let ip = our_ip();
+    // With no address nothing is sent: a request needs a way back.
+    let Some(ip) = our_ip() else {
+        return (0, zero_nonce);
+    };
     let ipp = (ip[0] as u64) | ((ip[1] as u64) << 8) | ((ip[2] as u64) << 16) | ((ip[3] as u64) << 24);
     let mut nonce = [0u8; ninep_abi::NP_NONCE_LEN];
     nonce[0..8].copy_from_slice(&us.to_le_bytes());
@@ -7731,7 +8101,13 @@ fn net_op(verb: u64, fspath: &[u8], offset: u64, want: usize, data_in: &[u8], ou
 fn net_content(fspath: &[u8], buf: &mut [u8]) -> Option<usize> {
     if fspath == b"/ip" {
         let mut text = [0u8; netaddr::IP_TEXT_MAX];
-        let n = netaddr::format_ip(&our_ip(), &mut text);
+        let n = match our_ip() {
+            Some(ip) => netaddr::format_ip(&ip, &mut text),
+            None => {
+                text[..4].copy_from_slice(b"none");
+                4
+            }
+        };
         buf[..n].copy_from_slice(&text[..n]);
         buf[n] = b'\n';
         Some(n + 1)
@@ -9413,6 +9789,9 @@ fn build_tcp_generic(
     let tcp_hdr = 20 + opt_len;
     const IP_LEN: usize = 20;
     let total = 14 + IP_LEN + tcp_hdr + payload.len();
+    // With no address no segment is built: nothing is sent from one the
+    // machine was not given.
+    let src = our_ip()?;
     if out.len() < total {
         return None;
     }
@@ -9429,7 +9808,7 @@ fn build_tcp_generic(
     out[ip + 8] = 64;
     out[ip + 9] = 6; // protocol: TCP
     out[ip + 10..ip + 12].copy_from_slice(&[0, 0]);
-    out[ip + 12..ip + 16].copy_from_slice(&our_ip());
+    out[ip + 12..ip + 16].copy_from_slice(&src);
     out[ip + 16..ip + 20].copy_from_slice(dst_ip);
     let ipc = ip_checksum(&out[ip..ip + IP_LEN]);
     out[ip + 10..ip + 12].copy_from_slice(&ipc.to_be_bytes());
@@ -9453,7 +9832,7 @@ fn build_tcp_generic(
     }
     out[t + tcp_hdr..t + tcp_hdr + payload.len()].copy_from_slice(payload);
     let seg_len = tcp_hdr + payload.len();
-    let csum = tcp_checksum(&our_ip(), dst_ip, &out[t..t + seg_len]);
+    let csum = tcp_checksum(&src, dst_ip, &out[t..t + seg_len]);
     out[t + 16..t + 18].copy_from_slice(&csum.to_be_bytes());
     Some(total)
 }
@@ -9588,7 +9967,7 @@ fn build_dns_frame(mac: &[u8; 6], server_mac: &[u8; 6], dns: &[u8], out: &mut [u
     out[ip + 8] = 64; // TTL
     out[ip + 9] = 17; // protocol: UDP
     out[ip + 10..ip + 12].copy_from_slice(&[0, 0]); // checksum placeholder
-    out[ip + 12..ip + 16].copy_from_slice(&our_ip());
+    out[ip + 12..ip + 16].copy_from_slice(&our_ip()?);
     // The server `resolve_ip` found a way to; with none this is not
     // reached, and no frame is built for nowhere.
     out[ip + 16..ip + 20].copy_from_slice(&dns_server()?);

@@ -88,6 +88,7 @@ pub extern "C" fn _start() -> ! {
             fail(b"\r\n", target);
         }
         syscall_abi::NET_FETCH_NO_NIC => fail(b"fetch: no network interface this boot\r\n", target),
+        syscall_abi::NET_FETCH_NO_ADDRESS => fail(b"fetch: no address yet (asked for by DHCP, no lease held)\r\n", target),
         _ => fail(b"fetch: unexpected result\r\n", target),
     }
 }

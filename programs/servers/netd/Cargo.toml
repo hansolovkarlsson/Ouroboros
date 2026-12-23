@@ -19,6 +19,8 @@ heldkeys = { path = "../../../heldkeys" }
 # host-tested.
 dialslots = { path = "../../../dialslots" }
 netconf = { path = "../../../netconf" }
+# The DHCP client's messages and states, host-tested (docs/roadmap/roadmap-dhcp.md).
+dhcp = { path = "../../../dhcp" }
 # The one dotted-address parser and formatter.
 netaddr = { path = "../../../netaddr" }
 

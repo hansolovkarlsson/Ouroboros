@@ -74,6 +74,7 @@ pub extern "C" fn _start() -> ! {
             fail(b" is unreachable (no ARP reply)\r\n", target);
         }
         syscall_abi::NET_PING_NO_NIC => fail(b"ping: no network interface this boot\r\n", target),
+        syscall_abi::NET_PING_NO_ADDRESS => fail(b"ping: no address yet (asked for by DHCP, no lease held)\r\n", target),
         _ => fail(b"ping: unexpected result\r\n", target),
     }
 }

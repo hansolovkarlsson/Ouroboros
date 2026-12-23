@@ -1004,6 +1004,11 @@ item.
       **Why after SSH**: SSH works on the boards' switch with the static
       addresses they have; DHCP is what makes SSH useful on a home
       network, so it comes next.
+      **Planned 2026-12-22:** [`roadmap-dhcp.md`](roadmap/roadmap-dhcp.md).
+      Hans chose (a) the same day: cluster nodes keep fixed addresses (a
+      static `/etc/net` or a router reservation), and `clusterkeys` is
+      unchanged. Its step 0, the reading, is done; Hans settled D1 to D5 as
+      recommended and D6, the board's server, as the home router.
 
 - [ ] **N2. Names: a hostname, `/etc/hosts`, and mDNS.** With N1 a
       board's address is whatever the router gave it, so reaching it by
