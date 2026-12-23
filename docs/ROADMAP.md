@@ -76,7 +76,8 @@ This document is the one to update first when direction changes.
 > ended, #551, not yet seen on the board) and one Hans's to decide (the
 > `/net/tcp` retransmit budget, about 2 s); and step 6b, the slow call,
 > deferred. Open next: "Networking, after the Pi net arc", DHCP (N1)
-> first, its choice of (a) or (b) Hans's.
+> first: Hans chose (a), fixed addresses for cluster nodes, and steps 1
+> to 4 are built on QEMU (#554); step 5, the cable, is next.
 
 > **Released 2026-11-30: v0.26.0, the Pi 4 on the network** (#432 to
 > #506, recorded in [`CHANGELOG.md`](CHANGELOG.md)). Open from the arc:
@@ -1009,6 +1010,10 @@ item.
       static `/etc/net` or a router reservation), and `clusterkeys` is
       unchanged. Its step 0, the reading, is done; Hans settled D1 to D5 as
       recommended and D6, the board's server, as the home router.
+      **Steps 1 to 4 built on QEMU 2026-12-22, merged 2026-12-23 (#554)**:
+      the rig, the `dhcp` crate, `address dhcp` in `netconf`, and the
+      client in `netd`. Open: step 5, the cable followed; step 6, the
+      board on the home router; step 7, the records.
 
 - [ ] **N2. Names: a hostname, `/etc/hosts`, and mDNS.** With N1 a
       board's address is whatever the router gave it, so reaching it by

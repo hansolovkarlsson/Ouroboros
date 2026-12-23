@@ -7,6 +7,24 @@ what broke, how it was diagnosed), see the debugging postmortems under `docs/pos
 here actually works today, see [`architecture.md`](architecture.md) and
 [`processes.md`](processes.md).
 
+## Unreleased
+
+**An address by DHCP (2026-12-22, N1's steps 1 to 4, #554).** A line
+`address dhcp` alone in `/etc/net` makes `netd` ask the network for its
+address, mask, gateway and DNS server (RFC 2131), renew the lease at T1,
+rebind at T2, and start again when it is lost or refused; a file with
+any other line beside it is refused whole. Until it holds a lease the
+machine has no address and sends nothing from one: `ping`, `resolve`
+and `fetch` say "no address yet" (three new result codes beside the old
+ones), and a `/net/tcp` connect is refused. A lost lease resets every
+connection. Cluster nodes keep fixed addresses, so a node with a cluster
+identity that takes a lease is warned of at boot; `clusterkeys` is
+unchanged. The message logic is a new pure crate, `dhcp`, host-tested;
+`make test-net-dhcp` checks the exchange on QEMU's own DHCP server, the
+frames read off the wire by the Mac's `tcpdump`. On QEMU only: the board
+on a home router, and the cable followed, are the plan's next steps
+([`roadmap/roadmap-dhcp.md`](roadmap/roadmap-dhcp.md)).
+
 ## v0.27.0: SSH to the board (2026-12-22)
 
 Forty-four pull requests over three weeks, 2026-12-03 to 2026-12-22, #508
